@@ -5,7 +5,7 @@
 import { shiftFormula, translateFormula, translator } from './formula'
 import type { ColInfo, Merge, Range, RowAttrs } from './types'
 import type { Shift } from './follow'
-import { MAX_COL, MAX_ROWS, T_EMPTY, type SheetData } from './workbook'
+import { MAX_COL, MAX_ROWS, T_EMPTY, type FilterCol, type SheetData } from './workbook'
 
 export interface Snapshot {
   rows: (unknown[] | undefined)[]
@@ -20,6 +20,8 @@ export interface Snapshot {
   maxRow: number
   maxCol: number
   frozen: { rows: number; cols: number }
+  filter?: Merge
+  filterCols: Map<number, FilterCol>
 }
 
 /**
@@ -43,6 +45,8 @@ export function snapshot(d: SheetData): Snapshot {
     maxRow: d.maxRow,
     maxCol: d.maxCol,
     frozen: { ...d.frozen },
+    filter: d.filter && { ...d.filter },
+    filterCols: new Map(d.filterCols),
   }
 }
 
@@ -60,8 +64,10 @@ export function restore(d: SheetData, s: Snapshot) {
   d.maxRow = s.maxRow
   d.maxCol = s.maxCol
   d.frozen = { ...s.frozen }
+  d.filter = s.filter && { ...s.filter }
+  d.filterCols = new Map(s.filterCols)
   d.structural = true
-  d.dirtyCols = d.dirtyMerges = d.dirtyView = true
+  d.dirtyCols = d.dirtyMerges = d.dirtyView = d.dirtyFilter = true
 }
 
 /**
@@ -275,10 +281,56 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < MAX_ROWS && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, MAX_ROWS - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
   if (axis === 'row' && d.frozen.rows > at) d.frozen = { ...d.frozen, rows: Math.max(0, d.frozen.rows + (delta > 0 ? delta : Math.max(delta, at - d.frozen.rows))) }
   if (axis === 'col' && d.frozen.cols > at) d.frozen = { ...d.frozen, cols: Math.max(0, d.frozen.cols + (delta > 0 ? delta : Math.max(delta, at - d.frozen.cols))) }
+  if (d.filter) shiftFilter(d, axis, at, delta)
   d.structural = true
   d.dirtyMerges = true
   d.dirtyView = true
   return edits
+}
+
+/**
+ * The sheet's filter follows its rows and columns: it grows with those inserted in it, a deleted column takes its
+ * criterion with it. Without its header row, or without a column left, there is no filter: the rows it hid show
+ * again. (The rows are not filtered again: the ones a deleted column's criterion hid stay hidden until the filter
+ * is set or cleared.)
+ */
+function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: number) {
+  const f = d.filter!
+  const end = at - delta
+  d.dirtyFilter = true
+  // a span of rows / columns after the move; null when all of it was deleted
+  const span = (a0: number, a1: number): [number, number] | null => {
+    if (delta > 0) return [a0 >= at ? a0 + delta : a0, a1 >= at ? a1 + delta : a1]
+    if (a0 >= at && a1 < end) return null
+    return [a0 < at ? a0 : a0 >= end ? a0 + delta : at, a1 >= end ? a1 + delta : a1 >= at ? at - 1 : a1]
+  }
+  const headerGone = axis === 'row' && delta < 0 && f.r0 >= at && f.r0 < end
+  const to = headerGone ? null : axis === 'row' ? span(f.r0, f.r1) : span(f.c0, f.c1)
+  if (!to || to[0] >= (axis === 'row' ? MAX_ROWS : MAX_COL)) {
+    // the rows that were under its header, where they are now
+    const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
+    for (const [r, a] of d.rowAttrs) {
+      if (r < r0 || r > r1 || !a.hidden) continue
+      const { hidden: _h, ...rest } = a
+      if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
+      else d.rowAttrs.delete(r)
+    }
+    d.filter = undefined
+    d.filterCols = new Map()
+    return
+  }
+  if (axis === 'row') {
+    d.filter = { ...f, r0: to[0], r1: Math.min(to[1], MAX_ROWS - 1) }
+    return
+  }
+  d.filter = { ...f, c0: to[0], c1: Math.min(to[1], MAX_COL - 1) }
+  const cols = new Map<number, FilterCol>()
+  for (const [c, v] of d.filterCols) {
+    if (delta < 0 && c >= at && c < end) continue
+    const now = c >= at ? c + delta : c
+    if (now >= d.filter.c0 && now <= d.filter.c1) cols.set(now, v)
+  }
+  d.filterCols = cols
 }
 
 /** gives a formula cell another text (a reference in it moved, its sheet was renamed…): saved with the sheet */

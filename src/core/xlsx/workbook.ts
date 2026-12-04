@@ -15,7 +15,7 @@ import { linksAt } from './links'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
-import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, RowAttrs, RowOut, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 export const T_NUM = 0
 export const T_SST = 1
@@ -98,6 +98,22 @@ export function ownRow(d: SheetData, r: number): unknown[] | undefined {
   return own
 }
 
+/**
+ * The criterion of a filter column. `shown`: the values (as the cells show them, '' for blank cells) whose rows are
+ * shown. `kept`: a criterion of a kind that is not evaluated here (custom, top 10, dynamic, color, icon, dates by
+ * group), by the `colId` its element has in the file: it is written back as read. `bare`: that element holds no
+ * criterion (it only hides the column's button).
+ */
+export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean }
+
+/** the filter of a sheet as the view shows it: its cells, the columns with a criterion */
+export function sheetFilter(d: SheetData): SheetFilter | null {
+  if (!d.filter) return null
+  const cols: number[] = []
+  for (const [c, f] of d.filterCols) if (!('bare' in f && f.bare)) cols.push(c)
+  return { range: { ...d.filter }, cols: cols.sort((a, b) => a - b) }
+}
+
 export class SheetData {
   /** shared formula groups: si → master cell key + formula text */
   shared = new Map<number, { master: number; text: string }>()
@@ -112,6 +128,10 @@ export class SheetData {
   dynamic = new Set<number>()
   /** the cells of the sheet's filter (header row included): the rows hidden in it are filtered out */
   filter?: Merge
+  /** the criteria of the filter's columns, by column of the sheet */
+  filterCols = new Map<number, FilterCol>()
+  /** the filter changed, or moved with rows / columns: its element is written from the model */
+  dirtyFilter = false
   /** edited cell keys (r * MAX_COL + c) */
   edited = new Set<number>()
   /** row heights in pt / hidden flags (from the file or the editor) */
@@ -204,6 +224,9 @@ class SheetHandler implements SaxHandler {
   private fArray = ''
   private cm = 0
   private inIs = false
+  /** inside the sheet's <autoFilter>; the <filterColumn> being read */
+  private inFilter = false
+  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean }
   newSizes: [number, number][] = []
   headerReady = false
   private rowHasHt = false
@@ -241,9 +264,39 @@ class SheetHandler implements SaxHandler {
       }
       case 'autoFilter': {
         const rg = a.ref ? parseRange(a.ref.replace(/\$/g, '')) : undefined
-        if (rg && rg.r0 >= 0 && rg.c0 >= 0 && rg.r1 >= rg.r0 && rg.c1 >= rg.c0) this.d.filter = rg
-        return true
+        if (!rg || rg.r0 < 0 || rg.c0 < 0 || rg.r1 < rg.r0 || rg.c1 < rg.c0) return true
+        this.d.filter = rg
+        this.d.filterCols.clear()
+        this.inFilter = true
+        return
       }
+      case 'filterColumn': {
+        const id = this.inFilter ? ooxmlInt(a.colId, 0, MAX_COL - 1) : undefined
+        if (id === undefined) return true
+        this.fcol = { id, shown: [], blank: false, any: false, other: false }
+        return
+      }
+      case 'filters':
+        if (!this.fcol) return true
+        this.fcol.any = true
+        if (a.blank === '1' || a.blank === 'true') this.fcol.blank = true
+        return
+      case 'filter':
+        if (this.fcol && a.val !== undefined) this.fcol.shown.push(a.val)
+        return true
+      // criteria that are not evaluated: their column keeps them as they are in the file
+      case 'dateGroupItem':
+      case 'customFilters':
+      case 'top10':
+      case 'dynamicFilter':
+      case 'colorFilter':
+      case 'iconFilter':
+        if (this.fcol) this.fcol.any = this.fcol.other = true
+        return true
+      // (the filter of a custom view is the view's, not the sheet's)
+      case 'customSheetViews':
+      case 'sortState':
+        return true
       case 'v':
         this.capture = 1
         this.hasVal = true
@@ -354,6 +407,17 @@ class SheetHandler implements SaxHandler {
       case 'f':
       case 't':
         this.capture = 0
+        return
+      case 'filterColumn': {
+        const f = this.fcol
+        const rg = this.d.filter
+        this.fcol = undefined
+        if (!f || !rg || rg.c0 + f.id > rg.c1) return
+        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id } : f.any ? { shown: f.blank ? [...f.shown, ''] : f.shown } : { kept: f.id, bare: true })
+        return
+      }
+      case 'autoFilter':
+        this.inFilter = false
         return
       case 'is':
         this.inIs = false
@@ -875,7 +939,10 @@ export class XlsxWorkbook {
       p.frozen = d.frozen
       p.gridLines = d.gridLines
     }
-    if (d.done) p.merges = d.merges
+    if (d.done) {
+      p.merges = d.merges
+      p.filter = sheetFilter(d)
+    }
     if (d.error) p.error = d.error
     return p
   }
@@ -950,6 +1017,42 @@ export class XlsxWorkbook {
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
     return { sheet, r0, r1, rows, complete: d.done || r1 <= known }
+  }
+
+  /**
+   * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
+   * where the cell is not one): what the sheet's filter compares, and lists in order.
+   */
+  async shownCol(d: SheetData, col: number, r0: number, r1: number): Promise<{ text: string[]; num: Float64Array }> {
+    const n = Math.max(0, r1 - r0 + 1)
+    const text = new Array<string>(n).fill('')
+    const num = new Float64Array(n).fill(NaN)
+    if (!n) return { text, num }
+    await this.ensure(d, r0, r1)
+    const xfs = this.styles.xfs
+    for (let i = 0; i < n; i++) {
+      const row = d.rows[r0 + i]
+      if (!row) continue
+      let k = 0
+      while (k < row.length && row[k] !== col) k += 4
+      if (k >= row.length) continue
+      const t = row[k + 1] as number
+      const v = row[k + 2]
+      const xf = xfs[row[k + 3] as number] ?? xfs[0]
+      if (t === T_NUM) {
+        text[i] = formatValue(v as number, xf.numFmt, this.date1904).text
+        num[i] = v as number
+      } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
+      else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
+      else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'
+      else if (t === T_ERR) text[i] = v as string
+      else if (t === T_DATE) {
+        const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null
+        text[i] = serial === null ? (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '') : formatValue(serial, xf.numFmt, this.date1904).text
+        if (serial !== null) num[i] = serial
+      }
+    }
+    return { text, num }
   }
 
   /**

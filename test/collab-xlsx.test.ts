@@ -264,4 +264,115 @@ describe('collab xlsx', () => {
     for (const x of [a, b]) x.collab.close()
     for (const x of [a, b]) x.client.destroy()
   })
+
+  test('a filter set by one collaborator hides the same rows for all, also with a cell typed at the same moment', async () => {
+    const hub = new CollabHub()
+    const mk = async (name: string) => {
+      const client = await DocumentClient.open(file('sample.xlsx'), { worker: false })
+      await client.call('xlsx.load', 0)
+      await sleep(50)
+      const transport = new MemoryTransport(hub, () => 0)
+      return { client, transport, collab: startCollab(client, { transport, room: 'filtered', user: { name } }) }
+    }
+    const a = await mk('Ann')
+    const b = await mk('Bob')
+    await settle([a.collab, b.collab])
+    const [J, K] = [30, 31]
+    const R = 60
+    // a header and four rows, away from the sample's own cells
+    const rows = [['n', 'kind'], ['1', 'a'], ['2', 'b'], ['3', 'a'], ['4', 'b']]
+    await a.client.call('xlsx.set', 0, rows.flatMap(([n, t], i) => [{ r: R + i, c: J, input: n }, { r: R + i, c: K, input: t }]))
+    await settle([a.collab, b.collab])
+    /** the sheet's filter as the file says it, and the rows of the table that are hidden */
+    const state = async (x: typeof a) => {
+      const zip = await ZipArchive.open(await openSource(await x.client.call('save')))
+      const xml = new TextDecoder().decode(await zip.bytes(x.client.info.xlsx!.sheets[0].path))
+      const hidden = [...xml.matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => Number(m[1]) - 1 - R).filter((r) => r >= 0 && r < 10)
+      return { filter: /<autoFilter\b[^>]*?(?:\/>|>[\s\S]*?<\/autoFilter>)/.exec(xml)?.[0] ?? '', hidden }
+    }
+    const range = { r0: R, c0: J, r1: R + 4, c1: K }
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range })
+    const res = await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: ['a'] })
+    expect(res.filtered).toEqual([[2, 2], [4, 4]])
+    await settle([a.collab, b.collab])
+    const first = await state(a)
+    expect(first.hidden).toEqual([2, 4])
+    expect(first.filter).toContain('<filterColumn colId="1"><filters><filter val="a"/></filters></filterColumn>')
+    expect(await state(b)).toEqual(first)
+    // Bob's undo is his own: nothing of Ann's is taken back; Ann's takes the criterion and the rows back, for both
+    expect(await b.client.call('xlsx.undo')).toBeNull()
+    await a.client.call('xlsx.undo')
+    await settle([a.collab, b.collab])
+    expect((await state(a)).hidden).toEqual([])
+    expect(await state(b)).toEqual(await state(a))
+    // offline, Bob makes row 2 an "a"; Ann's filter, sequenced first, hid it as a "b": it stays hidden, for both
+    b.transport.drop()
+    await b.client.call('xlsx.set', 0, [{ r: R + 2, c: K, input: 'a' }])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: ['a'] })
+    await settle([a.collab])
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    expect((await state(a)).hidden).toEqual([2, 4])
+    expect(await state(b)).toEqual(await state(a))
+    // the other order: Bob's filter, offline, of the rows as he sees them; Ann's cell is sequenced first
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: null })
+    await settle([a.collab, b.collab])
+    b.transport.drop()
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: ['1', '2'] })
+    await a.client.call('xlsx.set', 0, [{ r: R + 3, c: J, input: '1' }])
+    await settle([a.collab])
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    expect((await state(a)).hidden).toEqual([3, 4])
+    expect(await state(b)).toEqual(await state(a))
+    // both filter at the same moment, another column each: the rows both criteria let through are shown
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: null })
+    await settle([a.collab, b.collab])
+    const now = async (x: typeof a) => (await x.client.call('xlsx.block', 0, R + 1, R + 5)).rows.map((r) => [J, K].map((c) => r.cells.find((x) => x[0] === c)?.[1]).join(''))
+    expect(await now(a)).toEqual(['1a', '2a', '1a', '4b'])
+    b.transport.drop()
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: ['1', '4'] })
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: ['a'] })
+    await settle([a.collab])
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    expect((await state(a)).hidden).toEqual([2, 4])
+    expect(await state(b)).toEqual(await state(a))
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: null })
+    await settle([a.collab, b.collab])
+    // one sorts while the other filters, in either order: the rows shown are those of the criterion
+    for (const [x, y] of [[a, b], [b, a]]) {
+      await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: null })
+      await settle([a.collab, b.collab])
+      b.transport.drop()
+      await x.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { ...range, r0: R + 1 }, col: J, desc: x === a })
+      await y.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: ['1'] })
+      await settle([a.collab])
+      b.transport.connect()
+      await settle([a.collab, b.collab])
+      const cells = await now(a)
+      expect((await state(a)).hidden).toEqual([1, 2, 3, 4].filter((i) => !cells[i - 1].startsWith('1')))
+      expect(await state(b)).toEqual(await state(a))
+      expect(await now(b)).toEqual(cells)
+    }
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: null })
+    await a.client.call('xlsx.set', 0, ['1a', '2a', '1a', '4b'].flatMap((t, i) => [{ r: R + 1 + i, c: J, input: t[0] }, { r: R + 1 + i, c: K, input: t[1] }]))
+    await settle([a.collab, b.collab])
+    // rows inserted above while a filter is set offline: the filter moves, the rows are filtered where they are
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: J, shown: null })
+    await settle([a.collab, b.collab])
+    b.transport.drop()
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: K, shown: ['b'] })
+    await a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: R, n: 1 })
+    await settle([a.collab])
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    const moved = await state(a)
+    // (counted from where the table was: its header is one row down, and so are its three "a" rows)
+    expect(moved.hidden).toEqual([2, 3, 4])
+    expect(moved.filter).toContain(`ref="AE${R + 2}:AF${R + 6}"`)
+    expect(await state(b)).toEqual(moved)
+    for (const x of [a, b]) x.collab.close()
+    for (const x of [a, b]) x.client.destroy()
+  })
 })

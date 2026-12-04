@@ -230,6 +230,8 @@ export class Engine {
         return this.xed().copy(args[0] as number, args[1] as Range)
       case 'xlsx.region':
         return this.xed().region(args[0] as number, args[1] as Range)
+      case 'xlsx.filterValues':
+        return this.xed().filterValues(args[0] as number, args[1] as number)
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
       case 'xlsx.sheetOp':

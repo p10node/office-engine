@@ -61,9 +61,29 @@ export interface SheetProgress {
   gridLines?: boolean
   /** only when done */
   merges?: Merge[]
+  /** only when done: the sheet's filter (null: it has none) */
+  filter?: SheetFilter | null
   error?: string
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
+}
+
+/** the filter of a sheet: its cells (the first row is the header row) and the columns that have a criterion */
+export interface SheetFilter {
+  range: Merge
+  cols: number[]
+}
+
+/** the values of a filter column, for its list: see `xlsx.filterValues` */
+export interface FilterValues {
+  /** the distinct values of the column as shown, in order (numbers and dates by value, then texts), '' (blank cells) last */
+  values: string[]
+  /** the values whose rows are shown; null: the column has no criterion of values (every value is) */
+  shown: string[] | null
+  /** the column has more distinct values than the list holds */
+  capped?: boolean
+  /** the column has a criterion of a kind that is kept as read (a custom, top 10, date or color filter): setting its values replaces it */
+  other?: boolean
 }
 
 /** a part of a text with a font of its own (rich text): what is not said is not set (not bold, the cell's color and size) */
@@ -194,6 +214,8 @@ export interface XlsxEditResult {
   history?: { undo: number; redo: number }
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
   sorted?: number[]
+  /** a filter operation: the rows the filter hides after it (as `hidden` of the operation) */
+  filtered?: [number, number][]
   /** for the view, set by the collaboration layer: rows / columns a collaborator inserted (`n` > 0) or deleted (`n` < 0) at `at` */
   moved?: { axis: 'row' | 'col'; at: number; n: number }
 }
@@ -222,7 +244,8 @@ export type SheetOp =
   | { op: 'freeze'; rows: number; cols: number }
   | { op: 'fill'; range: Range; dir: 'down' | 'right' }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
-  | { op: 'clear'; range: Range }
+  /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
+  | { op: 'clear'; range: Range; hidden?: boolean }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and cleared there): references to them follow them here.
@@ -234,6 +257,19 @@ export type SheetOp =
    * typed in one of them at the same moment. An order that does not fit the range is left out.
    */
   | { op: 'sort'; range: Range; col: number; desc?: boolean; order?: number[] }
+  /**
+   * The sheet's filter: on over `range` (its first row is the header row, the rows under it are what it filters), or,
+   * `range: null`, off (every row it hid is shown, its criteria are gone).
+   */
+  | { op: 'filter'; range: Range | null }
+  /**
+   * The values of filter column `col` (a column of the sheet) whose rows are shown: as the cells show them, '' for
+   * blank cells; null clears the column's criterion. The rows are then hidden or shown by every column's values.
+   * `hidden`: the rows to hide, as runs [first, last] counted from the filter's header row. Given, those rows are
+   * hidden and the others shown, the cells are not looked at again: in a room the same rows hide for everyone, also
+   * where someone typed in one of them at the same moment.
+   */
+  | { op: 'filterBy'; col: number; shown: string[] | null; hidden?: [number, number][] }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }
@@ -257,3 +293,6 @@ export interface FindMatch {
   /** text the match was found in (value or formula) */
   text: string
 }
+
+/** what is said of a filter put over the cells of a table (the view says it in its language) */
+export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'

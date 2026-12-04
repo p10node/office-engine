@@ -96,6 +96,20 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const order = op.order && range.r1 - range.r0 === op.range.r1 - op.range.r0 ? op.order : undefined
       return { ...op, range, col, order }
     }
+    case 'filter': {
+      if (!op.range) return op
+      const range = shiftRange(op.range, axis, at, n)
+      // (without its header row it is no filter)
+      if (!range || (axis === 'row' && n < 0 && op.range.r0 >= at && op.range.r0 < at - n)) return null
+      return { ...op, range }
+    }
+    case 'filterBy': {
+      const col = axis === 'col' ? shiftIdx(op.col, at, n) : op.col
+      if (col === null) return null
+      // the rows it says to hide are counted in the filter as it was: with rows added or taken, the cells say which
+      const { hidden: _h, ...rest } = op
+      return axis === 'row' ? { ...rest, col } : { ...op, col }
+    }
     case 'hideRows':
     case 'hideCols': {
       const s = span(op.a, op.b, op.op === 'hideRows' ? 'row' : 'col')
@@ -184,9 +198,17 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
   return op
 }
 
+const refilters = (o: SheetOp) => o.op === 'filter' || o.op === 'filterBy' || o.op === 'sort'
+
 /** `op` adjusted to apply after `prior` (deterministic) */
 export function transformX(op: XOp, prior: XOp): XOp | null {
   if (op.t === 'comment') return transformComment(op, prior)
+  // The rows a filter hid where it was made are not those of both filters, nor of the rows sorted: every replica works them
+  // out from the cells.
+  if (prior.t === 'sheet' && refilters(prior.op) && op.t === 'sheet' && op.sheet === prior.sheet && op.op.op === 'filterBy' && op.op.hidden) {
+    const { hidden: _h, ...rest } = op.op
+    op = { ...op, op: rest }
+  }
   if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order)
   if (prior.t === 'book') {
     if (prior.op.op === 'delete' && 'sheet' in op && op.sheet === prior.op.path) return null
@@ -285,7 +307,8 @@ export function footprint(op: XOp): { sheet: string; range: Range } | null {
       return { sheet: op.sheet, range: op.at ? { r0: op.at.r, c0: op.at.c, r1: op.at.r, c1: op.at.c } : ALL }
     case 'sheet': {
       const o = op.op
-      if ('range' in o) return { sheet: op.sheet, range: o.range }
+      // (a filter operation shows and hides rows of the sheet's filter, wherever it is: the whole sheet)
+      if ('range' in o && o.range && o.op !== 'filter') return { sheet: op.sheet, range: o.range }
       if (o.op === 'hideRows') return { sheet: op.sheet, range: { ...ALL, r0: o.a, r1: o.b } }
       if (o.op === 'hideCols') return { sheet: op.sheet, range: { ...ALL, c0: o.a, c1: o.b } }
       if (o.op === 'colWidth') return { sheet: op.sheet, range: { ...ALL, c0: o.c0, c1: o.c1 } }

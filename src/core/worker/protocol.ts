@@ -6,7 +6,7 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { POp } from '../../collab/pptx-ops'
 import type { PptxCollabResult } from '../../collab/pptx-worker'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookOp, CellDetail, CellInput, FindMatch, FindOptions, FmtPatch, Range, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, Range, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
@@ -131,6 +131,11 @@ export interface Methods {
   'xlsx.copy'(sheet: number, range: Range): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
+  /**
+   * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
+   * `capped` past it) in the rows the other columns let through, and those whose rows are shown
+   */
+  'xlsx.filterValues'(sheet: number, col: number): FilterValues
   'xlsx.bookOp'(op: BookOp): XlsxEditResult
   /**
    * a new sheet after `after` holding the rows of a delimited text file (CSV / TSV), streamed in when the sheet is

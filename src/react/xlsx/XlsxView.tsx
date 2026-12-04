@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookOp, CellDetail, CellLink, ClipCell, CellInput, CellOut, FindMatch, FindOptions, FmtPatch, Merge, Range, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { BookOp, CellDetail, CellLink, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, Merge, Range, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import { TABLE_FILTER } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -18,6 +19,7 @@ import { ContextMenu, MOD, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog, Toast } from '../common/Dialog'
 import { FindBar } from '../docx/FindBar'
 import { XlsxToolbar, type MergeMode } from './XlsxToolbar'
+import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
 import { findLinks, safeHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
@@ -71,6 +73,8 @@ class SheetState {
   rowAxis = new Axis(20)
   colAxis = new Axis(64)
   merges: Merge[] = []
+  /** the sheet's filter: its cells, the columns with a criterion */
+  filter: SheetFilter | null = null
   /** the columns that have a format of their own: [first, last, style index] */
   colStyles: [number, number, number][] = []
   frozen = { rows: 0, cols: 0 }
@@ -216,6 +220,7 @@ class XlsxStore {
     s.rows = Math.max(s.rows, p.rows)
     s.cols = Math.max(s.cols, p.cols)
     if (p.merges) s.merges = p.merges
+    if (p.filter !== undefined) s.filter = p.filter
     if (p.error) s.error = p.error
     s.done = p.done
     this.emit()
@@ -300,6 +305,7 @@ class XlsxStore {
       s.colStyles = colStylesOf(l.colInfo)
       for (const [r, px] of l.rowSizes) s.rowAxis.set(r, px)
       s.merges = l.merges ?? []
+      if (l.filter !== undefined) s.filter = l.filter
       s.frozen = l.frozen ?? s.frozen
       if (l.gridLines !== undefined) s.gridLines = l.gridLines
       s.rows = l.rows
@@ -907,6 +913,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
   const [findOpts, setFindOpts] = useState<FindOptions>({})
   const [matches, setMatches] = useState<FindMatch[]>([])
   const [toast, setToast] = useState<string | null>(null)
+  /** the filter column whose list is open, and its values once they are read */
+  const [filterAt, setFilterAt] = useState<{ col: number; data?: FilterValues } | null>(null)
   // A collaborator inserted or deleted rows / columns, or sorted rows: the selection and the cell being typed in stay
   // with their cells (typed on in its old place, the text would go to another record).
   const editNow = useRef(edit)
@@ -1258,6 +1266,41 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
       const right = colAxis.pos((m ? m.c1 : c) + 1)
       out.push(<div key={'cm' + id} className={'de-cm-mark' + (cmState.active === id ? ' on' : '')} style={{ left: right - ox - 8, top: rowAxis.pos(r) - oy }} />)
     }
+    // the sheet's filter: a button in each cell of its header row, marked where the column has a criterion
+    const flt = s.filter
+    if (flt && flt.range.r0 >= rr0 && flt.range.r0 <= rr1 && rowAxis.size(flt.range.r0) > 0) {
+      const fr0 = flt.range.r0
+      for (let c = Math.max(cc0, flt.range.c0); c <= Math.min(cc1, flt.range.c1); c++) {
+        const sz = Math.min(18, rowAxis.size(fr0) - 2, colAxis.size(c) - 2)
+        if (sz < 8) continue
+        const on = flt.cols.includes(c)
+        out.push(
+          <button
+            key={'flt' + c}
+            type="button"
+            tabIndex={-1}
+            data-filter-col={c}
+            className={'de-filter-btn' + (on ? ' on' : '') + (filterAt?.col === c ? ' open' : '')}
+            title={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
+            aria-label={(on ? str.xlsx.filterColumnOn : str.xlsx.filterColumn)(colName(c))}
+            aria-haspopup="dialog"
+            aria-expanded={filterAt?.col === c}
+            // (a view that cannot edit shows which columns are filtered: the filter is not its to set)
+            disabled={!editable}
+            style={{ left: colAxis.pos(c + 1) - ox - sz - 2, top: rowAxis.pos(fr0 + 1) - oy - sz - 2, width: sz, height: sz }}
+            // the button is not the cell under it: a click on it selects none, the keyboard stays with the grid
+            onMouseDown={(e) => {
+              e.stopPropagation()
+              e.preventDefault()
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={() => (filterAt?.col === c ? closeFilter() : openFilter(c))}
+          >
+            <Icon name={on ? 'filter' : 'chevron'} size={Math.min(14, sz)} />
+          </button>,
+        )
+      }
+    }
     // collaborators' selections
     for (const p of peerSels) {
       const b = p.range
@@ -1457,7 +1500,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
       setDetailTick((t) => t + 1)
     } catch (e) {
       console.error('[office-engine]', e)
-      setToast((e as Error).message)
+      const said = (e as Error).message
+      setToast(said === TABLE_FILTER ? str.xlsx.filterTable : said)
     }
   }
 
@@ -1963,7 +2007,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
       .then(async (data) => {
         if (local === null) await navigator.clipboard.writeText(data.text)
         store.clip = { text: local ?? data.text, data, cut }
-        if (cut) await sheetOp({ op: 'clear', range })
+        if (cut) await sheetOp({ op: 'clear', range, hidden: true })
       })
       .catch((err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message))
   }
@@ -2029,6 +2073,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
     }
     if (e.key === 'Escape' && painter !== null) {
       setPainter(null)
+      return
+    }
+    if (editable && mod && e.shiftKey && !e.altKey && k === 'l') {
+      e.preventDefault()
+      void toggleFilter()
+      return
+    }
+    // Alt+Down on a header cell of the sheet's filter opens the list of its column (as in Excel)
+    if (editable && e.altKey && !mod && e.key === 'ArrowDown' && s.filter && act.r === s.filter.range.r0 && act.c >= s.filter.range.c0 && act.c <= s.filter.range.c1) {
+      e.preventDefault()
+      openFilter(act.c)
       return
     }
     if (e.key === 'Escape' && linkCard) setLinkOff(true)
@@ -2327,7 +2382,53 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
     if (r1 <= r0) return
     void sheetOp({ op: 'sort', range: { r0, c0: R.c0, r1, c1: R.c1 }, col, desc })
   }
+  /** the sheet's filter: taken off when it has one, else put on the table around the selection (on the selection, when it is several rows) */
+  const toggleFilter = async () => {
+    closeFilter()
+    if (s.filter) return void sheetOp({ op: 'filter', range: null })
+    let range: Range = { ...rect }
+    if (range.r0 === range.r1) {
+      try {
+        const table = await client.call('xlsx.region', sheet, range)
+        range = oneCell ? table.range : { ...range, r1: Math.max(range.r1, table.range.r1) }
+      } catch (e) {
+        return setToast((e as Error).message)
+      }
+    }
+    void sheetOp({ op: 'filter', range })
+  }
+  const closeFilter = () => {
+    if (!filterAt) return
+    setFilterAt(null)
+    focusGrid()
+  }
+  /** opens the list of a filter column: the values are read from the worker (the rows not shown yet included) */
+  const openFilter = (col: number) => {
+    setFilterAt({ col })
+    setLinkOff(true)
+    client.call('xlsx.filterValues', sheet, col).then(
+      (data) => setFilterAt((p) => (p && p.col === col && !p.data ? { col, data } : p)),
+      (e: Error) => {
+        setFilterAt(null)
+        setToast(e.message)
+      },
+    )
+  }
+  /** the selected rows deleted: the ones the filter hides among them stay */
+  const deleteShown = async (f: Range) => {
+    const runs: [number, number][] = []
+    for (let r = rect.r0; r <= rect.r1; r++) {
+      if (r > f.r0 && r <= f.r1 && rowAxis.size(r) === 0) continue
+      const last = runs[runs.length - 1]
+      if (last && last[1] === r - 1) last[1] = r
+      else runs.push([r, r])
+    }
+    // (each is a step of Undo, which keeps 200)
+    if (runs.length > 100) return setToast(str.xlsx.filterDelete)
+    for (const [a, b] of runs.reverse()) await sheetOp({ op: 'deleteRows', at: a, n: b - a + 1 })
+  }
   const rowsOp = (k: string) => {
+    if (k === 'delRow' && s.filter) return void deleteShown(s.filter.range)
     const nr = rect.r1 - rect.r0 + 1
     const nc = rect.c1 - rect.c0 + 1
     const ops: Record<string, SheetOp> = {
@@ -2444,6 +2545,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
       { label: merged ? str.table.unmerge : str.table.merge, icon: 'merge', sep: true, run: toggleMerge, disabled: single && !merged },
       { label: (single ? str.xlsx.sortSheetAsc : str.xlsx.sortRangeAsc)(colName(sel.ac)), icon: 'sortAZ', run: () => sortBy(false) },
       { label: (single ? str.xlsx.sortSheetDesc : str.xlsx.sortRangeDesc)(colName(sel.ac)), icon: 'sortZA', run: () => sortBy(true) },
+      { label: s.filter ? str.xlsx.filterOff : str.xlsx.filterOn, icon: 'filter', run: () => void toggleFilter() },
       { label: str.xlsx.fillDown, icon: 'down', hint: `${MOD}D`, run: () => void sheetOp({ op: 'fill', range: rect, dir: 'down' }), disabled: nr === 1 },
       { label: str.xlsx.fillRight, hint: `${MOD}R`, run: () => void sheetOp({ op: 'fill', range: rect, dir: 'right' }), disabled: nc === 1 },
       { label: str.xlsx.clearContents, icon: 'trash', hint: str.edit.delKey, sep: true, run: clearRange },
@@ -2683,6 +2785,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
     }
   }
 
+  // the list of a filter column: a card under its header cell
+  let filterCard: ReactNode = null
+  const fcol = filterAt && s.filter && filterAt.col >= s.filter.range.c0 && filterAt.col <= s.filter.range.c1 ? filterAt.col : undefined
+  // (the filter taken off, or its column deleted, by someone else: the list goes with it)
+  useEffect(() => {
+    if (filterAt && fcol === undefined) setFilterAt(null)
+  }, [filterAt, fcol])
+  if (fcol !== undefined && s.filter) {
+    const b = cellBox(s.filter.range.r0, fcol)
+    const w = Math.max(160, Math.min(FILTER_CARD_W, size.w - HW - 8))
+    const left = Math.max(HW, Math.min(b.x, size.w - w - 8))
+    const top = Math.max(HH, Math.min(b.y + b.h + 2, size.h - 120))
+    filterCard = (
+      <FilterCard
+        key={fcol}
+        style={{ left, top, width: w, maxHeight: Math.max(160, size.h - top - 8) }}
+        data={filterAt!.data}
+        onClose={closeFilter}
+        onApply={(shown) => {
+          setFilterAt(null)
+          focusGrid()
+          void sheetOp({ op: 'filterBy', col: fcol, shown })
+        }}
+      />
+    )
+  }
+
   return (
     <>
       <div className="de-fx">
@@ -2824,6 +2953,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
               </div>
             )}
             {linkCard}
+            {filterCard}
           </div>
         </div>
       </div>
@@ -2851,6 +2981,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, onSheet, g
           onGridlines={() => void sheetOp({ op: 'gridlines', show: !s.gridLines })}
           onFunc={(fn) => (fn ? autoFn(fn) : void startEdit('='))}
           onSort={sortBy}
+          filtered={!!s.filter}
+          onFilter={() => void toggleFilter()}
           onRows={rowsOp}
           onFind={() => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))}
         />

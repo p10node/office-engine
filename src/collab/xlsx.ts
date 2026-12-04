@@ -162,6 +162,8 @@ export class XlsxCollab implements Adapter<XOp> {
     const { res, rec } = await this.client.direct('collab.xlsx.apply', op)
     // a sort goes to the room with the order it made here: the same rows move for everyone (see `transformX`)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'sort' && !op.op.order && res?.sorted) op.op = { ...op.op, order: res.sorted }
+    // the values of a filter column, with the rows they hid here: the same rows hide for everyone
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filterBy' && !op.op.hidden && res?.filtered) op.op = { ...op.op, hidden: res.filtered }
     // the view follows a collaborator's rows / columns with its selection and the cell being typed in
     let seen = res
     if (kind === 'remote' && res && op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {

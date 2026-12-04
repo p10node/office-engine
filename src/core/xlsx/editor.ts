@@ -14,7 +14,7 @@ import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
 import { readTyped, type TypedNumber } from '../number-input'
 import { parseSheetStyles } from './styles'
-import type { BookOp, BorderKind, CellInput, ClipCell, ColInfo, FindOptions, FmtPatch, Merge, Range, RowAttrs, SetOptions, SheetOp, SheetProgress, XlsxClip, XlsxEditResult } from './types'
+import type { BookOp, BorderKind, CellInput, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, Merge, Range, RowAttrs, SetOptions, SheetOp, SheetProgress, XlsxClip, XlsxEditResult } from './types'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { loadDelimited, type DelimitedImport } from './import'
@@ -23,9 +23,11 @@ import { compare } from './formula/values'
 import type { Value } from './formula'
 import { followParts, followSheetTail, renameInCharts, sheetTail, type PartEdit } from './follow'
 import {
-  colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST,
-  T_STR, XlsxWorkbook,
+  colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
+  T_SST, T_STR, XlsxWorkbook, type FilterCol,
 } from './workbook'
+import { quoteSheet } from './formula/refs'
+import { TABLE_FILTER } from './types'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -50,6 +52,8 @@ interface LayoutState {
   rowAttrs?: [number, RowAttrs][]
   frozen?: { rows: number; cols: number }
   gridLines?: boolean
+  /** the sheet's filter: its cells and the criteria of its columns (null: none) */
+  filter?: { range: Merge; cols: [number, FilterCol][] } | null
 }
 
 /** what the formulas know of the workbook besides its cells: the defined names and the tables */
@@ -83,7 +87,15 @@ export interface Change {
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
   /** the format (style index) of cells before and after, by cell key; -1: no cell (the change made one to hold a format) */
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
+  /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
+  filtered?: boolean
 }
+
+/** the distinct values the list of a filter column holds at most (as Excel's) */
+const FILTER_VALUES_MAX = 10_000
+
+/** the runs of hidden rows a filter operation says at most (`XlsxEditResult.filtered`): past it, they are not said */
+const FILTER_RUNS_MAX = 20_000
 
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
@@ -640,6 +652,11 @@ export class XlsxEditor {
       case 'sort':
         this.denySheet(d, 'sort', 'sorting')
         return this.denyLocked(d, op.range)
+      case 'filterBy':
+        return this.denySheet(d, 'autoFilter', 'filtering')
+      case 'filter':
+        // (as in Excel: what a protected sheet may allow is the use of the filter it has, not putting one on or taking it off)
+        throw new Error('This sheet is protected: turning its filter on or off is not allowed. Unprotect the sheet (in Excel) to change it.')
     }
   }
 
@@ -1026,7 +1043,7 @@ export class XlsxEditor {
     if (ch.restyle) this.restyle(d, ch.restyle, which)
     this.apply(d, ch.cells, which)
     if (ch.lay) applyLayout(d, which === 'prev' ? ch.lay.before : ch.lay.after)
-    const recalc = ch.full || ch.others?.length || ch.sort ? this.recalcAll() : this.lastRecalc
+    const recalc = ch.full || ch.others?.length || ch.sort ? this.recalcAll() : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     return { sheet: ch.sheet, range: ch.range, layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
@@ -1089,6 +1106,7 @@ export class XlsxEditor {
         before: Int32Array.from(ch.restyle.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1),
         after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
       },
+      filtered: ch.filtered,
       // (the rows as they are now, put back in the order they had)
       sort: ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort),
       cm: ch.cm
@@ -1127,7 +1145,7 @@ export class XlsxEditor {
     const rowSizes = rowSizesOf(d)
     return {
       sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW,
-      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges,
+      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d),
     }
   }
 
@@ -1250,7 +1268,7 @@ export class XlsxEditor {
           d.dirtyView = true
         })
       case 'clear':
-        return this.clear(sheet, d, op.range)
+        return this.clear(sheet, d, op.range, op.hidden)
       case 'paste':
         return this.paste(sheet, d, op)
       case 'fill':
@@ -1259,7 +1277,133 @@ export class XlsxEditor {
       case 'sort':
         await this.wb.ensure(d, op.range.r0, op.range.r1)
         return this.sort(sheet, d, op.range, op.col, !!op.desc, op.order)
+      case 'filter':
+      case 'filterBy':
+        return this.filter(sheet, d, op)
     }
+  }
+
+  /** formulas that leave filtered rows out (SUBTOTAL, AGGREGATE) are computed again when a filter hides or shows rows */
+  private recalcFiltered(): number[] {
+    for (const d of this.wb.sheetsData.values()) for (const f of d.formulas.values()) if (/\b(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(f)) return this.recalcAll()
+    return []
+  }
+
+  /**
+   * Which rows under the filter's header every criterion of values lets through (1) or not (0), by row from the
+   * first one under the header. A row passes a column when what its cell shows is one of the column's values
+   * (letter case apart, as in Excel; '' is a cell that shows nothing). `but`: a column left out.
+   */
+  private async filterPass(d: SheetData, f: Merge, cols: Map<number, FilterCol>, but = -1): Promise<Uint8Array> {
+    const pass = new Uint8Array(Math.max(0, f.r1 - f.r0)).fill(1)
+    for (const [c, crit] of cols) {
+      if (c === but || !('shown' in crit)) continue
+      const want = new Set(crit.shown.map((v) => v.toLowerCase()))
+      const { text } = await this.wb.shownCol(d, c, f.r0 + 1, f.r1)
+      for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
+    }
+    return pass
+  }
+
+  /**
+   * The sheet's filter put on, taken off, or the values of one of its columns set: the rows under its header are
+   * hidden or shown by the criteria of all its columns. One step of Undo: the criteria and the rows together.
+   */
+  private async filter(sheet: number, d: SheetData, op: Extract<SheetOp, { op: 'filter' | 'filterBy' }>): Promise<XlsxEditResult> {
+    const was = d.filter
+    const last = Math.max(d.maxRow, d.rows.length - 1)
+    let range: Range
+    let next: Merge | undefined
+    let cols = new Map(d.filterCols)
+    if (op.op === 'filter') {
+      const R = op.range
+      if (R && !(R.r0 >= 0 && R.c0 >= 0 && R.r1 >= R.r0 && R.c1 >= R.c0 && R.r0 < MAX_ROWS && R.c0 < MAX_COL)) throw new Error('Not a range to filter')
+      // (the rows and columns the sheet has: a whole column selected is filtered as far as its cells go)
+      next = R ? { r0: R.r0, c0: R.c0, r1: Math.max(R.r0, Math.min(R.r1, last)), c1: Math.max(R.c0, Math.min(R.c1, Math.max(d.maxCol, R.c0))) } : undefined
+      if (!was && !next) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 } }
+      // (a table's filter is its own part's: the cells of one cannot be under the sheet's too)
+      const on = this.wb.sheets[sheet]?.name
+      if (next && this.wb.tables.some((t) => t.sheet === on && t.r1 >= next!.r0 && t.r0 <= next!.r1 && t.c1 >= next!.c0 && t.c0 <= next!.c1)) throw new Error(TABLE_FILTER)
+      cols = new Map()
+      range = { r0: Math.min(was?.r0 ?? Infinity, next?.r0 ?? Infinity), c0: 0, r1: Math.max(was?.r1 ?? 0, next?.r1 ?? 0), c1: Math.max(d.maxCol, 0) }
+    } else {
+      // (a column that is not the filter's any more — the filter was taken off, its columns deleted — has no values to set)
+      if (!was || op.col < was.c0 || op.col > was.c1) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 } }
+      next = was
+      if (op.shown) cols.set(op.col, { shown: [...new Set(op.shown.map(String))] })
+      else cols.delete(op.col)
+      range = { r0: was.r0, c0: 0, r1: was.r1, c1: Math.max(d.maxCol, 0) }
+    }
+    // the rows to hide, by row under the header
+    const n = op.op === 'filterBy' && next ? next.r1 - next.r0 : 0
+    let hide = new Uint8Array(n)
+    const given = op.op === 'filterBy' ? runsIn(op.hidden, n) : undefined
+    if (given) for (const [a, b] of given) hide.fill(1, a - 1, b)
+    else if (n && next && cols.size) {
+      const pass = await this.filterPass(d, next, cols)
+      hide = pass.map((p) => 1 - p)
+      // Criteria that are not evaluated (a custom filter, a top 10…) hid rows too, which ones is not known here:
+      // a hidden row the values of before let through was hidden by one of them, and stays so.
+      if (was && [...cols.values()].some((c) => 'kept' in c && !c.bare)) {
+        const before = await this.filterPass(d, was, d.filterCols)
+        for (let i = 0; i < n; i++) if (before[i] && d.rowAttrs.get(next.r0 + 1 + i)?.hidden) hide[i] = 1
+      }
+    }
+    const before = layoutState(d)
+    if (op.op === 'filterBy') for (let i = 0; i < n; i++) hideRow(d, was!.r0 + 1 + i, !!hide[i])
+    // the filter taken off, or put elsewhere: the rows it hid show again (a filter put on hides none yet, and shows none)
+    else if (was) for (let r = was.r0 + 1; r <= was.r1; r++) hideRow(d, r, false)
+    d.filter = next && { ...next }
+    d.filterCols = cols
+    d.dirtyFilter = true
+    this.undoStack.push({ sheet, cells: [], range, lay: { before, after: layoutState(d) }, filtered: true })
+    this.redoStack = []
+    const filtered: [number, number][] = []
+    for (let i = 0; i < n && filtered.length <= FILTER_RUNS_MAX; i++) {
+      if (!hide[i]) continue
+      const from = i
+      while (i + 1 < n && hide[i + 1]) i++
+      filtered.push([from + 1, i + 1])
+    }
+    const recalc = this.recalcFiltered()
+    return { sheet, range, layout: this.layout(sheet), ...(filtered.length <= FILTER_RUNS_MAX ? { filtered } : {}), ...(recalc.length ? { recalc } : {}) }
+  }
+
+  /**
+   * The values of a column of the sheet's filter, for its list: the distinct ones its cells show in the rows the
+   * other columns let through, in order (numbers and dates by value, then texts as they sort, blank cells last),
+   * and the ones whose rows are shown.
+   */
+  async filterValues(sheet: number, col: number): Promise<FilterValues> {
+    const d = this.sheet(sheet)
+    const f = d.filter
+    if (!f || col < f.c0 || col > f.c1) return { values: [], shown: null }
+    const crit = d.filterCols.get(col)
+    const others = await this.filterPass(d, f, d.filterCols, col)
+    // (a row the values let through that is hidden all the same: a criterion that is not evaluated hides it)
+    const all = [...d.filterCols.values()].some((c) => 'kept' in c && !c.bare) ? await this.filterPass(d, f, d.filterCols) : undefined
+    const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1)
+    const seen = new Map<string, { text: string; num: number }>()
+    let capped = false
+    for (let i = 0; i < text.length; i++) {
+      if (!others[i] || (all?.[i] && d.rowAttrs.get(f.r0 + 1 + i)?.hidden)) continue
+      const key = text[i].toLowerCase()
+      if (seen.has(key)) continue
+      if (seen.size >= FILTER_VALUES_MAX) {
+        capped = true
+        break
+      }
+      seen.set(key, { text: text[i], num: num[i] })
+    }
+    const values = [...seen.values()]
+      .sort((a, b) => {
+        if (!a.text || !b.text) return a.text ? -1 : b.text ? 1 : 0
+        const [x, y] = [Number.isNaN(a.num), Number.isNaN(b.num)]
+        if (x !== y) return x ? 1 : -1
+        return x ? compare(a.text, b.text) : a.num - b.num
+      })
+      .map((v) => v.text)
+    return { values, shown: crit && 'shown' in crit ? crit.shown.slice() : null, ...(capped ? { capped } : {}), ...(crit && 'kept' in crit && !crit.bare ? { other: true } : {}) }
   }
 
   /** the cells of `range` that are in the sheet: it may run to the last row / column (a whole column, the whole sheet) */
@@ -1330,13 +1474,14 @@ export class XlsxEditor {
 
   /**
    * Clears the contents of every cell of `range` (formats stay), in one undo step. Every cell: also those of rows
-   * the view has not shown yet (a whole column selected, the whole sheet).
+   * the view has not shown yet (a whole column selected, the whole sheet). Those the filter hides keep theirs, unless
+   * `hidden` says so too.
    */
-  private async clear(sheet: number, d: SheetData, range: Range): Promise<XlsxEditResult> {
+  private async clear(sheet: number, d: SheetData, range: Range, hidden = false): Promise<XlsxEditResult> {
     const R = this.used(d, range)
     const inputs: CellInput[] = []
     const scan = (r: number, row: unknown[] | undefined) => {
-      if (!row) return
+      if (!row || (!hidden && filteredOut(d, r))) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         if (c < R.c0 || c > R.c1) continue
@@ -1508,7 +1653,7 @@ export class XlsxEditor {
    * Sorts the rows of `range` by column `col`, in Excel's order: numbers, then text (as it compares in formulas: by
    * letters, not by character codes; "item10" before "item2"), then FALSE and TRUE, then errors; cells without
    * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
-   * with them, comments with their cells.
+   * with them, comments with their cells. The rows the sheet's filter hides stay where they are.
    */
   private sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): XlsxEditResult {
     expandShared(d)
@@ -1542,8 +1687,10 @@ export class XlsxEditor {
       if (rank[i] === 1 && vals[i] === '') rank[i] = 4
     }
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
-    if (!fixed)
-      order.sort((x, y) => {
+    if (!fixed) {
+      const shown = order.filter((i) => !filteredOut(d, range.r0 + i))
+      const to = shown.slice()
+      shown.sort((x, y) => {
         const a = rank[x]
         const b = rank[y]
         if (a !== b) return a === 4 ? 1 : b === 4 ? -1 : desc ? b - a : a - b
@@ -1551,6 +1698,8 @@ export class XlsxEditor {
         const k = compare(vals[x], vals[y])
         return desc ? -k : k
       })
+      to.forEach((i, k) => (order[i] = shown[k]))
+    }
     const sorted = n <= SORT_ORDER_MAX ? { sorted: order } : {}
     if (order.every((x, i) => x === i)) return { sheet, range, ...sorted }
     // the formulas of the range as they are, and as they are in the rows they go to
@@ -1570,12 +1719,29 @@ export class XlsxEditor {
     }
     const cm = this.sortComments(this.wb.sheets[sheet].path, range, at)
     this.moveRows(d, range, order, before, after)
-    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm }
+    const lay = this.sortHidden(d, range, order)
+    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay }
     this.undoStack.push(ch)
     if (this.undoStack.length > 200) this.undoStack.shift()
     this.redoStack = []
     if (before.length) this.formulaTouched = true
-    return { sheet, range, recalc: this.recalcAll(), ...sorted }
+    return { sheet, range, recalc: this.recalcAll(), ...(lay ? { layout: this.layout(sheet) } : {}), ...sorted }
+  }
+
+  /**
+   * An order made where the filter hid other rows (in a room, someone filtered at the same moment) moves rows that are
+   * hidden here: the cells a criterion reads take with them whether their row is hidden.
+   */
+  private sortHidden(d: SheetData, range: Range, order: number[]): Change['lay'] {
+    const was = order.map((_, i) => filteredOut(d, range.r0 + i))
+    const f = d.filter
+    if (!f || ![...d.filterCols.keys()].some((c) => c >= range.c0 && c <= range.c1) || order.every((x, i) => was[x] === was[i])) return undefined
+    const before = layoutState(d)
+    order.forEach((x, i) => {
+      const r = range.r0 + i
+      if (r > f.r0 && r <= f.r1) hideRow(d, r, was[x])
+    })
+    return { before, after: layoutState(d) }
   }
 
   /**
@@ -1855,6 +2021,7 @@ export class XlsxEditor {
       const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
       setAttr(calc, 'fullCalcOnLoad', '1')
       setOrdered(root, calc, 'calcPr', WB_ORDER)
+      this.filterNames(root, P)
       pkg.setPart(this.wb.mainPath, serialize(wbNodes))
     }
     // the calculation chain names formula cells that may be gone (Excel repairs a file whose chain does): it builds it again
@@ -1868,6 +2035,40 @@ export class XlsxEditor {
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     await this.linkStyles()
     return pkg.save(XLSX_MIME)
+  }
+
+  /**
+   * The hidden name a workbook keeps for the filter of a sheet (`_xlnm._FilterDatabase`, local to the sheet) says the
+   * filter's cells, as Excel writes it: set with a filter put on or moved here, taken away with one taken off.
+   */
+  private filterNames(root: RNode, P: string) {
+    // (`localSheetId` counts the sheets the workbook lists, chart sheets too)
+    const listed = kidsOf(kidOf(root, 'sheets'), 'sheet').map((s) => (getAttr(s, 'name') ?? '').toLowerCase())
+    for (const [index, d] of this.wb.sheetsData) {
+      if (!d.dirtyFilter) continue
+      const local = String(listed.indexOf(this.wb.sheets[index].name.toLowerCase()))
+      let dn = kidOf(root, 'definedNames')
+      const own = kidsOf(dn, 'definedName').find((n) => getAttr(n, 'name') === '_xlnm._FilterDatabase' && getAttr(n, 'localSheetId') === local)
+      const f = d.filter
+      if (!f) {
+        if (!dn || !own) continue
+        dn.c.splice(dn.c.indexOf(own), 1)
+        if (!kidsOf(dn).length) root.c.splice(root.c.indexOf(dn), 1)
+        continue
+      }
+      const text = escText(`${quoteSheet(this.wb.sheets[index].name)}!$${colName(f.c0)}$${f.r0 + 1}:$${colName(f.c1)}$${f.r1 + 1}`)
+      if (own) {
+        own.c = [text]
+        own.self = false
+        continue
+      }
+      if (!dn) {
+        dn = el(P + 'definedNames')
+        setOrdered(root, dn, 'definedNames', WB_ORDER)
+      }
+      dn.c.push(el(P + 'definedName', { name: '_xlnm._FilterDatabase', localSheetId: local, hidden: '1' }, [text]))
+      dn.self = false
+    }
   }
 
   /**
@@ -2125,7 +2326,7 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
 }
 
 function needsWrite(d: SheetData): boolean {
-  return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0
+  return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.dirtyFilter || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0
 }
 
 /** the order that puts back what `order` moved */
@@ -2173,7 +2374,38 @@ function layoutState(d: SheetData): LayoutState {
     rowAttrs: [...d.rowAttrs].map(([k, v]) => [k, { ...v }]),
     frozen: { ...d.frozen },
     gridLines: d.gridLines,
+    filter: filterState(d),
   }
+}
+
+/** whether the sheet's filter has row `r` hidden */
+const filteredOut = (d: SheetData, r: number) => !!d.filter && r > d.filter.r0 && r <= d.filter.r1 && !!d.rowAttrs.get(r)?.hidden
+
+function hideRow(d: SheetData, r: number, hidden: boolean) {
+  const cur = d.rowAttrs.get(r)
+  if (!!cur?.hidden === hidden) return
+  if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
+  else {
+    const { hidden: _h, ...rest } = cur!
+    if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
+    else d.rowAttrs.delete(r)
+  }
+  d.dirtyRows.add(r)
+}
+
+function filterState(d: SheetData): LayoutState['filter'] {
+  return d.filter ? { range: { ...d.filter }, cols: [...d.filterCols] } : null
+}
+
+/** runs of rows [first, last] counted from 1 that fit `n` rows, in order and apart; undefined when they are not that */
+function runsIn(runs: unknown, n: number): [number, number][] | undefined {
+  if (!Array.isArray(runs)) return undefined
+  let at = 0
+  for (const r of runs) {
+    if (!Array.isArray(r) || r.length !== 2 || !Number.isInteger(r[0]) || !Number.isInteger(r[1]) || r[0] <= at || r[1] < r[0] || r[1] > n) return undefined
+    at = r[1]
+  }
+  return runs as [number, number][]
 }
 
 function applyLayout(d: SheetData, l: LayoutState) {
@@ -2186,7 +2418,33 @@ function applyLayout(d: SheetData, l: LayoutState) {
   }
   if (l.frozen) d.frozen = { ...l.frozen }
   if (l.gridLines !== undefined) d.gridLines = l.gridLines
+  if (l.filter !== undefined && JSON.stringify(l.filter) !== JSON.stringify(filterState(d))) {
+    d.filter = l.filter ? { ...l.filter.range } : undefined
+    d.filterCols = new Map(l.filter?.cols)
+    d.dirtyFilter = true
+  }
   d.dirtyCols = d.dirtyMerges = d.dirtyView = true
+}
+
+/**
+ * Where, in what follows the rows of a sheet, the elements named (`a|b|c`, in the order of the schema) end: each is
+ * skipped whole, with what it holds (a filter holds its sort state). What comes after them in the schema goes there.
+ */
+function tailAfter(tail: string, names: string): number {
+  let at = 0
+  const open = new RegExp(`\\s*<([\\w.-]+:)?(${names})\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, 'y')
+  for (;;) {
+    open.lastIndex = at
+    const m = open.exec(tail)
+    if (!m) break
+    at = m.index + m[0].length
+    if (m[0].endsWith('/>')) continue
+    const close = `</${m[1] ?? ''}${m[2]}>`
+    const end = tail.indexOf(close, at)
+    if (end < 0) break
+    at = end + close.length
+  }
+  return at
 }
 
 /** hides / shows columns a..b (the width before hiding is kept for unhiding) */
@@ -2363,26 +2621,59 @@ class RowPatcher {
     const d = this.d
     // filters, links, validations, conditional formats: with the rows / columns that moved, the sheets that were renamed
     tail = followSheetTail(tail, d.shifts, d.renames, this.sheetName)
+    if (d.dirtyFilter) tail = this.filterFix(tail)
     if (!d.dirtyMerges && !d.structural) return tail
     const P = this.P
     const ms = d.merges
     const xml = ms.length ? `<${P}mergeCells count="${ms.length}">${ms.map((m) => `<${P}mergeCell ref="${colName(m.c0)}${m.r0 + 1}:${colName(m.c1)}${m.r1 + 1}"/>`).join('')}</${P}mergeCells>` : ''
     const re = new RegExp(`<${P}mergeCells\\b[\\s\\S]*?<\\/${P}mergeCells>|<${P}mergeCells\\b[^>]*\\/>`)
     if (re.test(tail)) return tail.replace(re, xml)
-    // after the elements that precede mergeCells in the schema: each skipped whole, with what it holds (a filter holds its sort state)
-    let at = 0
-    const open = /\s*<([\w.-]+:)?(sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews)\b(?:[^>"']|"[^"]*"|'[^']*')*>/y
-    for (;;) {
-      open.lastIndex = at
-      const m = open.exec(tail)
-      if (!m) break
-      at = m.index + m[0].length
-      if (m[0].endsWith('/>')) continue
-      const close = `</${m[1] ?? ''}${m[2]}>`
-      const end = tail.indexOf(close, at)
-      if (end < 0) break
-      at = end + close.length
+    // after the elements that precede mergeCells in the schema
+    const at = tailAfter(tail, 'sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews')
+    return tail.slice(0, at) + xml + tail.slice(at)
+  }
+
+  /**
+   * The sheet's <autoFilter> as the model has it: its cells, a <filterColumn> per criterion. A criterion kept as read
+   * is the element of the file, at the column it is at now; what else the file's element holds (its sort state)
+   * stays while the filter is over the same cells.
+   */
+  private filterFix(tail: string): string {
+    const d = this.d
+    // the sheet's own filter: the one before the custom views (each has a filter of its own)
+    const views = tail.search(/<(?:[\w.-]+:)?customSheetViews\b/)
+    const m = /<([\w.-]+:)?autoFilter\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?:\/>|>([\s\S]*?)<\/\1autoFilter>)/.exec(tail)
+    const had = m && (views < 0 || m.index < views) ? m : null
+    let xml = ''
+    const f = d.filter
+    if (f) {
+      const P = had ? (had[1] ?? '') : this.P
+      const ref = `${colName(f.c0)}${f.r0 + 1}:${colName(f.c1)}${f.r1 + 1}`
+      const was = had ? /\sref=(?:"([^"]*)"|'([^']*)')/.exec(had[2]) : null
+      const attrs = had ? had[2].replace(/\sref=(?:"[^"]*"|'[^']*')/, '').trimEnd() : ''
+      const kept = new Map<number, string>()
+      const column = new RegExp(`<${P}filterColumn\\b((?:[^>"']|"[^"]*"|'[^']*')*?)(?:\\/>|>[\\s\\S]*?<\\/${P}filterColumn>)`, 'g')
+      const rest = (had?.[3] ?? '').replace(column, (el: string, a: string) => {
+        const id = /\scolId=["'](\d+)["']/.exec(a)
+        if (id) kept.set(Number(id[1]), el)
+        return ''
+      })
+      const cols = [...d.filterCols]
+        .sort((a, b) => a[0] - b[0])
+        .map(([c, crit]) => {
+          const id = c - f.c0
+          if ('kept' in crit) return (kept.get(crit.kept) ?? '').replace(/(\scolId=)(["'])\d+\2/, `$1"${id}"`)
+          const vals = crit.shown.filter((v) => v !== '').map((v) => `<${P}filter val="${escAttr(v).replace(/[\t\n\r]/g, (x) => `&#${x.charCodeAt(0)};`)}"/>`)
+          return `<${P}filterColumn colId="${id}"><${P}filters${vals.length < crit.shown.length ? ' blank="1"' : ''}>${vals.join('')}</${P}filters></${P}filterColumn>`
+        })
+        .join('')
+      // (a filter put over other cells is another filter: the sort state of the one before is not its own)
+      const inner = cols + ((was?.[1] ?? was?.[2] ?? '').replace(/\$/g, '') === ref ? rest.trim() : '')
+      xml = inner ? `<${P}autoFilter ref="${ref}"${attrs}>${inner}</${P}autoFilter>` : `<${P}autoFilter ref="${ref}"${attrs}/>`
     }
+    if (had) return tail.slice(0, had.index) + xml + tail.slice(had.index + had[0].length)
+    if (!xml) return tail
+    const at = tailAfter(tail, 'sheetCalcPr|sheetProtection|protectedRanges|scenarios')
     return tail.slice(0, at) + xml + tail.slice(at)
   }
 

@@ -138,6 +138,10 @@ export function XlsxToolbar(props: {
   onGridlines: () => void
   onFunc: (fn: string | null) => void
   onSort: (desc: boolean) => void
+  /** the sheet has a filter */
+  filtered?: boolean
+  /** puts a filter on the table around the selection, or takes the sheet's filter off; without it the toolbar has no Filter button */
+  onFilter?: () => void
   onRows: (k: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'hideRows' | 'hideCols' | 'unhideRows' | 'unhideCols') => void
   onFind: () => void
 }) {
@@ -267,6 +271,7 @@ export function XlsxToolbar(props: {
         ]}
         onChange={(v) => props.onSort(v === 'desc')}
       />
+      {props.onFilter && <Btn icon="filter" title={kb(t.xlsx.filter, `${MOD}Shift+L`)} active={props.filtered} onClick={props.onFilter} />}
       <Menu
         title={t.xlsx.viewMenuTitle}
         label={t.xlsx.viewMenu}

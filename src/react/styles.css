@@ -1182,6 +1182,37 @@
 .de-linkcard-goto { padding: 0; border: 0; background: none; font: inherit; font-weight: 500; cursor: pointer; text-align: left; }
 .de-linkcard-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--de-muted); font-size: 12px; }
 
+/* xlsx: the sheet's filter: a button in each header cell of its range, the list of a column under it */
+.de-filter-btn {
+  position: absolute; z-index: 3; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0;
+  border: 1px solid var(--de-border); border-radius: 3px; background: var(--de-pop); color: var(--de-muted); cursor: pointer;
+}
+.de-filter-btn:hover, .de-filter-btn.open { border-color: var(--de-accent); color: var(--de-accent); }
+.de-filter-btn.on { background: var(--de-accent); border-color: var(--de-accent); color: var(--de-accent-ink); }
+.de-filter-btn:disabled { cursor: default; opacity: 0.85; }
+.de-filter-btn:disabled:hover { border-color: var(--de-border); color: var(--de-muted); }
+.de-filter-btn.on:disabled:hover { border-color: var(--de-accent); color: var(--de-accent-ink); }
+.de-filtercard {
+  position: absolute; z-index: 30; display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; padding: 8px;
+  background: var(--de-pop); border: 1px solid var(--de-border); border-radius: 10px; box-shadow: var(--de-pop-shadow);
+  color: var(--de-ink); font: 13px/1.35 var(--de-font); cursor: default; user-select: none;
+}
+.de-filtercard-search {
+  box-sizing: border-box; width: 100%; padding: 5px 8px; border: 1px solid var(--de-border); border-radius: 6px; background: var(--de-pop); color: inherit; font: inherit; outline: none;
+}
+.de-filtercard-search:focus { border-color: var(--de-accent); box-shadow: inset 0 0 0 1px var(--de-accent); }
+.de-filtercard-list { flex: 1; min-height: 60px; max-height: 240px; overflow: auto; border: 1px solid var(--de-border); border-radius: 6px; padding: 2px 0; }
+.de-filtercard-item { display: flex; align-items: center; gap: 6px; padding: 3px 8px; cursor: pointer; }
+.de-filtercard-item:hover { background: var(--de-hover-soft); }
+.de-filtercard-item input { flex: none; margin: 0; accent-color: var(--de-accent); }
+.de-filtercard-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.de-filtercard-note { padding: 3px 8px; color: var(--de-muted); font-size: 12px; }
+.de-filtercard-btns { display: flex; justify-content: flex-end; gap: 8px; }
+.de-filtercard-btns .de-btn { padding: 5px 14px; border: 1px solid var(--de-border); border-radius: 16px; background: var(--de-pop); }
+.de-filtercard-btns .de-btn-primary { background: var(--de-accent); border-color: var(--de-accent); color: var(--de-accent-ink); }
+.de-filtercard-btns .de-btn-primary:hover { background: var(--de-accent-hover); }
+.de-filtercard-btns .de-btn:disabled { opacity: 0.5; cursor: default; }
+
 /* docx: picture selection, outline, dialogs */
 .de-img-sel { position: absolute; z-index: 4; border: 1.5px solid var(--de-accent); pointer-events: none; }
 .de-img-h {
