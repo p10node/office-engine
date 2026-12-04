@@ -6,12 +6,13 @@ import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { sheetColor } from '../color'
-import { formatValue, formatText } from './numfmt'
+import { formatText, formatValue, isDateFormat } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { expandShared, formulaAt } from './structure'
 import { stripFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt } from './links'
+import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
@@ -160,6 +161,10 @@ export class SheetData {
    * as the sheet's XML is when it is saved (see `linksAt`).
    */
   links: FileLink[] = []
+  /** the data validations of the sheet (the rules for what may be typed in its cells), on the cells they are on now */
+  validations: DataValidation[] = []
+  /** a validation was set or taken away: their element is written from the model */
+  dirtyValidations = false
   colInfo: ColInfo[] = []
   defaultColW = 64
   defaultRowH = 20
@@ -176,6 +181,14 @@ export interface FileLink {
   rid?: string
   location?: string
   tooltip?: string
+}
+
+/** a value of a list: as shown, as typed to enter it (the number behind a formatted one), that number, and whether it shows as a date */
+export interface ListItem {
+  text: string
+  input: string
+  num?: number
+  date?: boolean
 }
 
 /** links of a sheet past which the rest are not read (Excel keeps 65,530 at most) */
@@ -199,7 +212,11 @@ class SheetHandler implements SaxHandler {
   private val = ''
   private formula = ''
   private hasVal = false
-  private capture = 0 // 1 v, 2 f, 3 inline t
+  private capture = 0 // 1 v, 2 f, 3 inline t, 4 / 5 the formulas of a validation
+  /** the <dataValidation> being read */
+  private dv?: DataValidation
+  /** the validations seen so far, those left out too */
+  private dvs = 0
   private fShared = -1
   private fArray = ''
   private cm = 0
@@ -340,9 +357,21 @@ class SheetHandler implements SaxHandler {
       case 'hyperlink':
         if (a.ref && this.d.links.length < MAX_LINKS) this.d.links.push({ ref: a.ref, rid: a['r:id'] || undefined, location: a.location || undefined, tooltip: a.tooltip || undefined })
         return true
+      case 'dataValidation': {
+        const n = this.dvs++
+        const { sqref, ...rest } = a
+        const ranges = sqref ? parseSqref(sqref) : []
+        if (!ranges.length || this.d.validations.length >= MAX_VALIDATIONS) return true
+        this.dv = { ranges, a: rest, n }
+        return
+      }
+      case 'formula1':
+      case 'formula2':
+        if (!this.dv) return true
+        this.capture = name === 'formula1' ? 4 : 5
+        return
       case 'extLst':
       case 'conditionalFormatting':
-      case 'dataValidations':
       case 'headerFooter':
         return true
     }
@@ -357,6 +386,14 @@ class SheetHandler implements SaxHandler {
         return
       case 'is':
         this.inIs = false
+        return
+      case 'formula1':
+      case 'formula2':
+        this.capture = 0
+        return
+      case 'dataValidation':
+        if (this.dv) this.d.validations.push(this.dv)
+        this.dv = undefined
         return
       case 'c': {
         const cells = this.rowCells
@@ -454,6 +491,8 @@ class SheetHandler implements SaxHandler {
     if (this.capture === 1) this.val += t
     else if (this.capture === 2) this.formula += t
     else if (this.capture === 3) this.val += t
+    else if (this.capture === 4 && this.dv) this.dv.f1 = (this.dv.f1 ?? '') + t
+    else if (this.capture === 5 && this.dv) this.dv.f2 = (this.dv.f2 ?? '') + t
   }
 }
 
@@ -1087,10 +1126,61 @@ export class XlsxWorkbook {
       out = { value, formula: formula ? '=' + formula : undefined, type }
       break
     }
-    if (!d || !withLinks) return out
+    if (!d) return out
+    const rule = d.validations.length ? validationAt(d.validations, r, c) : undefined
+    if (rule) out = { ...(out ?? { value: '', type: 'empty' }), validation: cellValidation(rule, r, c) }
+    if (!withLinks) return out
     const links = await linksAt(this, sheet, d, r, c, formula || undefined, t === T_SST || t === T_STR ? out?.value : undefined)
     if (!links.length) return out
     return { ...(out ?? { value: '', type: 'empty' }), links }
+  }
+
+  /**
+   * The values of the list cell (r, c) takes, when its validation is one: those typed in the rule (`typed`), or what
+   * the cells its formula names show, the empty ones left out, each value once. `max` values at most (`capped` past
+   * it). Undefined when the cell has no list.
+   */
+  async listItems(sheet: number, r: number, c: number, max: number): Promise<{ items: ListItem[]; typed: boolean; capped: boolean } | undefined> {
+    const d = this.sheetsData.get(sheet)
+    const v = d && validationAt(d.validations, r, c)
+    if (!v || v.a.type !== 'list' || !v.f1) return undefined
+    const typed = literalList(v.f1)
+    if (typed) return { items: typed.slice(0, max).map((text) => ({ text, input: text })), typed: true, capped: typed.length > max }
+    const items: ListItem[] = []
+    const at = this.calc.cellsOf(sheet, formulaFor(v, v.f1, r, c), r, c)
+    if (!at) return { items, typed: false, capped: false }
+    await this.loadSheet(at.sheet, () => {})
+    const src = this.sheetsData.get(at.sheet)
+    if (!src) return { items, typed: false, capped: false }
+    const r1 = Math.min(at.r1, Math.max(src.maxRow, src.rows.length - 1))
+    await this.ensure(src, at.r0, r1)
+    const xfs = this.styles.xfs
+    const seen = new Set<string>()
+    for (let rr = at.r0; rr <= r1; rr++) {
+      const row = src.rows[rr]
+      if (!row) continue
+      for (let k = colAt(row, at.c0); k < row.length && (row[k] as number) <= at.c1; k += 4) {
+        const t = row[k + 1] as number
+        const val = row[k + 2]
+        const fmt = (xfs[row[k + 3] as number] ?? xfs[0])?.numFmt
+        let item: ListItem
+        if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
+        else if (t === T_SST || t === T_STR) {
+          const str = t === T_SST ? (this.sst[val as number] ?? '') : (val as string)
+          item = { text: formatText(str, fmt), input: str }
+        } else if (t === T_BOOL) item = { text: val ? 'TRUE' : 'FALSE', input: val ? 'TRUE' : 'FALSE' }
+        else if (t === T_DATE) {
+          const serial = isoToSerial(val as string, this.date1904)
+          const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
+          item = serial === null ? { text, input: text } : { text, input: String(serial), num: serial, date: true }
+        } else continue
+        if (item.text === '' || seen.has(item.text)) continue
+        if (items.length >= max) return { items, typed: false, capped: true }
+        seen.add(item.text)
+        items.push(item)
+      }
+    }
+    return { items, typed: false, capped: false }
   }
 
   unload(sheet: number) {

@@ -140,6 +140,8 @@ export function XlsxToolbar(props: {
   onSort: (desc: boolean) => void
   onRows: (k: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'hideRows' | 'hideCols' | 'unhideRows' | 'unhideCols') => void
   onFind: () => void
+  /** opens the Data validation dialog for the selected cells; without it the toolbar has no button for it */
+  onValidation?: () => void
 }) {
   const { css, onFormat: f } = props
   const [bColor, setBColor] = useState('#000000')
@@ -283,6 +285,7 @@ export function XlsxToolbar(props: {
       <Sep />
       <Btn icon="clear" title={kb(t.edit.clearFormat, `${MOD}\\`)} onClick={() => f({ clear: true })} />
       <Btn icon="search" title={kb(t.edit.findReplace, `${MOD}F`)} onClick={props.onFind} />
+      {props.onValidation && <Btn icon="validation" title={t.xlsx.validation} onClick={props.onValidation} />}
     </EditorBar>
   )
 }

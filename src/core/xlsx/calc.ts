@@ -7,6 +7,7 @@ import {
   evaluate,
   evaluateArray,
   evaluateDynamic,
+  evaluateRange,
   FormulaError,
   isVolatile,
   namesIn,
@@ -414,6 +415,24 @@ export class Calc {
       if (rg && r >= rg.r0 && r <= rg.r1 && c >= rg.c0 && c <= rg.c1) return k
     }
     return undefined
+  }
+
+  /**
+   * The cells a formula names when read at cell (r, c) of `sheet`: the source of a list (a range, a defined name,
+   * OFFSET, INDIRECT). Undefined when it gives no cells, or does not read.
+   */
+  cellsOf(sheet: number, text: string, r: number, c: number): { sheet: number; r0: number; c0: number; r1: number; c1: number } | undefined {
+    const prev = this.cur
+    this.cur = sheet
+    try {
+      const rg = evaluateRange(parseFormula(text), { provider: this.provider(new Set(), new Set()), sheet: this.wb.sheets[sheet]?.name, r, c })
+      const s = rg ? this.sheetIndex(rg.sheet, sheet) : -1
+      return rg && s >= 0 ? { sheet: s, r0: rg.r0, c0: rg.c0, r1: rg.r1, c1: rg.c1 } : undefined
+    } catch {
+      return undefined
+    } finally {
+      this.cur = prev
+    }
   }
 
   /** whether a cell holds a value a dynamic array formula spilled there (not the formula's own cell) */

@@ -92,6 +92,11 @@ export function followSheetTail(xml: string, shifts: Shift[], renames: [string, 
   } catch {
     return xml
   }
+  return serialize(followNodes(nodes, shifts, renames, sheetName)) + xml.slice(end)
+}
+
+/** Elements of a sheet's tail, with the rows / columns that moved and the sheets that were renamed: see `followSheetTail`. */
+export function followNodes(nodes: RChild[], shifts: Shift[], renames: [string, string][], sheetName: string): RChild[] {
   const formula = (text: string) => {
     for (const [from, to] of renames) text = renameSheetInFormula(text, from, to)
     for (const s of shifts) text = shiftFormula(text, { sheet: sheetName, formulaSheet: sheetName, ...s })
@@ -147,7 +152,7 @@ export function followSheetTail(xml: string, shifts: Shift[], renames: [string, 
     }
     return out
   }
-  return serialize(walk(nodes)) + xml.slice(end)
+  return walk(nodes)
 }
 
 /** rewrites the text of every `<c:f>` (the cells a chart draws) of a chart part */

@@ -224,8 +224,16 @@ export class Engine {
         )
         return
       }
-      case 'xlsx.set':
+      case 'xlsx.set': {
+        // what a person types where a list says which values a cell takes: refused before anything changes
+        const no = (args[2] as SetOptions | undefined)?.validate && (await this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
+        if (no) throw new Error(no.title ? `${no.title}: ${no.message}` : no.message)
         return this.withHistory(this.xed().setCells(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
+      }
+      case 'xlsx.refused':
+        return this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined)
+      case 'xlsx.listValues':
+        return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range)
       case 'xlsx.region':

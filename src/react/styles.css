@@ -1181,6 +1181,24 @@
 .de-linkcard-goto:hover { text-decoration: underline; }
 .de-linkcard-goto { padding: 0; border: 0; background: none; font: inherit; font-weight: 500; cursor: pointer; text-align: left; }
 .de-linkcard-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--de-muted); font-size: 12px; }
+/* XLSX: the list of values a cell takes (its data validation): a button at the cell, the values under it; its dialog */
+.de-list-btn {
+  position: absolute; z-index: 4; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; padding: 0;
+  border: 1px solid var(--de-border); border-radius: 3px; background: var(--de-pop); color: var(--de-muted); cursor: pointer;
+}
+.de-list-btn:hover, .de-list-btn.open { border-color: var(--de-accent); color: var(--de-accent); }
+.de-listcard {
+  position: absolute; z-index: 30; box-sizing: border-box; padding: 4px 0; overflow: auto;
+  background: var(--de-pop); border: 1px solid var(--de-border); border-radius: 8px; box-shadow: var(--de-pop-shadow);
+  color: var(--de-text); font: 13px/1.4 var(--de-font); text-align: left; cursor: default; user-select: none;
+}
+.de-listcard-item { padding: 4px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.de-listcard-item:hover { background: var(--de-hover-soft); }
+.de-listcard-item.on { background: var(--de-hover-solid); }
+.de-listcard-note { padding: 4px 10px; color: var(--de-muted); font-size: 12px; }
+.de-dv-row { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.de-dv-opt { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.de-dialog .de-dv-opt input, .de-dv-opt input { width: auto; padding: 0; margin: 0; accent-color: var(--de-accent); }
 
 /* docx: picture selection, outline, dialogs */
 .de-img-sel { position: absolute; z-index: 4; border: 1.5px solid var(--de-accent); pointer-events: none; }

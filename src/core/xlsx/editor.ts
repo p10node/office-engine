@@ -14,17 +14,18 @@ import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
 import { readTyped, type TypedNumber } from '../number-input'
 import { parseSheetStyles } from './styles'
-import type { BookOp, BorderKind, CellInput, ClipCell, ColInfo, FindOptions, FmtPatch, Merge, Range, RowAttrs, SetOptions, SheetOp, SheetProgress, XlsxClip, XlsxEditResult } from './types'
+import type { BookOp, BorderKind, CellInput, ClipCell, ColInfo, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XlsxClip, XlsxEditResult } from './types'
+import { LIST_REFUSED, listFormula, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
+import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { loadDelimited, type DelimitedImport } from './import'
 import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { Value } from './formula'
-import { followParts, followSheetTail, renameInCharts, sheetTail, type PartEdit } from './follow'
+import { followNodes, followParts, followSheetTail, renameInCharts, sheetTail, type PartEdit } from './follow'
 import {
   colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST,
-  T_STR, XlsxWorkbook,
+  T_STR, XlsxWorkbook, type ListItem,
 } from './workbook'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -81,6 +82,11 @@ export interface Change {
    * move), by cell.
    */
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
+  /**
+   * the data validations of sheets before and after. `range`: the cells they were set on (without it they followed
+   * rows / columns); a validation is never changed in place, the list is
+   */
+  rules?: { sheet: number; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
   /** the format (style index) of cells before and after, by cell key; -1: no cell (the change made one to hold a format) */
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
 }
@@ -640,6 +646,9 @@ export class XlsxEditor {
       case 'sort':
         this.denySheet(d, 'sort', 'sorting')
         return this.denyLocked(d, op.range)
+      // (a protected sheet has no flag that allows it: Excel takes Data Validation away on one)
+      case 'validate':
+        return this.denySheet(d, 'dataValidation', 'changing the data validation')
     }
   }
 
@@ -726,6 +735,61 @@ export class XlsxEditor {
     const all: { sheet: number; key: number }[] = []
     for (const [sheet, d] of this.wb.sheetsData) for (const key of d.formulas.keys()) all.push({ sheet, key })
     return [...this.wb.calc.recalc([], all)]
+  }
+
+  /**
+   * The values of the list cell (r, c) takes, for its dropdown (none: it has no list). What to type for a number is
+   * what it shows where that reads as the number (a date, a percentage: the cell then shows it so too).
+   */
+  async listValues(sheet: number, r: number, c: number): Promise<ListValues> {
+    // (the cells that hold the values may be computed, and found by formulas reading any sheet)
+    await this.ready()
+    const l = await this.wb.listItems(sheet, r, c, LIST_VALUES_MAX)
+    if (!l) return { values: [], inputs: [] }
+    const st = this.lockStyleAt(this.sheet(sheet), r, c)
+    const ctx = { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904 }
+    const input = (it: ListItem) => {
+      if (it.num === undefined) return it.input
+      const iso = it.date && it.num > 0 && it.num < 2958466 ? new Date((it.num - 25569 + (ctx.date1904 ? 1462 : 0)) * 86400000).toISOString().slice(0, 10) : ''
+      return [it.text, iso, it.input].find((t) => {
+        const { e, f } = parseInput(t, st, ctx)
+        return f === undefined && e?.[0] === T_NUM && e[1] === it.num
+      }) ?? it.input
+    }
+    return { values: l.items.map((i) => i.text), inputs: l.items.map(input), ...(l.capped ? { capped: true } : {}) }
+  }
+
+  /**
+   * What the lists of a sheet refuse of `inputs` (null: nothing): the first input that is not a value of the list its
+   * cell takes, when that list says to stop the others (its error alert is on, of the kind that stops), with the
+   * message the file has for it. Read as `setCells` reads them. An empty input and a formula are let through (what a
+   * formula gives is not checked); so is every input where the list cannot be read, or is longer than is compared.
+   * The validations of the other kinds refuse nothing. `setCells` does not ask: what a person types is asked about
+   * before (`SetOptions.validate`); a paste, a fill, a replace and what collaborators send are not checked.
+   */
+  async refused(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<Refused | null> {
+    // (most sheets have no such list: nothing to wait for)
+    const read = this.wb.sheetsData.get(sheet)
+    if (read?.done && !read.validations.some(stops)) return null
+    await this.ready()
+    const d = this.sheet(sheet)
+    const xfs = this.wb.styles.xfs
+    for (const { r, c, input } of inputs) {
+      const v = validationAt(d.validations, r, c)
+      if (!v || !stops(v) || input === '') continue
+      const l = await this.wb.listItems(sheet, r, c, LIST_CHECK_MAX)
+      if (!l || l.capped || (!l.typed && !l.items.length)) continue
+      const st = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
+      const { e, f } = parseInput(input, st, { fmt: xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale })
+      if (f !== undefined || !e) continue
+      // values typed in the rule are told apart by case, those held by cells are not (as Excel compares them)
+      const same = (a: string, b: string) => (l.typed ? a === b : a.toLowerCase() === b.toLowerCase())
+      const text = input.trim()
+      const num = (s: string) => (s.trim() !== '' && Number.isFinite(Number(s)) ? Number(s) : undefined)
+      const ok = l.items.some((it) => same(it.text, text) || same(it.input, text) || (e[0] === T_NUM && (it.num ?? num(it.input)) === e[1]) || (e[0] === T_BOOL && it.input.toUpperCase() === (e[1] ? 'TRUE' : 'FALSE')))
+      if (!ok) return { r, c, ...(v.a.errorTitle ? { title: v.a.errorTitle } : {}), message: v.a.error || LIST_REFUSED }
+    }
+    return null
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -1010,6 +1074,10 @@ export class XlsxEditor {
       const od = this.wb.sheetsData.get(o.sheet)
       if (od) setFormula(od, o.key, which === 'prev' ? o.prev : o.next)
     }
+    for (const v of ch.rules ?? []) {
+      const vd = this.wb.sheetsData.get(v.sheet)
+      if (vd) setValidations(vd, which === 'prev' ? v.before : v.after)
+    }
     for (const p of ch.parts ?? []) this.wb.pkg.setPart(p.path, which === 'prev' ? p.prev : p.next)
     if (ch.book) {
       const b = which === 'prev' ? ch.book.before : ch.book.after
@@ -1082,6 +1150,12 @@ export class XlsxEditor {
       range: ch.range,
       lay: ch.lay ? { before: layoutState(d), after: which === 'prev' ? ch.lay.before : ch.lay.after } : undefined,
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
+      // (the cells of the change as they were; what others set on other cells since is theirs)
+      rules: ch.rules?.map((v) => {
+        const now = this.wb.sheetsData.get(v.sheet)?.validations ?? []
+        const [left, to] = which === 'prev' ? [v.after, v.before] : [v.before, v.after]
+        return { ...v, before: now, after: now === left || !v.range ? to : [...withoutRange(now, v.range), ...withinRange(to, v.range)] }
+      }),
       others: ch.others?.map((o) => ({ ...o, prev: this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? '', next: which === 'prev' ? o.prev : o.next })),
       // (the cells as they are formatted now, given the format of then)
       restyle: ch.restyle && {
@@ -1184,6 +1258,14 @@ export class XlsxEditor {
         this.formulaTouched = true
         const recalc = this.recalcAll()
         const ch: Change = { sheet, cells: [], range: all, full: { before, after: snapshot(d) }, cm }
+        // the lists of the other sheets that name cells of this one
+        for (const o of others) {
+          if (o.d === d || !o.d.validations.length) continue
+          const moved = mapValidations(o.d.validations, (f) => shiftFormula(f, { sheet: name, formulaSheet: o.name, axis, at: op.at, delta }))
+          if (moved.every((v, i) => v === o.d.validations[i])) continue
+          ;(ch.rules ??= []).push({ sheet: this.indexOf(o.d), before: o.d.validations, after: moved })
+          setValidations(o.d, moved)
+        }
         if (edits.length) ch.others = edits.map((e) => ({ sheet: this.indexOf(e.d), key: e.key, prev: e.prev, next: e.next }))
         if (followed.parts.length) {
           ch.parts = followed.parts
@@ -1259,6 +1341,25 @@ export class XlsxEditor {
       case 'sort':
         await this.wb.ensure(d, op.range.r0, op.range.r1)
         return this.sort(sheet, d, op.range, op.col, !!op.desc, op.order)
+      case 'validate': {
+        const R: Range = { r0: Math.max(0, op.range.r0), c0: Math.max(0, op.range.c0), r1: Math.min(op.range.r1, MAX_ROWS - 1), c1: Math.min(op.range.c1, MAX_COL - 1) }
+        if (R.r1 < R.r0 || R.c1 < R.c0) throw new Error('No cells to validate')
+        // (a whole column may be given a list: the view is told of the cells there are)
+        const there = this.used(d, R)
+        const range: Range = { ...R, r1: Math.max(R.r0, there.r1), c1: Math.max(R.c0, there.c1) }
+        const next = withoutRange(d.validations, R)
+        if (op.rule) {
+          // the list these cells all had, edited: its messages are the file's own, and stay
+          const had = validationAt(d.validations, R.r0, R.c0)
+          next.push(listValidation(R, op.rule, had?.ranges.some((g) => g.r0 <= R.r0 && g.r1 >= R.r1 && g.c0 <= R.c0 && g.c1 >= R.c1) ? had : undefined))
+        }
+        // nothing to take away: nothing to undo either
+        else if (next.length === d.validations.length && next.every((v, i) => v === d.validations[i])) return { sheet, range }
+        this.undoStack.push({ sheet, cells: [], range, rules: [{ sheet, range: R, before: d.validations, after: next }] })
+        this.redoStack = []
+        setValidations(d, next)
+        return { sheet, range }
+      }
     }
   }
 
@@ -1755,6 +1856,7 @@ export class XlsxEditor {
           const d = this.wb.sheetsData.get(s.index)
           if (!d) continue
           d.renames.push([old.name, name])
+          d.validations = mapValidations(d.validations, (f) => renameSheetInFormula(f, old.name, name))
           if (!this.newSheets.has(s.path) && !needsWrite(d) && (await sheetTail(pkg, s.path).catch(() => '')).toLowerCase().includes(old.name.toLowerCase())) d.formulaChanged = true
         }
         old.name = name
@@ -1781,6 +1883,10 @@ export class XlsxEditor {
         remap(sheets.map((_, i) => i).filter((i) => i !== op.index))
         // what read the sheet reads #REF! from now on, as Excel has it: a reference to a sheet the workbook does not have is not a formula it opens
         eachFormula((f) => dropSheetInFormula(f, s.name))
+        for (const d of this.wb.sheetsData.values()) {
+          const left = mapValidations(d.validations, (f) => dropSheetInFormula(f, s.name))
+          if (left.some((v, i) => v !== d.validations[i])) setValidations(d, left)
+        }
         // the calculation chain lists its cells: it goes at the next save
         this.formulaTouched = true
         this.wb.calc.invalidate()
@@ -2125,7 +2231,42 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
 }
 
 function needsWrite(d: SheetData): boolean {
-  return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0
+  return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0 || d.dirtyValidations
+}
+
+function setValidations(d: SheetData, list: DataValidation[]) {
+  d.validations = list
+  d.dirtyValidations = true
+}
+
+/** values the dropdown of a list holds at most */
+const LIST_VALUES_MAX = 2000
+/** values of a list past which what is typed in its cells is not compared with them (it is let through) */
+const LIST_CHECK_MAX = 100_000
+
+/**
+ * The validation that gives the cells of `range` a list. `had`: the list they had, whose messages and alert stay
+ * (they are the file's own) where the rule does not say otherwise.
+ */
+function listValidation(range: Range, rule: ListRule, had: DataValidation | undefined): DataValidation {
+  let f1: string
+  if (rule.source !== undefined) {
+    f1 = rule.source.trim().replace(/^=/, '')
+    try {
+      if (!f1) throw new Error('empty')
+      parseFormula(f1)
+    } catch {
+      throw new Error('The cells of the list are not given as a range that reads: write them like $A$1:$A$9 or Sheet2!$A$1:$A$9, or as a defined name.')
+    }
+    f1 = withFunctionPrefixes(f1)
+  } else f1 = listFormula(rule.values ?? [])
+  const a: Record<string, string> = had?.a.type === 'list' ? { ...had.a } : { type: 'list', allowBlank: '1', showInputMessage: '1', showErrorMessage: '1' }
+  const strict = rule.strict ?? true
+  if (strict !== (had?.a.type === 'list' ? stops(had) : undefined)) {
+    a.showErrorMessage = strict ? '1' : '0'
+    if (strict) delete a.errorStyle
+  }
+  return { ranges: [range], a, f1 }
 }
 
 /** the order that puts back what `order` moved */
@@ -2187,6 +2328,27 @@ function applyLayout(d: SheetData, l: LayoutState) {
   if (l.frozen) d.frozen = { ...l.frozen }
   if (l.gridLines !== undefined) d.gridLines = l.gridLines
   d.dirtyCols = d.dirtyMerges = d.dirtyView = true
+}
+
+/**
+ * Where, in what follows the rows of a sheet, the elements named (`a|b|c`, in the order of the schema) end: each is
+ * skipped whole, with what it holds (a filter holds its sort state). What comes after them in the schema goes there.
+ */
+function tailAfter(tail: string, names: string): number {
+  let at = 0
+  const open = new RegExp(`\\s*<([\\w.-]+:)?(${names})\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, 'y')
+  for (;;) {
+    open.lastIndex = at
+    const m = open.exec(tail)
+    if (!m) break
+    at = m.index + m[0].length
+    if (m[0].endsWith('/>')) continue
+    const close = `</${m[1] ?? ''}${m[2]}>`
+    const end = tail.indexOf(close, at)
+    if (end < 0) break
+    at = end + close.length
+  }
+  return at
 }
 
 /** hides / shows columns a..b (the width before hiding is kept for unhiding) */
@@ -2362,28 +2524,34 @@ class RowPatcher {
   private tailFix(tail: string): string {
     const d = this.d
     // filters, links, validations, conditional formats: with the rows / columns that moved, the sheets that were renamed
+    const source = tail
     tail = followSheetTail(tail, d.shifts, d.renames, this.sheetName)
+    if (d.dirtyValidations) tail = this.validationsFix(tail, source)
     if (!d.dirtyMerges && !d.structural) return tail
     const P = this.P
     const ms = d.merges
     const xml = ms.length ? `<${P}mergeCells count="${ms.length}">${ms.map((m) => `<${P}mergeCell ref="${colName(m.c0)}${m.r0 + 1}:${colName(m.c1)}${m.r1 + 1}"/>`).join('')}</${P}mergeCells>` : ''
     const re = new RegExp(`<${P}mergeCells\\b[\\s\\S]*?<\\/${P}mergeCells>|<${P}mergeCells\\b[^>]*\\/>`)
     if (re.test(tail)) return tail.replace(re, xml)
-    // after the elements that precede mergeCells in the schema: each skipped whole, with what it holds (a filter holds its sort state)
-    let at = 0
-    const open = /\s*<([\w.-]+:)?(sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews)\b(?:[^>"']|"[^"]*"|'[^']*')*>/y
-    for (;;) {
-      open.lastIndex = at
-      const m = open.exec(tail)
-      if (!m) break
-      at = m.index + m[0].length
-      if (m[0].endsWith('/>')) continue
-      const close = `</${m[1] ?? ''}${m[2]}>`
-      const end = tail.indexOf(close, at)
-      if (end < 0) break
-      at = end + close.length
-    }
+    // after the elements that precede mergeCells in the schema
+    const at = tailAfter(tail, 'sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews')
     return tail.slice(0, at) + xml + tail.slice(at)
+  }
+
+  /**
+   * The sheet's <dataValidations> as the model has them, in the place of those of `tail`. `source`: the tail as the file
+   * has it, whose elements the rules that were read keep. (The ones a newer Excel keeps in the extension list are not
+   * read: they stay as they are.)
+   */
+  private validationsFix(tail: string, source: string): string {
+    const find = (xml: string) => {
+      const at = tailAfter(xml, 'sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews|mergeCells|phoneticPr|conditionalFormatting')
+      return { at, text: /^\s*<([\w.-]+:)?dataValidations\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1dataValidations>)/.exec(xml.slice(at))?.[0] ?? '' }
+    }
+    const was = find(source).text
+    const now = find(tail)
+    const xml = validationsXml(this.d.validations, this.P, was ? rootEl(parseRaw(was)) : undefined, (n) => followNodes(n, this.d.shifts, this.d.renames, this.sheetName))
+    return tail.slice(0, now.at) + xml + tail.slice(now.at + now.text.length)
   }
 
   /** feeds decoded text; returns what can be written so far */

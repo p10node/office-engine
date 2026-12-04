@@ -14,8 +14,8 @@ export type PBookOp =
   | { op: 'duplicate'; path: string }
 
 export type XOp =
-  /** `locale`: the tag numbers were typed in, for every replica to read them alike (left out: a decimal point) */
-  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string }
+  /** `locale`: the tag numbers were typed in, for every replica to read them alike (left out: a decimal point); `validate`: to be checked here before it is shared, never sent */
+  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; validate?: boolean }
   | { t: 'fmt'; id: string; sheet: string; range: Range; patch: FmtPatch }
   /** `name`: the sheet's name where the operation was made, for rows / columns inserted or deleted (formulas typed meanwhile elsewhere read it by that name) */
   | { t: 'sheet'; id: string; sheet: string; op: SheetOp; name?: string }
@@ -75,7 +75,8 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'merge':
     case 'unmerge':
     case 'clear':
-    case 'fill': {
+    case 'fill':
+    case 'validate': {
       const range = shiftRange(op.range, axis, at, n)
       return range ? { ...op, range } : null
     }
@@ -142,6 +143,11 @@ function mapFormulas(op: XOp, fn: (f: string) => string): XOp {
       }),
     )
     return changed ? { ...op, op: { ...op.op, cells } } : op
+  }
+  // the cells a list names
+  if (op.t === 'sheet' && op.op.op === 'validate' && op.op.rule?.source !== undefined) {
+    const source = fn(op.op.rule.source.replace(/^\s*=/, ''))
+    return source === op.op.rule.source ? op : { ...op, op: { ...op.op, rule: { ...op.op.rule, source } } }
   }
   return op
 }

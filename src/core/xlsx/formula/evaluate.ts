@@ -533,6 +533,24 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
   }
 }
 
+/**
+ * The cells a formula gives, when it gives a range (a reference, a defined name, OFFSET, INDIRECT…): what the source
+ * of a list names. `sheet` as the formula says it (undefined: its own). Undefined when it gives values, or an error.
+ */
+export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number } | undefined {
+  const prev = getDate1904()
+  setDate1904(!!ctx.provider.date1904)
+  try {
+    const v = new Evaluator(ctx, ast).eval(ast, false)
+    return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
+  } catch (e) {
+    if (e instanceof EvalSignal) throw e
+    return undefined
+  } finally {
+    setDate1904(prev)
+  }
+}
+
 /** Parse + evaluate. Syntax errors evaluate to #NAME?. */
 export function evaluateFormula(text: string, ctx: EvalContext): Value {
   let ast: Ast

@@ -75,6 +75,8 @@ export class XlsxCollabWorker {
       this.dropSheet(null)
       return { res, rec: null }
     }
+    // nothing changed: nothing to revert
+    if (!ch && !grew) return { res, rec: null }
     const id = ++this.seq
     this.recs.set(id, { ch, styles: grew ? styles : undefined, op: op.id })
     this.byOp.set(op.id, id)

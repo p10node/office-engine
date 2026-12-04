@@ -106,6 +106,49 @@ export interface CellDetail {
   type: string
   /** where the cell links to, when it does (see `CellLink`) */
   links?: CellLink[]
+  /** the rule the file gives the cell for what may be typed in it, when it has one */
+  validation?: CellValidation
+}
+
+/** the data validation of a cell. Only a list is understood: the other kinds are kept in the file, and not enforced. */
+export interface CellValidation {
+  /** its kind, as the file says it: 'list', 'whole', 'decimal', 'date', 'time', 'textLength', 'custom' */
+  type: string
+  /** a list: the cell shows a button that opens it (a file can say not to); `xlsx.listValues` reads its values */
+  dropdown?: boolean
+  /** a list: its values, when they are typed in the rule */
+  values?: string[]
+  /** a list: the formula naming the cells that hold its values (no "="), when that is how it is given */
+  source?: string
+  /** a list: a value outside it is refused when typed (its error alert is on, of the kind that stops) */
+  strict?: boolean
+}
+
+/** the list of values cells take: typed (`values`) or held by cells (`source`); see the `validate` operation */
+export interface ListRule {
+  values?: string[]
+  /** a formula naming cells: `$A$1:$A$9`, `Lists!$A$2:$A$40`, a defined name (no "=") */
+  source?: string
+  /** a value outside the list is refused when typed (default: true) */
+  strict?: boolean
+}
+
+/** the values of a cell's list, for its dropdown: see `xlsx.listValues` */
+export interface ListValues {
+  /** the values as shown, in the order of the list, each once */
+  values: string[]
+  /** what to give `xlsx.set` for each, without a locale */
+  inputs: string[]
+  /** the list has more values than these */
+  capped?: boolean
+}
+
+/** an input a validation refuses: the cell, and the message for it (the file's own when it has one) */
+export interface Refused {
+  r: number
+  c: number
+  title?: string
+  message: string
 }
 
 /**
@@ -139,6 +182,12 @@ export interface SetOptions {
    * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
    */
   locale?: string
+  /**
+   * Refuse the inputs a person could not type: when the list of a cell (its data validation) takes no other values
+   * than its own and one of `cells` is another, nothing changes and the call fails with the message for it. Left out,
+   * every input goes in, as with a paste.
+   */
+  validate?: boolean
 }
 
 export type BorderKind = 'all' | 'outer' | 'inner' | 'none' | 'top' | 'bottom' | 'left' | 'right'
@@ -234,6 +283,11 @@ export type SheetOp =
    * typed in one of them at the same moment. An order that does not fit the range is left out.
    */
   | { op: 'sort'; range: Range; col: number; desc?: boolean; order?: number[] }
+  /**
+   * The list of values the cells of `range` take (a data validation of the list kind), in place of whatever
+   * validation they had; `rule: null` only takes that away. The cells already filled are not checked.
+   */
+  | { op: 'validate'; range: Range; rule: ListRule | null }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }

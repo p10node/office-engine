@@ -6,7 +6,7 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { POp } from '../../collab/pptx-ops'
 import type { PptxCollabResult } from '../../collab/pptx-worker'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookOp, CellDetail, CellInput, FindMatch, FindOptions, FmtPatch, Range, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookOp, CellDetail, CellInput, FindMatch, FindOptions, FmtPatch, ListValues, Range, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
@@ -123,8 +123,21 @@ export interface Methods {
   'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
-  /** what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point without one */
+  /**
+   * what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point
+   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input (what a person types)
+   */
   'xlsx.set'(sheet: number, cells: CellInput[], opts?: SetOptions): XlsxEditResult
+  /**
+   * the values of the list cell (r, c) takes (its data validation), for a dropdown: typed in the rule, or what the
+   * cells it names show (2,000 at most: `capped` past it); none when the cell has no list
+   */
+  'xlsx.listValues'(sheet: number, r: number, c: number): ListValues
+  /**
+   * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
+   * not a value of its cell's list, where the list stops the others; null when none is refused
+   */
+  'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */

@@ -162,6 +162,7 @@ const P = {
   present: <path d="M7 4l13 8-13 8z" />,
   sheetAdd: <path d="M12 5v14M5 12h14" />,
   replace: <path d="M4 8h15l-3.5-3.5M20 16H5l3.5 3.5" />,
+  validation: <path d="M4 6h10M4 12h6M4 18h6M13.5 15.5l2.5 2.5 4.5-5.5" />,
 } satisfies Record<string, ReactNode>
 
 /** the name of one of the viewer's icons */
