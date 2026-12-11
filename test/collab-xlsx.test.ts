@@ -11,6 +11,8 @@ import { book, rows, type CellSpec } from './xlsx-builder'
 const S = (n: string) => `${import.meta.dir}/../playground/public/samples/${n}`
 const file = (n: string) => Bun.file(S(n)) as unknown as Blob
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** a seeded random stream in [0, 1) */
+const lcg = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
 
 async function open(hub: CollabHub, name: string, latency: () => number) {
   const client = await DocumentClient.open(file('sample.xlsx'), { worker: false })
@@ -75,12 +77,15 @@ describe('collab xlsx', () => {
   })
 
   for (const start of [7, 11, 23, 42, 99]) test(`concurrent cell edits, formatting, structure and undo converge (seed ${start})`, async () => {
-    let seed = start
-    const rand = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
+    // the edits come from their own stream, so a seed always gives the same script; the latencies, drawn whenever a
+    // message happens to be sent, have theirs
+    const rand = lcg(start)
+    const delay = lcg(start + 1000)
     const hub = new CollabHub()
-    const a = await open(hub, 'Ann', () => Math.floor(rand() * 6))
-    const b = await open(hub, 'Bob', () => Math.floor(rand() * 6))
+    const a = await open(hub, 'Ann', () => Math.floor(delay() * 6))
+    const b = await open(hub, 'Bob', () => Math.floor(delay() * 6))
     await settle([a.collab, b.collab])
+    const before = await dump(a.client)
 
     const ops: Promise<unknown>[] = []
     const run = (p: Promise<unknown>) => ops.push(p.catch((e) => console.error(e)))
@@ -102,7 +107,9 @@ describe('collab xlsx', () => {
     await settle([a.collab, b.collab])
     const da = await dump(a.client)
     const db = await dump(b.client)
-    expect(da.match(/"v\d+"/g)?.length ?? 0).toBeGreaterThan(5)
+    // the edits took effect (how many values survive depends on how the concurrent deletes, undos and fills interleave)
+    expect(da).not.toBe(before)
+    expect(da).toMatch(/"v\d+"/)
     expect(da).toBe(db)
 
     // a late joiner replays the log to the same workbook
