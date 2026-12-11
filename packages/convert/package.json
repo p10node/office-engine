@@ -1,6 +1,6 @@
 {
   "name": "@p10node/convert",
-  "version": "0.1.0",
+  "version": "0.21.1",
   "description": "Office files converted on a server without LibreOffice: DOC, XLS, PPT, RTF, OpenDocument, Pages, Keynote, Numbers, Visio, CSV, Markdown, HTML to DOCX / XLSX / PPTX, and documents to text, Markdown, HTML or CSV. A function, a CLI and an HTTP service with Gotenberg's routes; no dependency",
   "type": "module",
   "license": "MIT",
