@@ -27,8 +27,12 @@ export type FileKind = DocKind | 'pdf'
 export interface PdfExport {
   /** the slides written, by index (default all); hidden ones only with `hidden` */
   slides?: number[]
-  /** hidden slides are written too (default false: not even when `slides` names them) */
+  /** hidden slides (or sheets) are written too (default false: not even when `slides` / `sheets` names them) */
   hidden?: boolean
+  /** a workbook: the sheets written, by index, or the active one, or all of them (default all); hidden ones only with `hidden` */
+  sheets?: number[] | 'active' | 'all'
+  /** a workbook: the pages written, by their place among all the pages of the sheets (from 0; default all) */
+  pages?: number[]
   /** the document's title in the file's metadata */
   title?: string
 }
@@ -201,6 +205,8 @@ export interface Methods {
   pdf(opts?: PdfExport): Blob
   /** a slide as an SVG picture, drawn as the PDF draws it */
   'pptx.svg'(index: number): string
+  /** a page of a sheet (from 0; the sheet printed alone) as an SVG picture, drawn as the PDF draws it */
+  'xlsx.svg'(sheet: number, page?: number): string
   /** a PDF file's bytes from `start` to `end` (excluded), as pdf.js asks for them */
   'pdf.read'(start: number, end: number): Uint8Array
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */

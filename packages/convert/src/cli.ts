@@ -23,10 +23,11 @@ Options:
                         (default: the Office format the file opens as: .doc → .docx, .csv → .xlsx)
   -o, --out <path>      the output file (one input; - for stdout) or an existing directory
       --name <name>     the name of the file read from stdin (-): its extension tells text formats
-      --sheet <n|name>  CSV / TSV: the sheet written (default: the one the file was saved on)
+      --sheet <n|name>  CSV / TSV: the sheet written (default: the one the file was saved on);
+                        PDF: the one sheet written (default: all but the hidden ones)
       --encoding <enc>  text files: the encoding they are read in (default: a guess)
-      --slides <pages>  PDF: the slides written, as 1-3,5 (default all but the hidden ones)
-      --hidden          PDF: hidden slides too
+      --slides <pages>  PDF: the slides (a workbook: the pages) written, as 1-3,5 (default all but the hidden ones)
+      --hidden          PDF: hidden slides or sheets too
       --fonts <path>    PDF: a font file or folder to set text in, before the system's (again for more)
       --no-system-fonts PDF: only the fonts of --fonts
   -f, --force           overwrite files that exist

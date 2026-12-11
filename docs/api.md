@@ -681,7 +681,7 @@ const shaper: Shaper = {
 
 ### PDF output
 
-A presentation is written as a PDF file by the library itself: no browser, no print dialog, no dependency, in the worker or on a server (`new Engine(emit)`). Its text is set in the font files of `fonts.set` and embedded as subsets, with the text of their glyphs, so it can be selected, copied and searched. Spreadsheets (#47) and documents (#48) follow.
+A presentation or a workbook is written as a PDF file by the library itself: no browser, no print dialog, no dependency, in the worker or on a server (`new Engine(emit)`). Its text is set in the font files of `fonts.set` and embedded as subsets, with the text of their glyphs, so it can be selected, copied and searched. Documents (#48) follow.
 
 ```ts
 await doc.call('fonts.set', fonts)                     // the files text is set in (see "Reading font files")
@@ -689,6 +689,9 @@ const pdf = await doc.call('pdf')                      // a Blob, application/pd
 await doc.call('pdf', { slides: [0, 2], title: 'Q3' }) // these slides; hidden ones only with `hidden: true`, even when named
 doc.on('warning', ({ text }) => {})                    // what could not be drawn as it is, once each
 const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG picture, drawn as the PDF draws it
+// a workbook: every sheet shown (default), 'active', or a list; hidden ones only with `hidden: true`
+await doc.call('pdf', { sheets: [0, 2], pages: [0, 1] }) // `pages`: by their place among all the sheets' pages, from 0
+const page = await doc.call('xlsx.svg', 0, 1)          // the second page of sheet 0 (printed alone) as an SVG picture
 
 // without a document: pages of drawing commands, and the backends that paint them
 import { slidePage, writePdf, pageToSvg, svgItems, FontBook } from '@p10node/office-engine/core'
@@ -697,6 +700,7 @@ const bytes = await writePdf([page], { title: 'Deck', onWarning: console.warn })
 ```
 
 - **Pages**: a slide is a page at the slide's size; shapes, preset and custom outlines, solid and gradient fills, picture fills, outlines with their dashes and arrowheads, flips and rotation, pictures with their crop and shape, tables (rows grow to their text), charts (the viewer's chart, as shapes and text) and text boxes are placed as the viewer places them. One page of the outline per slide title.
+- **Sheets**: printed as Excel prints them. The cells are the sheet's print areas (each on pages of its own), else the cells it uses (values, fills and borders, merged cells, pictures and charts, and the columns text runs on over). The page setup is the sheet's: paper size and orientation, margins, the scale or the pages to fit it to (the largest whole percent, manual breaks then left out), the rows and columns repeated on each page, manual page breaks, the page order, centring, gridlines and row and column headings when asked. The header and footer have their left, centre and right parts, fonts and fields (`&P`, `&N`, `&D`, `&T`, `&A`, `&F`), a first and even page's own; pages are numbered through the sheets written, and a sheet that sets its first page's number starts there. Cells are drawn as the grid draws them: the formatted values (a General number gives up decimals to fit, then shows ###, as does a number of another format), fills, borders (thin to thick, double, dashed, dotted, diagonal), merged cells, alignment and indent, wrapped, shrunk, turned and stacked text, and text running over the empty cells beside it, on to the next page. Pictures and charts are placed by their cells and split where a page ends. One page of the outline per sheet. Not drawn: conditional formats, sparklines, shapes and text boxes, comments.
 - **Text**: lines broken, aligned and spaced as the viewer's CSS does (`pre-wrap`, a unitless `line-height`), bullets in their hanging indent, underline, strikethrough, highlight, superscript and subscript, links, vertical text. Text no declared file serves is set in Helvetica (the PDF's own font, Windows-1252 characters only) and a warning names the font, so a server should declare its font files: Carlito, Caladea and Liberation stand in for Calibri, Cambria, Arial and Times New Roman.
 - **Fonts' licenses**: a font that may not be embedded, or only as bitmaps, has its text set in Helvetica with a warning; one that may not be subset is embedded whole (but a CJK font keyed by CID, whose glyphs are not its characters, is set in Helvetica too). A damaged font file falls back the same way and the rest of the file is written.
 - **Pictures**: JPEG copied as it is, PNG and GIF with their transparency, SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.

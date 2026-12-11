@@ -61,14 +61,13 @@ describe('convert', () => {
     expect(text(tsv.data)).toContain('North\t2026-01-16')
   })
 
-  test('formats a kind cannot be written as, and PDF of documents and workbooks, are refused', async () => {
+  test('formats a kind cannot be written as, and PDF of documents, are refused', async () => {
     const e = await convert(S('sample.pptx'), { to: 'csv' }).catch((e) => e)
     expect(e).toBeInstanceOf(ConvertError)
     expect(e.code).toBe('unsupported')
     const pdf = await convert(S('sample.docx'), { to: 'pdf' }).catch((e) => e)
     expect(pdf.code).toBe('not-implemented')
     expect(pdf.message).toContain('#48')
-    expect(await convert(S('sample.xlsx'), { to: 'pdf' }).catch((e) => e.message)).toContain('#47')
     expect(await convert(S('sample.xlsx'), { to: 'csv', sheet: 'No such sheet' }).catch((e) => e.code)).toBe('unsupported')
     expect(await convert(S('sample.xlsx'), { to: 'csv', sheet: 0.5 }).catch((e) => e.code)).toBe('unsupported')
   })
@@ -318,6 +317,22 @@ describe('PDF', () => {
     expect(pageRanges('1-1000000000')).toBeNull()
   })
 
+  test('a workbook (also a .xls, .ods or .csv file) as a PDF: the sheets shown, or the one named; the pages asked for', async () => {
+    const pages = (pdf: Uint8Array) => latin1(pdf).match(/\/Type\/Page\b/g)?.length ?? 0
+    const r = await convert(S('sample.xlsx'), { to: 'pdf', name: 'sales.xlsx', fonts })
+    expect(r).toMatchObject({ name: 'sales.pdf', type: 'application/pdf', ext: 'pdf', kind: 'xlsx' })
+    expect(latin1(r.data)).toMatch(/\/BaseFont\/[A-Z]{6}\+Calibri/)
+    const all = pages(r.data)
+    // the Sales sheet, its notes, 5,000 rows of data
+    expect(all).toBeGreaterThan(100)
+    const notes = await convert(S('sample.xlsx'), { to: 'pdf', fonts, sheet: 'Notes' })
+    expect(pages(notes.data)).toBe(1)
+    expect(pages((await convert(S('sample.xlsx'), { to: 'pdf', fonts, slides: [0, 2] })).data)).toBe(2)
+    expect(await convert(S('sample.xlsx'), { to: 'pdf', fonts, slides: [all] }).catch((e) => e.code)).toBe('unsupported')
+    expect(await convert(S('sample.xlsx'), { to: 'pdf', fonts, sheet: 'Nope' }).catch((e) => e.code)).toBe('unsupported')
+    for (const f of ['sample.xls', 'sample.ods', 'sample.csv']) expect(pages((await convert(S(f), { to: 'pdf', name: f, fonts })).data)).toBeGreaterThan(0)
+  })
+
   test('text no font file serves is set in Helvetica, and said so', async () => {
     const r = await convert(S('sample.pptx'), { to: 'pdf', fonts: [] })
     expect(latin1(r.data)).toContain('/BaseFont/Helvetica')
@@ -345,7 +360,7 @@ describe('PDF', () => {
     }
   })
 
-  test("Gotenberg's route: presentations as PDF, nativePageRanges; documents 501; what is not done here, 400", async () => {
+  test("Gotenberg's route: presentations and workbooks as PDF, nativePageRanges; documents 501; what is not done here, 400", async () => {
     const handle = createHandler(new Converter({ workers: 0, fonts }))
     const form = (files: [string, Uint8Array][], fields: Record<string, string> = {}) => {
       const fd = new FormData()
@@ -360,6 +375,11 @@ describe('PDF', () => {
     expect(res.headers.get('content-disposition')).toContain('filename="out.pdf"')
     expect(count(new Uint8Array(await res.arrayBuffer()))).toBe(2)
     expect((await post(form([['a.docx', S('sample.docx')]]))).status).toBe(501)
+    // a workbook: its sheets' pages
+    const book = await post(form([['sales.xlsx', S('sample.xlsx')]], { nativePageRanges: '1-2' }))
+    expect(book.status).toBe(200)
+    expect(book.headers.get('content-type')).toBe('application/pdf')
+    expect(latin1(new Uint8Array(await book.arrayBuffer())).match(/\/Type\/Page\b/g)?.length).toBe(2)
     expect((await post(form([['a.pptx', S('sample.pptx')]], { nativePageRanges: 'x' }))).status).toBe(400)
     expect((await post(form([['a.pptx', S('sample.pptx')], ['b.odp', S('sample.odp')]], { merge: 'true' }))).status).toBe(400)
     expect((await post(form([['a.pptx', S('sample.pptx')]], { pdfa: 'PDF/A-2b' }))).status).toBe(400)

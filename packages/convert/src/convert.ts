@@ -30,12 +30,12 @@ export type Kind = 'docx' | 'xlsx' | 'pptx'
 /** what each kind of document can be written as; the first is what it opens as (`docx` for a .doc, an .odt, a .md…) */
 export const WRITES: Record<Kind, readonly Target[]> = {
   docx: ['docx', 'txt', 'md', 'html'],
-  xlsx: ['xlsx', 'csv', 'tsv'],
+  xlsx: ['xlsx', 'pdf', 'csv', 'tsv'],
   pptx: ['pptx', 'pdf', 'txt'],
 }
 
 /** the issue PDF output of a kind of document waits for */
-const PDF_LATER: Partial<Record<Kind, string>> = { xlsx: 'p10node/office-engine#47', docx: 'p10node/office-engine#48' }
+const PDF_LATER: Partial<Record<Kind, string>> = { docx: 'p10node/office-engine#48' }
 
 const MIME: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -54,7 +54,10 @@ export interface ConvertOptions {
   to?: Target
   /** the file's name: its extension helps tell the format of text files (.md, .csv, .puml…) and names the result */
   name?: string
-  /** CSV / TSV output: the sheet written (its index or its name; default the sheet the file was saved on) */
+  /**
+   * CSV / TSV output: the sheet written (its index or its name; default the sheet the file was saved on). PDF output:
+   * the one sheet written (default every sheet but the hidden ones)
+   */
   sheet?: number | string
   /** text files: the encoding the bytes are read in (a `TextDecoder` label), instead of a guess */
   encoding?: string
@@ -69,9 +72,12 @@ export interface ConvertOptions {
    * serves is set in Helvetica, with a warning.
    */
   fonts?: FontFile[]
-  /** PDF output of a presentation: the slides written, by index from 0 (default all); hidden ones only with `hidden` */
+  /**
+   * PDF output of a presentation: the slides written, by index from 0 (default all); hidden ones only with `hidden`. Of
+   * a workbook: the pages written, by index from 0 among all the pages of its sheets
+   */
   slides?: number[]
-  /** PDF output of a presentation: hidden slides are written too (default false: not even when `slides` names them) */
+  /** PDF output: hidden slides or sheets are written too (default false: not even when `slides` / `sheet` names them) */
   hidden?: boolean
   /** gives up the conversion: the promise rejects with an `AbortError` */
   signal?: AbortSignal
@@ -231,6 +237,16 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       throw new ConvertError(`A ${KIND_NAME[info.kind]} cannot be written as ${to.toUpperCase()}: ${WRITES[info.kind].map((t) => t.toUpperCase()).join(', ')}`, 'unsupported')
     }
     const call = (method: string, ...args: unknown[]) => engine.call(method as never, args)
+    /** PDF output: text is set in the font files given, else the system's */
+    const useFonts = async () => {
+      // the fonts read from the disk by their paths, files no conversion has to read twice
+      engine.readFont = readFontFile
+      listeners.add((event, data) => {
+        if (event === 'font:error') warnings.push(`The font file of ${(data as Events['font:error']).family} could not be read: ${(data as Events['font:error']).message}`)
+      })
+      await call('fonts.set', opts.fonts ?? (await systemFonts()))
+      aborted(opts.signal)
+    }
 
     let out: Blob | string
     if (info.kind === 'docx') {
@@ -252,7 +268,17 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       }
     } else if (info.kind === 'xlsx') {
       if (to === 'xlsx') out = (await call('save')) as Blob
-      else {
+      else if (to === 'pdf') {
+        await useFonts()
+        // one sheet when one is named, else every sheet shown; `slides` (Gotenberg's page ranges) are the PDF's pages
+        const sheets = opts.sheet !== undefined && opts.sheet !== '' ? [sheetIndex(info, opts.sheet)] : 'all'
+        if (Array.isArray(sheets) && info.xlsx!.sheets[sheets[0]].hidden && !opts.hidden) throw new ConvertError('The sheet asked for is hidden: ask for it with `hidden: true`', 'unsupported')
+        if (sheets === 'all' && !opts.hidden && info.xlsx!.sheets.every((s) => s.hidden)) throw new ConvertError('Every sheet is hidden: ask for them with `hidden: true`', 'unsupported')
+        out = (await call('pdf', { sheets, ...(opts.slides ? { pages: opts.slides } : {}), ...(opts.hidden ? { hidden: true } : {}), title: baseName(name) }).catch((e: Error) => {
+          // pages asked for that the sheets do not have: the request's mistake
+          throw /^No page \d+/.test(e.message) ? new ConvertError(e.message, 'unsupported') : e
+        })) as Blob
+      } else {
         const sheet = sheetIndex(info, opts.sheet)
         await loaded(engine, listeners, sheet, opts.signal)
         // (refused while it is written, or before when the cells in use cannot fit: one at XFD1048576)
@@ -263,13 +289,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
     } else {
       if (to === 'pptx') out = (await call('save')) as Blob
       else if (to === 'pdf') {
-        // the fonts read from the disk by their paths, files no conversion has to read twice
-        engine.readFont = readFontFile
-        listeners.add((event, data) => {
-          if (event === 'font:error') warnings.push(`The font file of ${(data as Events['font:error']).family} could not be read: ${(data as Events['font:error']).message}`)
-        })
-        await call('fonts.set', opts.fonts ?? (await systemFonts()))
-        aborted(opts.signal)
+        await useFonts()
         const all = info.pptx!.slides
         if (opts.slides) for (const i of opts.slides) if (!Number.isInteger(i) || i < 0 || i >= all.length) throw new ConvertError(`No slide ${i + 1}: the presentation has ${all.length}`, 'unsupported')
         // every slide hidden, or none asked for: the request, not the file. Seen here, in the slides the file has, not

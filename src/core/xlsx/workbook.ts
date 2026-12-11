@@ -15,6 +15,7 @@ import { linksAt } from './links'
 import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
+import type { PageRaw } from './pagesetup'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
@@ -190,6 +191,8 @@ export class SheetData {
   defaultRowH = 20
   frozen = { rows: 0, cols: 0 }
   gridLines = true
+  /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
+  page?: PageRaw
   done = false
   error?: string
   loading?: Promise<void>
@@ -258,6 +261,9 @@ class SheetHandler implements SaxHandler {
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
   private rowLast = -1
   private rowUnordered = false
+  /** inside <rowBreaks> / <colBreaks>; the header or footer of <headerFooter> being read */
+  private breaks: 'row' | 'col' | '' = ''
+  private hf = ''
 
   /** fontPt: font size per cell format, used to auto-grow rows without explicit height */
   constructor(
@@ -400,6 +406,40 @@ class SheetHandler implements SaxHandler {
           this.d.frozen = { rows: ooxmlInt(a.ySplit, 0, MAX_ROWS - 1) ?? 0, cols: ooxmlInt(a.xSplit, 0, MAX_COL - 1) ?? 0 }
         }
         return
+      // how the sheet is printed (pagesetup.ts reads it)
+      case 'pageSetup':
+      case 'printOptions':
+      case 'pageMargins':
+      case 'pageSetUpPr':
+        ;(this.d.page ??= {})[name === 'pageSetup' ? 'setup' : name === 'printOptions' ? 'options' : name === 'pageMargins' ? 'margins' : 'pr'] = { ...a }
+        return true
+      case 'rowBreaks':
+      case 'colBreaks':
+        this.breaks = name === 'rowBreaks' ? 'row' : 'col'
+        return
+      case 'brk': {
+        // (a break Excel placed itself is not one the sheet asks for)
+        const id = this.breaks && (a.man === '1' || a.man === 'true') ? ooxmlInt(a.id, 1, this.breaks === 'row' ? MAX_ROWS - 1 : MAX_COL - 1) : undefined
+        if (id !== undefined) {
+          const page = (this.d.page ??= {})
+          ;(this.breaks === 'row' ? (page.rowBreaks ??= []) : (page.colBreaks ??= [])).push(id)
+        }
+        return true
+      }
+      case 'headerFooter':
+        ;((this.d.page ??= {}).hf ??= {}).a = { ...a }
+        return
+      case 'oddHeader':
+      case 'oddFooter':
+      case 'evenHeader':
+      case 'evenFooter':
+      case 'firstHeader':
+      case 'firstFooter':
+        if (!this.d.page?.hf) return true
+        this.hf = name
+        this.d.page.hf[name] = ''
+        this.capture = 6
+        return
       case 'sheetView':
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
         return
@@ -433,7 +473,6 @@ class SheetHandler implements SaxHandler {
         return
       case 'extLst':
       case 'conditionalFormatting':
-      case 'headerFooter':
         return true
     }
   }
@@ -461,6 +500,19 @@ class SheetHandler implements SaxHandler {
         return
       case 'formula1':
       case 'formula2':
+        this.capture = 0
+        return
+      case 'rowBreaks':
+      case 'colBreaks':
+        this.breaks = ''
+        return
+      case 'oddHeader':
+      case 'oddFooter':
+      case 'evenHeader':
+      case 'evenFooter':
+      case 'firstHeader':
+      case 'firstFooter':
+        this.hf = ''
         this.capture = 0
         return
       case 'dataValidation':
@@ -565,6 +617,7 @@ class SheetHandler implements SaxHandler {
     else if (this.capture === 3) this.val += t
     else if (this.capture === 4 && this.dv) this.dv.f1 = (this.dv.f1 ?? '') + t
     else if (this.capture === 5 && this.dv) this.dv.f2 = (this.dv.f2 ?? '') + t
+    else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] += t
   }
 }
 
