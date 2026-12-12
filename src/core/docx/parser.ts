@@ -1,19 +1,20 @@
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
+import { cssFont } from '../fonts'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
-import { desc, descAll, kid, kids, num, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
+import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from './omml'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
-  borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
+  border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, HeaderFooters, HFKind, Inline, ListMarker, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SrcRef, Table, TrackMark, TableCell, TableRow,
+  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, Table, TrackMark, TableCell, TableRow, WordArt,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
 import { PAGE_FIELD } from './spec'
@@ -23,6 +24,8 @@ interface FieldState {
   phase: 'instr' | 'result'
   kind?: 'PAGE' | 'NUMPAGES'
   href?: string
+  /** the field's number among the document's (two fields of one instruction side by side are two results) */
+  n: number
 }
 
 interface Sink {
@@ -65,9 +68,14 @@ export interface ConvHooks {
   chart?(target: string): ChartModel | undefined
   /** a section ends in the paragraph being read: its properties */
   section?(sectPr: XEl): void
+  /** a note's own mark (w:footnoteRef / w:endnoteRef), when notes are read for the PDF layout */
+  noteMark?(): string | undefined
 }
 
 const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
+
+/** fields whose result the PDF layout works out again: their result text carries the instruction (`fld`) */
+const LATE_FIELD = /^\s*(PAGEREF|DATE|TIME)\b/i
 
 function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
   const m = /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.exec(instr)
@@ -78,6 +86,17 @@ function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
 function fieldInstr(instr: string): { instr: string } | undefined {
   const text = instr.trim().replace(/\s+/g, ' ')
   return PAGE_FIELD.test(text) && !/^(PAGE|NUMPAGES)$/i.test(text) ? { instr: text } : undefined
+}
+
+const VML_COLORS: Record<string, string> = { silver: '#c0c0c0', gray: '#808080', grey: '#808080', black: '#000000', white: '#ffffff', red: '#ff0000', blue: '#0000ff', green: '#008000', yellow: '#ffff00' }
+
+/** a VML color ('#rrggbb', '#rgb', a name; anything after it, such as '[4]', left out) as '#rrggbb' */
+function vmlColor(v: string | undefined): string | undefined {
+  const c = v?.trim().split(/\s/)[0].toLowerCase()
+  if (!c) return undefined
+  if (/^#[0-9a-f]{6}$/.test(c)) return c
+  if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
+  return VML_COLORS[c]
 }
 
 function sameRecord(a: object | undefined, b: object | undefined): boolean {
@@ -118,6 +137,94 @@ export function pageSetup(sectPr: XEl | undefined): PageSetup {
     mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
     ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
+  }
+}
+
+/** a section's headers / footers, page numbers, page borders and vertical alignment (for the PDF layout) */
+export function sectExtra(sectPr: XEl): SectExtra {
+  const hf: SectExtra['hf'] = {}
+  for (const tag of ['headerReference', 'footerReference'] as const) {
+    for (const r of kids(sectPr, tag)) {
+      const id = r.a['r:id']
+      if (!id) continue
+      const type = r.a.type ?? 'default'
+      const base = tag === 'headerReference' ? 'header' : 'footer'
+      const key = type === 'first' ? (base === 'header' ? 'firstHeader' : 'firstFooter') : type === 'even' ? (base === 'header' ? 'evenHeader' : 'evenFooter') : base
+      hf[key] = id
+    }
+  }
+  const out: SectExtra = { hf }
+  const tp = kid(sectPr, 'titlePg')
+  if (tp && tp.a.val !== '0' && tp.a.val !== 'false' && tp.a.val !== 'off') out.titlePg = true
+  const pn = kid(sectPr, 'pgNumType')
+  const start = num(pn?.a.start)
+  if (start !== undefined && Number.isFinite(start)) out.pgStart = Math.max(0, Math.min(start, 1e6))
+  if (pn?.a.fmt) out.pgFmt = pn.a.fmt
+  const pb = kid(sectPr, 'pgBorders')
+  if (pb) {
+    const side = (n: string) => border(kid(pb, n)) ?? undefined
+    const sp = (n: string) => Math.max(0, Math.min(num(kid(pb, n)?.a.space, 0)!, 31))
+    const borders: PageBorders = {
+      top: side('top'), right: side('right'), bottom: side('bottom'), left: side('left'),
+      space: [sp('top'), sp('right'), sp('bottom'), sp('left')],
+      from: pb.a.offsetFrom === 'page' ? 'page' : 'text',
+      ...(pb.a.display ? { display: pb.a.display } : {}),
+    }
+    if (borders.top || borders.right || borders.bottom || borders.left) out.borders = borders
+  }
+  const va = kid(sectPr, 'vAlign')?.a.val
+  if (va === 'center' || va === 'bottom' || va === 'both') out.vAlign = va
+  return out
+}
+
+/** where a DrawingML anchor stands and how text goes around it */
+function anchorFloat(a: XEl): Float {
+  const emu = (v: string | undefined) => emuToPt(num(v, 0))
+  const pos = (tag: string) => {
+    const e = kid(a, tag)
+    const off = kid(e, 'posOffset')
+    const al = kid(e, 'align')
+    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined }
+  }
+  const h = pos('positionH')
+  const v = pos('positionV')
+  const simple = a.a.simplePos === '1' ? kid(a, 'simplePos') : undefined
+  let wrap: Float['wrap'] = 'none'
+  let side: string | undefined
+  for (const c of a.c) {
+    if (c.n === 'wrapSquare' || c.n === 'wrapTight' || c.n === 'wrapThrough') {
+      wrap = c.n === 'wrapSquare' ? 'square' : c.n === 'wrapTight' ? 'tight' : 'through'
+      side = c.a.wrapText
+    } else if (c.n === 'wrapTopAndBottom') wrap = 'topAndBottom'
+  }
+  return {
+    hRel: simple ? 'page' : h.rel, x: simple ? emu(simple.a.x) : h.off, ...(h.al && !simple ? { hAlign: h.al } : {}),
+    vRel: simple ? 'page' : v.rel, y: simple ? emu(simple.a.y) : v.off, ...(v.al && !simple ? { vAlign: v.al } : {}),
+    wrap, ...(side ? { side } : {}),
+    ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
+    dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],
+  }
+}
+
+/** a VML shape's CSS position as a float (absolute only), with the Office properties of its style */
+function vmlFloat(style: string | undefined, wrapEl: XEl | undefined): Float | undefined {
+  if (!style || !/position\s*:\s*absolute/i.test(style)) return undefined
+  const prop = (k: string) => new RegExp(`(?:^|;)\\s*${k}\\s*:\\s*([^;]+)`, 'i').exec(style)?.[1].trim()
+  const len = (k: string) => {
+    const v = prop(k)
+    const neg = v?.startsWith('-')
+    const l = v ? cssLen(`${k}:${neg ? v.slice(1) : v}`, k) ?? 0 : 0
+    return neg ? -l : l
+  }
+  const hAl = prop('mso-position-horizontal')
+  const vAl = prop('mso-position-vertical')
+  const z = Number(prop('z-index') ?? 0)
+  const wt = wrapEl?.a.type
+  const wrap: Float['wrap'] = wt === 'square' ? 'square' : wt === 'tight' ? 'tight' : wt === 'through' ? 'through' : wt === 'topAndBottom' ? 'topAndBottom' : 'none'
+  return {
+    hRel: prop('mso-position-horizontal-relative') ?? 'column', x: len('margin-left') + len('left'), ...(hAl && hAl !== 'absolute' ? { hAlign: hAl } : {}),
+    vRel: prop('mso-position-vertical-relative') ?? 'paragraph', y: len('margin-top') + len('top'), ...(vAl && vAl !== 'absolute' ? { vAlign: vAl } : {}),
+    wrap, ...(wrap === 'none' && z < 0 ? { behind: true } : {}), dist: [0, 9, 0, 9],
   }
 }
 
@@ -224,6 +331,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
 
 export class Converter {
   private fields: FieldState[] = []
+  private fieldSeq = 0
   private tableLayer?: Layer
   /** the tracked change (w:ins / w:del) the runs being read belong to */
   private tc?: TrackMark
@@ -271,8 +379,15 @@ export class Converter {
       case 'commentRangeEnd':
         this.rangeMark(el)
         break
+      case 'bookmarkStart':
+        // (between paragraphs: it marks the next one)
+        if (el.a.name && el.a.name !== '_GoBack' && this.bookmarks.length < 10_000) this.bookmarks.push(el.a.name)
+        break
     }
   }
+
+  /** bookmarks met between blocks, given to the next paragraph */
+  private bookmarks: string[] = []
 
   /** a comment range opens or closes (generated paragraphs carry their marks in `forced.map` instead) */
   private rangeMark(el: XEl) {
@@ -311,6 +426,11 @@ export class Converter {
     const code = this.styles.code(sid)
     let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, sid, ...(code !== undefined ? { code } : {}) }
     if (ps.pageBreakBefore) cur.pb = true
+    // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
+    const bm = this.bookmarks
+    this.bookmarks = []
+    for (const b of descAll(el, 'bookmarkStart')) if (b.a.name && b.a.name !== '_GoBack' && bm.length < 1000) bm.push(b.a.name)
+    if (bm.length) cur.bm = bm
     let lst: 'bullet' | 'number' | undefined
     if (level && numPr) {
       if (forced) {
@@ -366,7 +486,7 @@ export class Converter {
         const last = runs[runs.length - 1]
         if (x.t === 'text' && !x.cm) delete x.cm
         if (
-          x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp &&
+          x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp && last.fld === x.fld && last.fn === x.fn &&
           sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameRecord(last.tc, x.tc)
         )
           last.text += x.text
@@ -401,7 +521,7 @@ export class Converter {
     }
     if (d.sectPr) {
       this.hooks.section?.(d.sectPr)
-      out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage' })
+      out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr) })
     }
   }
 
@@ -439,7 +559,8 @@ export class Converter {
           else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
-            if (text) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}) })
+            const late = LATE_FIELD.test(c.a.instr ?? '') ? (c.a.instr ?? '').trim().slice(0, 200) : undefined
+            if (text) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}), ...(late ? { fld: late } : {}) })
             else sink.push({ t: 'shape', w: 0, h: 0, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}) })
           } else this.inlines(c.c, base, href, lk, sink)
           break
@@ -516,7 +637,8 @@ export class Converter {
       return
     }
     const rp = (rprExtra(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') || undefined
-    const text = (t: string, style = s, link = href) => sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}) })
+    const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
+      sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}) })
     for (const c of r.c) {
       const f = this.fields[this.fields.length - 1]
       // only the result of the outermost field is shown: no instruction, and nothing of a field inside an instruction
@@ -525,7 +647,7 @@ export class Converter {
       switch (c.n) {
         case 'fldChar': {
           const type = c.a.fldCharType
-          if (type === 'begin') this.fields.push({ instr: '', phase: 'instr' })
+          if (type === 'begin') this.fields.push({ instr: '', phase: 'instr', n: ++this.fieldSeq })
           else if (type === 'separate' && f) {
             f.phase = 'result'
             f.kind = fieldKind(f.instr)
@@ -547,7 +669,11 @@ export class Converter {
         case 't':
         case 'delText':
           if (hidden) break
-          if (c.t) text(c.t, s, [...this.fields].reverse().find((x) => x.href)?.href ?? href)
+          if (c.t) {
+            // (the result of a field the PDF layout works out again: its instruction comes along)
+            const late = [...this.fields].reverse().find((x) => x.phase === 'result' && LATE_FIELD.test(x.instr))
+            text(c.t, s, [...this.fields].reverse().find((x) => x.href)?.href ?? href, late?.instr.trim(), late?.n)
+          }
           break
         case 'tab':
         case 'ptab':
@@ -589,8 +715,18 @@ export class Converter {
           break
         case 'footnoteReference':
         case 'endnoteReference':
-          sink.push({ t: 'ref', text: this.hooks.note?.(c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id) ?? c.a.id ?? '*', s: { ...s, va: 'sup' }, src: objSrc(c) })
+          sink.push({
+            t: 'ref', text: this.hooks.note?.(c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id) ?? c.a.id ?? '*', s: { ...s, va: 'sup' }, src: objSrc(c),
+            ...(c.a.id !== undefined ? { note: [c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id] as ['foot' | 'end', string] } : {}),
+          })
           break
+        case 'footnoteRef':
+        case 'endnoteRef': {
+          // a note's own mark (notes read for the PDF layout only)
+          const mark = this.hooks.noteMark?.()
+          if (mark) sink.push({ t: 'text', text: mark, s: { ...s, va: 'sup' } })
+          break
+        }
       }
     }
     // the runs of a field the converter does not model as one (DATE, MERGEFIELD, TOC…), and runs made of markup it does not read
@@ -622,6 +758,7 @@ export class Converter {
     const h = emuToPt(num(ext?.a.cy, 0))
     const docPr = kid(box, 'docPr')
     const gd = path(box, 'graphic', 'graphicData')
+    const fl = box.n === 'anchor' ? anchorFloat(box) : undefined
     const txbx = descAll(gd, 'txbxContent')
     if (txbx.length) {
       const blocks = this.boxBlocks(txbx)
@@ -629,23 +766,56 @@ export class Converter {
       // hex digits only: the fill becomes a CSS background, where anything more (a url()) would be loaded
       const fill = fileHex(path(spPr, 'solidFill', 'srgbClr')?.a.val)
       const ln = fileHex(path(spPr, 'ln', 'solidFill', 'srgbClr')?.a.val)
-      sink.push({ t: 'box', w, h, blocks, fill, border: ln ? `1px solid ${ln}` : undefined, src })
+      sink.push({ t: 'box', w, h, blocks, fill, border: ln ? `1px solid ${ln}` : undefined, src, ...(fl ? { fl } : {}) })
       return
     }
     const blip = desc(gd, 'blip')
     const target = this.target(blip?.a['r:embed'])
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
-      sink.push({ t: 'img', target, w, h, alt: docPr?.a.descr || docPr?.a.title || undefined, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}) })
+      const sr = desc(gd, 'srcRect')
+      const cut = (v: string | undefined) => Math.max(0, Math.min(num(v, 0)! / 100000, 1))
+      const crop: [number, number, number, number] | undefined = sr && (sr.a.l || sr.a.t || sr.a.r || sr.a.b) ? [cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)] : undefined
+      sink.push({ t: 'img', target, w, h, alt: docPr?.a.descr || docPr?.a.title || undefined, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}) })
       return
     }
     const chart = desc(gd, 'chart')
     if (chart) {
       const model = this.hooks.chart?.(this.target(chart.a['r:id']) ?? '')
-      sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src })
+      sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src, ...(fl ? { fl } : {}) })
     }
     else if (desc(gd, 'relIds')) sink.push({ t: 'shape', w, h, label: 'Diagram', src })
-    else sink.push({ t: 'shape', w: 0, h: 0, src })
+    else {
+      // a shape of no text: its outline, for the PDF layout (the view shows nothing of it)
+      const geo = this.shapeGeo(gd)
+      sink.push(geo ? { t: 'shape', w, h, src, geo, ...(fl ? { fl } : {}) } : { t: 'shape', w: 0, h: 0, src })
+    }
+  }
+
+  /** a DrawingML shape's preset geometry, fill and line (its own, else its style's theme colors) */
+  private shapeGeo(gd: XEl | undefined): ShapeGeo | undefined {
+    // (a group of shapes is not drawn: its children are placed in the group's own space)
+    if (desc(gd, 'wgp') || desc(gd, 'grpSp')) return undefined
+    const sp = desc(gd, 'wsp')
+    const spPr = kid(sp, 'spPr')
+    const prst = kid(spPr, 'prstGeom')?.a.prst
+    if (!sp || !spPr || !prst) return undefined
+    const color = (e: XEl | undefined): string | undefined => {
+      const srgb = kid(e, 'srgbClr')
+      if (srgb) return fileHex(srgb.a.val)
+      const sch = kid(e, 'schemeClr')?.a.val
+      return sch ? this.theme.colors[sch === 'tx1' ? 'dk1' : sch === 'bg1' ? 'lt1' : sch === 'tx2' ? 'dk2' : sch === 'bg2' ? 'lt2' : sch] : undefined
+    }
+    const style = kid(sp, 'style')
+    const fill = kid(spPr, 'noFill') ? undefined : (color(kid(spPr, 'solidFill')) ?? (kid(spPr, 'solidFill') || kid(spPr, 'gradFill') ? undefined : color(kid(style, 'fillRef'))))
+    const ln = kid(spPr, 'ln')
+    const line = kid(ln, 'noFill') ? undefined : (color(kid(ln, 'solidFill')) ?? color(kid(style, 'lnRef')))
+    const xfrm = kid(spPr, 'xfrm')
+    const lw = num(ln?.a.w)
+    return {
+      prst, ...(fill ? { fill } : {}), ...(line ? { line } : {}), ...(lw !== undefined ? { lw: emuToPt(lw) } : {}),
+      ...(xfrm?.a.flipH === '1' ? { flipH: true } : {}), ...(xfrm?.a.flipV === '1' ? { flipV: true } : {}),
+    }
   }
 
   private vml(el: XEl, href: string | undefined, sink: Sink, src?: SrcRef): void {
@@ -654,13 +824,29 @@ export class Converter {
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
+    const fl = vmlFloat(style, desc(el, 'wrap'))
     if (tb) {
-      sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src })
+      sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src, ...(fl ? { fl } : {}) })
       return
     }
     const target = this.target(desc(el, 'imagedata')?.a['r:id'])
-    if (target && w && h) sink.push({ t: 'img', target, w, h, href, src })
-    else sink.push({ t: 'shape', w: 0, h: 0, src })
+    const tp = desc(el, 'textpath')
+    if (target && w && h) sink.push({ t: 'img', target, w, h, href, src, ...(fl ? { fl } : {}) })
+    else if (tp?.a.string && shape) {
+      // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
+      const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
+      const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
+      const fill = desc(el, 'fill')
+      const op = fill?.a.opacity
+      const wm: WordArt = {
+        text: tp.a.string,
+        ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
+        ...(vmlColor(shape.a.fillcolor) ? { color: vmlColor(shape.a.fillcolor) } : {}),
+        ...(op ? { opacity: Math.max(0, Math.min(1, op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : Number(op))) || 1 } : {}),
+        ...(rot ? { rot: Number(rot[1]) } : {}),
+      }
+      sink.push({ t: 'shape', w, h, src, wm, ...(fl ? { fl } : {}) })
+    } else sink.push({ t: 'shape', w: 0, h: 0, src })
   }
 
   table(el: XEl): Table {
@@ -697,6 +883,7 @@ export class Converter {
         row.exact = th.a.hRule === 'exact'
       }
       if (kid(trPr, 'tblHeader')) row.header = true
+      if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = num(kid(trPr, 'gridBefore')?.a.val, 0)!
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
@@ -1063,7 +1250,8 @@ export class DocxDocument {
     }
   }
 
-  private async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
+  /** a header / footer part's blocks, by its relationship id */
+  async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
     const root = await this.pkg.xml(rel.target)
@@ -1071,6 +1259,31 @@ export class DocxDocument {
     const conv = new Converter(this.styles, this.numbering, this.theme, await this.pkg.rels(rel.target))
     const out: Block[] = []
     for (const c of root.c) conv.blocks(c, out)
+    return out
+  }
+
+  /**
+   * The footnotes or endnotes of the document by their w:id, each as blocks whose first paragraph starts with the
+   * note's mark (the number its reference shows). Read for the PDF layout, after `stream` (which numbers the notes).
+   */
+  async notes(kind: 'foot' | 'end'): Promise<Map<string, Block[]>> {
+    const out = new Map<string, Block[]>()
+    const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
+    if (!rel || !this.pkg.has(rel.target)) return out
+    const root = await this.pkg.xml(rel.target)
+    if (!root) return out
+    let mark: string | undefined
+    const conv = new Converter(this.styles, this.numbering, this.theme, await this.pkg.rels(rel.target), { noteMark: () => mark, chart: (target) => this.charts.get(target) })
+    for (const n of root.c) {
+      if (n.n !== 'footnote' && n.n !== 'endnote') continue
+      const id = n.a.id
+      // (the separators are drawn by the layout; a note no reference shows is not drawn)
+      if (id === undefined || (n.a.type && n.a.type !== 'normal') || !this.noteSeq[kind].has(id)) continue
+      mark = this.noteText(kind, id)
+      const blocks: Block[] = []
+      for (const c of n.c) conv.blocks(c, blocks)
+      out.set(id, blocks)
+    }
     return out
   }
 
@@ -1194,6 +1407,7 @@ export class DocxDocument {
       if (this.evenOdd) meta.evenOdd = true
       this.hfRefs = { header: ref('headerReference', 'default'), footer: ref('footerReference', 'default'), firstHeader: first('headerReference'), firstFooter: first('footerReference') }
       Object.assign(meta, await this.headers())
+      meta.sx = sectExtra(sect)
     }
     cb.onMeta(meta)
     flush()

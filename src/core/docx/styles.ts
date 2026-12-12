@@ -30,7 +30,8 @@ export function border(el: XEl | undefined): Border | undefined | null {
   const v = el.a.val
   if (!v || v === 'nil' || v === 'none') return null
   const w = Math.max(0.5, (num(el.a.sz) ?? 4) / 8)
-  return { w: v === 'double' ? Math.max(w, 2.25) : w, style: BORDER_STYLE[v] ?? 'solid', color: hexColor(el.a.color) ?? '#000000' }
+  const space = num(el.a.space)
+  return { w: v === 'double' ? Math.max(w, 2.25) : w, style: BORDER_STYLE[v] ?? 'solid', color: hexColor(el.a.color) ?? '#000000', ...(space ? { space: Math.max(0, Math.min(space, 31)) } : {}) }
 }
 
 export const borderCss = (b: Border | null | undefined): string | undefined =>
@@ -155,6 +156,7 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break
       case 'contextualSpacing': ps.contextual = onOff(c); break
+      case 'bidi': ps.bidi = onOff(c); break
       case 'pageBreakBefore': ps.pageBreakBefore = onOff(c); break
       case 'outlineLvl': ps.outline = num(c.a.val); break
       case 'sectPr': out.sectPr = c; break

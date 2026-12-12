@@ -681,12 +681,13 @@ const shaper: Shaper = {
 
 ### PDF output
 
-A presentation is written as a PDF file by the library itself: no browser, no print dialog, no dependency, in the worker or on a server (`new Engine(emit)`). Its text is set in the font files of `fonts.set` and embedded as subsets, with the text of their glyphs, so it can be selected, copied and searched. Spreadsheets (#47) and documents (#48) follow.
+A presentation or a document is written as a PDF file by the library itself: no browser, no print dialog, no dependency, in the worker or on a server (`new Engine(emit)`). Its text is set in the font files of `fonts.set` and embedded as subsets, with the text of their glyphs, so it can be selected, copied and searched. Spreadsheets (#47) follow. Files that open as documents (DOC, RTF, ODT, Pages, Markdown, HTML, text, source code, diagrams, mail) are written the same way.
 
 ```ts
 await doc.call('fonts.set', fonts)                     // the files text is set in (see "Reading font files")
 const pdf = await doc.call('pdf')                      // a Blob, application/pdf: every slide but the hidden ones
 await doc.call('pdf', { slides: [0, 2], title: 'Q3' }) // these slides; hidden ones only with `hidden: true`, even when named
+await doc.call('pdf', { pages: [0, 1] })               // a document: these pages (from 0); a page it does not have is a RangeError
 doc.on('warning', ({ text }) => {})                    // what could not be drawn as it is, once each
 const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG picture, drawn as the PDF draws it
 
@@ -694,6 +695,8 @@ const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG pict
 import { slidePage, writePdf, pageToSvg, svgItems, FontBook } from '@p10node/office-engine/core'
 const page = await slidePage(slideModel, { fonts: new FontBook(fonts), part: async (name) => bytesOf(name) })
 const bytes = await writePdf([page], { title: 'Deck', onWarning: console.warn })
+// a document: read once by a DocxDocument, laid out as pages
+const pages = await docxPages(await readDocx(docxDocument), { fonts: new FontBook(fonts), part: async (name) => bytesOf(name) })
 ```
 
 - **Pages**: a slide is a page at the slide's size; shapes, preset and custom outlines, solid and gradient fills, picture fills, outlines with their dashes and arrowheads, flips and rotation, pictures with their crop and shape, tables (rows grow to their text), charts (the viewer's chart, as shapes and text) and text boxes are placed as the viewer places them. One page of the outline per slide title.
@@ -701,6 +704,14 @@ const bytes = await writePdf([page], { title: 'Deck', onWarning: console.warn })
 - **Fonts' licenses**: a font that may not be embedded, or only as bitmaps, has its text set in Helvetica with a warning; one that may not be subset is embedded whole (but a CJK font keyed by CID, whose glyphs are not its characters, is set in Helvetica too). A damaged font file falls back the same way and the rest of the file is written.
 - **Pictures**: JPEG copied as it is, PNG and GIF with their transparency, SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.
 - **Not yet**: shadows and other effects, pattern fills (drawn in their foreground color), tiled pictures (stretched), text columns, autofit that shrinks text (the file's own scale is used) or grows the shape to its text, notes pages, SmartArt and OLE objects.
+
+**Documents** are laid out by the library, not by the browser (#30's `exact` layout, used for the PDF only: the view still lays its text out with the DOM), so pages break in the same places on every machine with the same fonts:
+
+- **Lines**: runs measured in the font files (no kerning or ligatures, as Word sets text), broken at spaces, after hyphens and around ideographs (no line starts with closing CJK punctuation), long words cut. Tab stops (left, center, right, decimal, absolute position tabs) with their leaders, the hanging indent as a stop, default stops every half inch. Indents, alignment, justification (a line ending in a line break is stretched, as in Word), line spacing from the fonts' Windows metrics: single, multiples, exact and at least. List markers, superscript and subscript, small capitals, character spacing, highlight, underline kinds, strikethrough, tracked changes as the view shows them, colored code blocks, links.
+- **Pages**: paragraphs are cut between lines and tables between rows, or inside a row between its lines unless it may not be split, header rows repeated. Widow and orphan control, keep with next, keep lines together, page breaks. Sections with their page size, margins, text columns (balanced before a continuous break), headers and footers (first page, even and odd pages, inherited from the section before), page number format and restart, page borders and vertical alignment. A header taller than its margin pushes the text down.
+- **Fields** are worked out where they land: `PAGE`, `NUMPAGES`, `SECTIONPAGES`, `PAGEREF` (a table of contents' page numbers; its links go to the headings), `DATE` and `TIME` with their pictures. A second pass shows the page count and references.
+- **Notes and floats**: footnotes at the foot of their page below a separator, endnotes after the text. Floating pictures, text boxes, charts and shapes placed by their page, margin, column or paragraph, text going around them (square, tight, top and bottom) or not (behind, in front). WordArt watermarks of headers. Bookmarks are link targets, headings (outline levels) the PDF's outline.
+- **Not yet**: right-to-left paragraphs (bidi) and text that needs a shaper without one, hyphenation, East Asian grid snapping and vertical text, drop caps and frames, line numbers, footnotes continued on the next page, footnotes in text columns (they span the first column), groups of shapes and SmartArt, equations as built formulas (their text is drawn), EMF and WMF pictures, comments.
 
 ## Standalone packages
 

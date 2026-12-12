@@ -29,13 +29,13 @@ export type Kind = 'docx' | 'xlsx' | 'pptx'
 
 /** what each kind of document can be written as; the first is what it opens as (`docx` for a .doc, an .odt, a .md…) */
 export const WRITES: Record<Kind, readonly Target[]> = {
-  docx: ['docx', 'txt', 'md', 'html'],
+  docx: ['docx', 'pdf', 'txt', 'md', 'html'],
   xlsx: ['xlsx', 'csv', 'tsv'],
   pptx: ['pptx', 'pdf', 'txt'],
 }
 
 /** the issue PDF output of a kind of document waits for */
-const PDF_LATER: Partial<Record<Kind, string>> = { xlsx: 'p10node/office-engine#47', docx: 'p10node/office-engine#48' }
+const PDF_LATER: Partial<Record<Kind, string>> = { xlsx: 'p10node/office-engine#47' }
 
 const MIME: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -69,8 +69,13 @@ export interface ConvertOptions {
    * serves is set in Helvetica, with a warning.
    */
   fonts?: FontFile[]
-  /** PDF output of a presentation: the slides written, by index from 0 (default all); hidden ones only with `hidden` */
+  /**
+   * PDF output of a presentation: the slides written, by index from 0 (default all); hidden ones only with `hidden`.
+   * Of a document: its pages (as `pages`)
+   */
   slides?: number[]
+  /** PDF output of a document: the pages written, by index from 0 (default all) */
+  pages?: number[]
   /** PDF output of a presentation: hidden slides are written too (default false: not even when `slides` names them) */
   hidden?: boolean
   /** gives up the conversion: the promise rejects with an `AbortError` */
@@ -233,6 +238,16 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
     const call = (method: string, ...args: unknown[]) => engine.call(method as never, args)
 
     let out: Blob | string
+    /** the font files PDFs are set in: the fonts given, else the system's */
+    const pdfFonts = async () => {
+      // the fonts read from the disk by their paths, files no conversion has to read twice
+      engine.readFont = readFontFile
+      listeners.add((event, data) => {
+        if (event === 'font:error') warnings.push(`The font file of ${(data as Events['font:error']).family} could not be read: ${(data as Events['font:error']).message}`)
+      })
+      await call('fonts.set', opts.fonts ?? (await systemFonts()))
+      aborted(opts.signal)
+    }
     if (info.kind === 'docx') {
       // the blocks come as events while the body is read; `docx.start` resolves once it is read whole
       const blocks: Block[] = []
@@ -245,7 +260,15 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       aborted(opts.signal)
       if (failed) throw new Error(failed)
       if (to === 'docx') out = (await call('save')) as Blob
-      else if (to === 'txt') out = docxToText(blocks)
+      else if (to === 'pdf') {
+        await pdfFonts()
+        const pages = opts.pages ?? opts.slides
+        if (pages?.some((i) => !Number.isInteger(i) || i < 0)) throw new ConvertError('Pages are counted from 0', 'unsupported')
+        out = (await call('pdf', { ...(pages ? { pages } : {}), title: baseName(name) }).catch((e: unknown) => {
+          // (pages the document does not have: the request's, not the file's)
+          throw e instanceof RangeError ? new ConvertError(e.message, 'unsupported') : e
+        })) as Blob
+      } else if (to === 'txt') out = docxToText(blocks)
       else {
         const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>)
         out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: baseName(name), images })
@@ -263,13 +286,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
     } else {
       if (to === 'pptx') out = (await call('save')) as Blob
       else if (to === 'pdf') {
-        // the fonts read from the disk by their paths, files no conversion has to read twice
-        engine.readFont = readFontFile
-        listeners.add((event, data) => {
-          if (event === 'font:error') warnings.push(`The font file of ${(data as Events['font:error']).family} could not be read: ${(data as Events['font:error']).message}`)
-        })
-        await call('fonts.set', opts.fonts ?? (await systemFonts()))
-        aborted(opts.signal)
+        await pdfFonts()
         const all = info.pptx!.slides
         if (opts.slides) for (const i of opts.slides) if (!Number.isInteger(i) || i < 0 || i >= all.length) throw new ConvertError(`No slide ${i + 1}: the presentation has ${all.length}`, 'unsupported')
         // every slide hidden, or none asked for: the request, not the file. Seen here, in the slides the file has, not

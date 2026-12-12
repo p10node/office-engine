@@ -4,8 +4,8 @@
  *
  *   POST /convert                     multipart: the files (any field name), `to`, `sheet`, `encoding`, `language`,
  *                                     `slides` (PDF: "1-3,5"), `hidden`; or the file as the body: /convert?to=docx&name=report.doc
- *   POST /forms/libreoffice/convert   Gotenberg's route: the files to PDF, `nativePageRanges` the slides written,
- *                                     `exportHiddenSlides`. Presentations; documents and spreadsheets answer 501
+ *   POST /forms/libreoffice/convert   Gotenberg's route: the files to PDF, `nativePageRanges` the slides (or pages)
+ *                                     written, `exportHiddenSlides`. Presentations and documents; spreadsheets answer 501
  *                                     until their PDF is in; what it can be asked for and is not done here, 400
  *   GET  /health                      { status: 'up', details: … } as Gotenberg answers
  *   GET  /version                     the package version, as text

@@ -25,12 +25,14 @@ export interface MeasuredText extends Omit<TextMeasure, 'pieces'> {
 export type FileKind = DocKind | 'pdf'
 
 export interface PdfExport {
-  /** the slides written, by index (default all); hidden ones only with `hidden` */
+  /** presentations: the slides written, by index (default all); hidden ones only with `hidden` */
   slides?: number[]
   /** hidden slides are written too (default false: not even when `slides` names them) */
   hidden?: boolean
   /** the document's title in the file's metadata */
   title?: string
+  /** documents: the pages written, by index from 0 (default all) */
+  pages?: number[]
 }
 
 export interface OpenParams {

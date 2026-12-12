@@ -164,11 +164,10 @@ class PdfWriter {
         this.warn(`The font ${font.names.family} could not be embedded (${(e as Error).message}): its text is set in Helvetica`)
       }
     }
-    const kids: number[] = []
-    const outline: { title: string; page: number; h: number }[] = []
-    for (const page of pages) {
-      const ref = this.alloc()
-      kids.push(ref)
+    const kids: number[] = pages.map(() => this.alloc())
+    const outline: { title: string; page: number; h: number; level: number }[] = []
+    for (const [pi, page] of pages.entries()) {
+      const ref = kids[pi]
       const content = this.alloc()
       const W = page.w * PT
       const H = page.h * PT
@@ -178,12 +177,17 @@ class PdfWriter {
       await this.stream(content, '', latin1(ctx.ops.join('\n')))
       const annots: number[] = []
       for (const l of ctx.links) {
+        // a link into the document goes to its page; one to a page that is not written goes nowhere and is left out
+        const to = l.dest ? pages[l.dest.page] : undefined
+        if (l.dest && !to) continue
         const a = this.alloc()
-        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]/A<</S/URI/URI${uriString(l.url)}>>>>`)
+        const action = l.dest && to ? `/A<</S/GoTo/D[${kids[l.dest.page]} 0 R/XYZ 0 ${n((to.h - (l.dest.y ?? 0)) * PT)} 0]>>` : `/A<</S/URI/URI${uriString(l.url)}>>`
+        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]${action}>>`)
         annots.push(a)
       }
       this.set(ref, `<</Type/Page/Parent ${tree} 0 R/MediaBox[0 0 ${n(W)} ${n(H)}]/Resources ${this.resources(ctx.res)}/Contents ${content} 0 R${annots.length ? `/Annots[${annots.map((a) => `${a} 0 R`).join(' ')}]` : ''}>>`)
-      if (page.title) outline.push({ title: page.title, page: ref, h: H })
+      if (page.title) outline.push({ title: page.title, page: ref, h: H, level: 0 })
+      for (const o of page.outline ?? []) outline.push({ title: o.title, page: ref, h: (page.h - (o.y ?? 0)) * PT, level: Math.max(0, Math.min(o.level, 9)) })
     }
     this.set(tree, `<</Type/Pages/Kids[${kids.map((k) => `${k} 0 R`).join(' ')}]/Count ${kids.length}>>`)
     await this.writeFonts()
@@ -191,11 +195,28 @@ class PdfWriter {
     if (this.opts.outline !== false && outline.length) {
       const root = this.alloc()
       const refs = outline.map(() => this.alloc())
+      // nested by level: an entry's parent is the last one before it of a lower level
+      const parent: number[] = []
+      const stack: number[] = []
       outline.forEach((o, i) => {
-        const links = `${i ? `/Prev ${refs[i - 1]} 0 R` : ''}${i < refs.length - 1 ? `/Next ${refs[i + 1]} 0 R` : ''}`
-        this.set(refs[i], `<</Title ${pdfString(o.title)}/Parent ${root} 0 R${links}/Dest[${o.page} 0 R/XYZ 0 ${n(o.h)} 0]>>`)
+        while (stack.length && outline[stack[stack.length - 1]].level >= o.level) stack.pop()
+        parent.push(stack.length ? stack[stack.length - 1] : -1)
+        stack.push(i)
       })
-      this.set(root, `<</Type/Outlines/First ${refs[0]} 0 R/Last ${refs[refs.length - 1]} 0 R/Count ${refs.length}>>`)
+      const children = new Map<number, number[]>()
+      parent.forEach((p, i) => (children.get(p) ?? children.set(p, []).get(p)!).push(i))
+      const count = (i: number): number => (children.get(i) ?? []).reduce((a, c) => a + 1 + count(c), 0)
+      for (const [p, list] of children) {
+        list.forEach((i, k) => {
+          const o = outline[i]
+          const kids = children.get(i)
+          const links = `${k ? `/Prev ${refs[list[k - 1]]} 0 R` : ''}${k < list.length - 1 ? `/Next ${refs[list[k + 1]]} 0 R` : ''}`
+          const sub = kids ? `/First ${refs[kids[0]]} 0 R/Last ${refs[kids[kids.length - 1]]} 0 R/Count ${count(i)}` : ''
+          this.set(refs[i], `<</Title ${pdfString(o.title)}/Parent ${p < 0 ? root : refs[p]} 0 R${links}${sub}/Dest[${o.page} 0 R/XYZ 0 ${n(o.h)} 0]>>`)
+        })
+      }
+      const top = children.get(-1)!
+      this.set(root, `<</Type/Outlines/First ${refs[top[0]]} 0 R/Last ${refs[top[top.length - 1]]} 0 R/Count ${refs.length}>>`)
       outlines = `/Outlines ${root} 0 R/PageMode/UseOutlines`
     }
     this.set(catalog, `<</Type/Catalog/Pages ${tree} 0 R${outlines}>>`)
@@ -363,7 +384,7 @@ class PdfWriter {
         const pts = [apply(ctx.m, it.x, it.y), apply(ctx.m, it.x + it.w, it.y), apply(ctx.m, it.x, it.y + it.h), apply(ctx.m, it.x + it.w, it.y + it.h)]
         const xs = pts.map((p) => p[0])
         const ys = pts.map((p) => p[1])
-        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url })
+        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url, ...(it.dest ? { dest: it.dest } : {}) })
         return
       }
       case 'group': {
@@ -657,7 +678,7 @@ interface Ctx {
   base: Matrix
   /** the page's size in points: what a form's box must hold */
   page: [number, number]
-  links: { rect: number[]; url: string }[]
+  links: { rect: number[]; url: string; dest?: { page: number; y?: number } }[]
   /** resources the page uses: "F name ref", "X name ref"… */
   res: Set<string>
 }

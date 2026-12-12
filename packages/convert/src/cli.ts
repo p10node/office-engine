@@ -25,7 +25,7 @@ Options:
       --name <name>     the name of the file read from stdin (-): its extension tells text formats
       --sheet <n|name>  CSV / TSV: the sheet written (default: the one the file was saved on)
       --encoding <enc>  text files: the encoding they are read in (default: a guess)
-      --slides <pages>  PDF: the slides written, as 1-3,5 (default all but the hidden ones)
+      --slides <pages>  PDF: the slides (a document's pages) written, as 1-3,5 (default all but hidden slides)
       --hidden          PDF: hidden slides too
       --fonts <path>    PDF: a font file or folder to set text in, before the system's (again for more)
       --no-system-fonts PDF: only the fonts of --fonts

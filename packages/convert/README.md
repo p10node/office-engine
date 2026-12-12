@@ -4,7 +4,7 @@ Office files converted on a server, without LibreOffice: Word, Excel and PowerPo
 
 Part of [office-engine](https://github.com/p10node/office-engine): the same engine that opens these files in the browser, on worker threads.
 
-**PDF is written for presentations** (.pptx, .ppt, .odp, Keynote, Visio), by the engine itself ([#44](https://github.com/p10node/office-engine/issues/44)): Gotenberg's `/forms/libreoffice/convert` answers with their PDF. Spreadsheets ([#47](https://github.com/p10node/office-engine/issues/47)) and documents ([#48](https://github.com/p10node/office-engine/issues/48)) follow; until then it answers `501` for them.
+**PDF is written for presentations and documents** (.pptx, .ppt, .odp, Keynote, Visio; .docx, .doc, .rtf, .odt, Pages, Markdown, HTML, text, diagrams), by the engine itself ([#44](https://github.com/p10node/office-engine/issues/44), [#48](https://github.com/p10node/office-engine/issues/48)): Gotenberg's `/forms/libreoffice/convert` answers with their PDF. Spreadsheets ([#47](https://github.com/p10node/office-engine/issues/47)) follow; until then it answers `501` for them.
 
 ## Install
 
@@ -20,6 +20,7 @@ office-convert report.doc out/report.docx       # the format from the output's e
 office-convert *.xls *.ods -o converted/        # several at once, into a directory
 office-convert sales.xlsx -t csv --sheet Q3     # a sheet as CSV
 office-convert deck.pptx deck.pdf --slides 1-3  # slides as PDF
+office-convert report.docx -t pdf               # a document as PDF (--slides picks its pages)
 cat notes.md | office-convert - --name notes.md -t html -o - > notes.html
 office-convert serve -p 3000                    # the HTTP service
 ```
@@ -34,7 +35,7 @@ office-convert serve -p 3000                    # the HTTP service
 | `-j, --jobs`        | files at once: the number of CPUs                                               |
 | `--timeout`         | 120 s per file (0: no limit)                                                    |
 | `--max-size`        | 100 MB per file                                                                 |
-| `--slides`          | PDF: every slide; `1-3,5` for those                                             |
+| `--slides`          | PDF: every slide (a document: every page); `1-3,5` for those                    |
 | `--hidden`          | PDF: hidden slides are left out, also when `--slides` names them                |
 | `--fonts`           | PDF: a font file or folder to set text in, before the system's (again for more) |
 | `--no-system-fonts` | PDF: the system's fonts are used                                                |
@@ -45,11 +46,11 @@ The exit status is 1 when a file failed (the others are still written), 2 for a 
 
 | Input                                                                  | Opens as | Can be written as            |
 |------------------------------------------------------------------------|----------|------------------------------|
-| .docx .docm .dotx, .doc, .rtf, .odt .ott .fodt, .pages, .eml .msg, .md, .txt, .html, .mmd .puml .dot, source files | `docx` | `docx`, `txt`, `md`, `html` |
+| .docx .docm .dotx, .doc, .rtf, .odt .ott .fodt, .pages, .eml .msg, .md, .txt, .html, .mmd .puml .dot, source files | `docx` | `docx`, `pdf`, `txt`, `md`, `html` |
 | .xlsx .xlsm .xltx, .xls, .ods .ots .fods, .numbers, .csv .tsv         | `xlsx`   | `xlsx`, `csv`, `tsv`         |
 | .pptx .pptm .potx .ppsx, .ppt, .odp .otp .fodp, .key, .vsdx           | `pptx`   | `pptx`, `pdf`, `txt`         |
 
-PDF of a document or a workbook is refused with `not-implemented` until #48 and #47. The service tells this from the file's bytes before it waits for a thread or the font list, so a busy server still answers `501`. That early look runs on the server's own thread and is kept small: a ZIP of up to 4,096 entries whose parts naming the kind are up to 1 MB each, an old Office file up to 32 MB. A larger file waits its turn like any other, and the engine refuses it in a thread.
+PDF of a workbook is refused with `not-implemented` until #47. The service tells this from the file's bytes before it waits for a thread or the font list, so a busy server still answers `501`. That early look runs on the server's own thread and is kept small: a ZIP of up to 4,096 entries whose parts naming the kind are up to 1 MB each, an old Office file up to 32 MB. A larger file waits its turn like any other, and the engine refuses it in a thread.
 
 The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8.
 
@@ -71,23 +72,23 @@ curl -F files=@deck.pptx -F nativePageRanges=1-3 http://localhost:3000/forms/lib
 | Route                              |                                                                                  |
 |------------------------------------|----------------------------------------------------------------------------------|
 | `POST /convert`                    | multipart: the files (any field name), `to`, `sheet`, `encoding`, `language`, `slides` (PDF: `1-3,5`), `hidden`; or one file as the body, `to` / `name` in the query |
-| `POST /forms/libreoffice/convert`  | Gotenberg's route: the files to PDF, `nativePageRanges` the slides, `exportHiddenSlides`. Presentations; `501` for documents and spreadsheets. What it is asked for and does not do yet is answered `400`, not ignored: `merge` of several files, PDF/A and PDF/UA (`pdfa`, `pdfua`, `generateTaggedPdf`), passwords (`password`, `userPassword`, `ownerPassword`), splitting, watermarks and stamps (`nativeWatermarkText`, `nativeTiledWatermarkText`, `watermark…`, `stamp…`), `rotateAngle`, `metadata` (other than `{}` or `null`), a permission turned off (`allowCopying=false`…), notes (`exportNotes`, `exportNotesPages`, `exportOnlyNotesPages`, `exportNotesInMargin`), attachments (`embeds`, `addOriginalDocumentAsStream`, Factur-X). Every time such a field is sent counts, in the form or the query. Hints such as image quality, bookmarks and viewer preferences are left as they are. Booleans as Gotenberg reads them (`1`, `t`, `true`…), a field sent twice by its first value; several files give a ZIP of `deck.pptx.pdf`… A PDF file is answered `400`: it is shown as it is, not converted. |
+| `POST /forms/libreoffice/convert`  | Gotenberg's route: the files to PDF, `nativePageRanges` the slides or pages, `exportHiddenSlides`. Presentations and documents; `501` for spreadsheets. What it is asked for and does not do yet is answered `400`, not ignored: `merge` of several files, PDF/A and PDF/UA (`pdfa`, `pdfua`, `generateTaggedPdf`), passwords (`password`, `userPassword`, `ownerPassword`), splitting, watermarks and stamps (`nativeWatermarkText`, `nativeTiledWatermarkText`, `watermark…`, `stamp…`), `rotateAngle`, `metadata` (other than `{}` or `null`), a permission turned off (`allowCopying=false`…), notes (`exportNotes`, `exportNotesPages`, `exportOnlyNotesPages`, `exportNotesInMargin`), attachments (`embeds`, `addOriginalDocumentAsStream`, Factur-X). Every time such a field is sent counts, in the form or the query. Hints such as image quality, bookmarks and viewer preferences are left as they are. Booleans as Gotenberg reads them (`1`, `t`, `true`…), a field sent twice by its first value; several files give a ZIP of `deck.pptx.pdf`… A PDF file is answered `400`: it is shown as it is, not converted. |
 | `GET /health`                      | `{ "status": "up", "details": … }`, as Gotenberg answers                         |
 | `GET /version`                     | the version, as text                                                             |
 
 One file gives the converted file, several a ZIP. Gotenberg's headers are read: `Gotenberg-Output-Filename` names the result, `Gotenberg-Trace` comes back (a new id when there is none). What a file lost on the way (more columns than a sheet holds…) is in `Office-Convert-Warning` headers, percent-encoded.
 
-| Status | When                                                                                                                                                                        |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | no file, too many files, a format the file cannot be written as, slides that are not there, what Gotenberg's route is asked for and does not do yet                         |
-| 404    | a path the service does not have                                                                                                                                            |
-| 405    | not a POST                                                                                                                                                                  |
-| 413    | the request is larger than `MAX_SIZE`, or the converted file would be larger than 1 GB                                                                                      |
-| 422    | the file cannot be read: damaged, encrypted, not a format the engine knows (`400` on Gotenberg's route, as Gotenberg answers)                                               |
-| 499    | the client went away before the answer (nothing is sent)                                                                                                                    |
-| 500    | a conversion thread failed (it is started again for the next file)                                                                                                          |
-| 501    | PDF of a document or a spreadsheet (#48, #47); answered before the file is converted when its bytes say what it is (an Office or OpenDocument file, RTF), whatever its name |
-| 503    | the file took longer than `TIMEOUT`, or every thread is busy and the queue is full (`Retry-After`)                                                                          |
+| Status | When                                                                                                                                                         |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 400    | no file, too many files, a format the file cannot be written as, slides or pages that are not there, what Gotenberg's route is asked for and does not do yet |
+| 404    | a path the service does not have                                                                                                                             |
+| 405    | not a POST                                                                                                                                                   |
+| 413    | the request is larger than `MAX_SIZE`, or the converted file would be larger than 1 GB                                                                       |
+| 422    | the file cannot be read: damaged, encrypted, not a format the engine knows (`400` on Gotenberg's route, as Gotenberg answers)                                |
+| 499    | the client went away before the answer (nothing is sent)                                                                                                     |
+| 500    | a conversion thread failed (it is started again for the next file)                                                                                           |
+| 501    | PDF of a spreadsheet (#47); answered before the file is converted when its bytes say what it is (an Office or OpenDocument file), whatever its name          |
+| 503    | the file took longer than `TIMEOUT`, or every thread is busy and the queue is full (`Retry-After`)                                                           |
 
 Settings, as flags of `office-convert serve` or environment variables: `PORT` (3000), `HOST` (0.0.0.0), `WORKERS` (the number of CPUs), `TIMEOUT` (120 s), `MAX_SIZE` (100 MB per request), `MAX_FILES` (20 per request), `FONTS` (font files or folders for PDF, before the system's), `SYSTEM_FONTS=0` (not the system's). Each conversion runs on a worker thread: one past its time, or whose client hung up, ends with its thread, and when one file of a request fails the others are given up. At most 100 files, and 1 GB of them, wait for a thread, and 1 GB of request bodies are held at once (`maxPending` of `createHandler`); more is answered `503`. A gzip-compressed file unpacks to 1 GB at most. The engine's own limits for crafted files (ZIP entries, unpacked sizes, cells, chart points) apply as in the browser.
 
@@ -115,4 +116,4 @@ const handler = createHandler(converter, { maxBytes: 50 * 1024 * 1024 })
 await listen(handler, { port: 3000 })   // Bun.serve under Bun, node:http under Node
 ```
 
-`convert` resolves with `{ data: Uint8Array, name, type, ext, kind, from?, warnings }` and rejects with a `ConvertError` (`code`: `unsupported`, `not-implemented`, `too-large`) for a request it cannot do, an `Error` for a file it cannot read. Its limits: `maxOutput` (the file written, 1 GB) and `maxUnpacked` (a gzip-compressed input, 1 GB). For PDF: `fonts` (default `systemFonts()`), `slides` (indexes from 0), `hidden` (hidden slides are written only with it, also when `slides` names them). `Converter` takes `workers`, `timeout`, `queue` (100), `bytes` (1 GB of input running and waiting), `memory` (MB of heap per thread, Node only) and `fonts` (found once in the calling thread and handed to the threads; a function is called when a PDF is first asked for), copies the bytes it is given, and adds `TimeoutError`, `BusyError` and `ThreadError` (the thread ran out of memory or crashed).
+`convert` resolves with `{ data: Uint8Array, name, type, ext, kind, from?, warnings }` and rejects with a `ConvertError` (`code`: `unsupported`, `not-implemented`, `too-large`) for a request it cannot do, an `Error` for a file it cannot read. Its limits: `maxOutput` (the file written, 1 GB) and `maxUnpacked` (a gzip-compressed input, 1 GB). For PDF: `fonts` (default `systemFonts()`), `slides` (indexes from 0), `hidden` (hidden slides are written only with it, also when `slides` names them), `pages` (a document's, indexes from 0; `slides` picks them too). `Converter` takes `workers`, `timeout`, `queue` (100), `bytes` (1 GB of input running and waiting), `memory` (MB of heap per thread, Node only) and `fonts` (found once in the calling thread and handed to the threads; a function is called when a PDF is first asked for), copies the bytes it is given, and adds `TimeoutError`, `BusyError` and `ThreadError` (the thread ran out of memory or crashed).

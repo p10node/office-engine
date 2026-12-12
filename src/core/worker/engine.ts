@@ -31,6 +31,7 @@ import type { Shaper } from '../font/text'
 import { checkedComment, type CommentStore } from '../comments'
 import { slidePage } from '../pptx/draw'
 import { writePdf } from '../pdf/writer'
+import { docxPages, pickPages, readDocx } from '../docx/layout'
 import { pageToSvg } from '../draw/svg'
 import type { Page } from '../draw/types'
 import type { SlideModel } from '../pptx/types'
@@ -366,6 +367,7 @@ export class Engine {
   }
 
   private async pdf(opts: PdfExport): Promise<Blob> {
+    if (this.docx) return this.docxPdf(opts)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for presentations only so far (p10node/office-engine#44)')
     const all = pres.meta.slides
@@ -377,6 +379,27 @@ export class Engine {
     for (const i of which) {
       pages.push(await this.slidePage(await pres.slide(i)))
     }
+    const bytes = await writePdf(pages, { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text) })
+    return new Blob([bytes], { type: 'application/pdf' })
+  }
+
+  /**
+   * A document as PDF (#48): laid out by the library, its text in the font files of `fonts.set`. Read again from the
+   * file as it would be saved, so the view's own state is not touched.
+   */
+  private async docxPdf(opts: PdfExport): Promise<Blob> {
+    const doc = this.need(this.docx)
+    const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
+    const copy = await DocxDocument.open(pkg, doc.mainPath)
+    const all = await docxPages(await readDocx(copy), {
+      fonts: this.fonts,
+      part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
+      onWarning: (text) => this.warn(text),
+    })
+    // (pages the document does not have are the request's mistake: a RangeError)
+    for (const i of opts.pages ?? []) if (!all[i]) throw new RangeError(`No page ${i + 1}: the document has ${all.length}`)
+    const pages = opts.pages ? pickPages(all, opts.pages) : all
+    if (!pages.length) throw new RangeError('No pages were asked for')
     const bytes = await writePdf(pages, { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text) })
     return new Blob([bytes], { type: 'application/pdf' })
   }
