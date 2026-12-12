@@ -96,7 +96,8 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       }
       case 'jc': {
         const v = c.a.val
-        ps.align = v === 'center' ? 'center' : v === 'right' || v === 'end' ? 'right' : v === 'both' || v === 'distribute' ? 'justify' : 'left'
+        // 'distribute' (scattered): kept apart from 'both' (justified): its last line is stretched as well
+        ps.align = v === 'center' ? 'center' : v === 'right' || v === 'end' ? 'right' : v === 'both' ? 'justify' : v === 'distribute' ? 'distribute' : 'left'
         break
       }
       case 'tabs': {

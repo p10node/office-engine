@@ -7,7 +7,7 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { POp } from '../../collab/pptx-ops'
 import type { PptxCollabResult } from '../../collab/pptx-worker'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
@@ -128,6 +128,10 @@ export interface Methods {
   'xlsx.load'(sheet: number): void
   'xlsx.block'(sheet: number, r0: number, r1: number): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
+  /** count and sum of the cells in a range, for the sheet's status bar */
+  'xlsx.stats'(sheet: number, range: Range): RangeStats
+  /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
+  'xlsx.fillTarget'(sheet: number, range: Range): number | null
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
   /** cells whose shown value (or formula) contains the text */

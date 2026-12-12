@@ -36,7 +36,7 @@ export function formatCommand(cmd: FormatCommand): FormatCommand | null {
       const c = color(cmd.color)
       return c === undefined ? null : { ...cmd, color: c }
     }
-    case 'align': return ['left', 'center', 'right', 'justify'].includes(cmd.align) ? cmd : null
+    case 'align': return ['left', 'center', 'right', 'justify', 'distribute'].includes(cmd.align) ? cmd : null
     case 'list': return cmd.list === null || cmd.list === 'bullet' || cmd.list === 'number' ? cmd : null
     case 'clear': return cmd
     default: return null

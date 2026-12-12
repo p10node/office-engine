@@ -7,7 +7,7 @@ import { fontName } from './Toolbar'
 // The editors' formatting states as the controller's TextFormat, and its commands as editor calls: one formatting
 // API for a host's toolbar, whichever kind of document is open. The controller validates each command before dispatch.
 
-const ALIGNS = ['left', 'center', 'right', 'justify'] as const
+const ALIGNS = ['left', 'center', 'right', 'justify', 'distribute'] as const
 const alignOf = (a: string | undefined): TextFormat['align'] => ALIGNS.find((x) => x === a)
 /** sizes as the toolbars show them: to the half point */
 const half = (n: number | undefined) => (n ? Math.round(n * 2) / 2 : undefined)
@@ -37,7 +37,10 @@ export function applyPptx(ed: PptxEditor, c: FormatCommand) {
   else if (c.op === 'size') ed.setSize(c.pt)
   else if (c.op === 'color') ed.setColor(c.color)
   else if (c.op === 'highlight') ed.setHighlight(c.color)
-  else if (c.op === 'align') ed.setAlign(c.align)
+  else if (c.op === 'align') {
+    // slides have no scattered text: the command leaves them as they are
+    if (c.align !== 'distribute') ed.setAlign(c.align)
+  }
   else if (c.op === 'list') ed.setList(c.list)
   else if (c.op === 'clear') ed.clearFormat()
 }
@@ -69,7 +72,7 @@ export function cellPatch(c: FormatCommand, now: TextFormat): FmtPatch | null {
   if (c.op === 'size') return { sz: c.pt }
   if (c.op === 'color') return { color: c.color }
   if (c.op === 'highlight') return { fill: c.color }
-  if (c.op === 'align') return c.align === 'justify' ? null : { align: c.align }
+  if (c.op === 'align') return c.align === 'justify' || c.align === 'distribute' ? null : { align: c.align }
   if (c.op === 'clear') return { clear: true }
   return null
 }

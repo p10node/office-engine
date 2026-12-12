@@ -103,7 +103,7 @@ export function FormatBar({ controller: ctl, className, style }: Props) {
   const mark = (m: 'bold' | 'italic' | 'underline' | 'strike', icon: 'bold' | 'italic' | 'underline' | 'strike', title: string) => (
     <Btn icon={icon} title={title} active={!!f?.[m]} disabled={off} onClick={() => ctl.format({ op: 'toggle', mark: m })} />
   )
-  const align = (a: 'left' | 'center' | 'right' | 'justify', icon: 'alignLeft' | 'alignCenter' | 'alignRight' | 'justify', title: string) => (
+  const align = (a: 'left' | 'center' | 'right' | 'justify' | 'distribute', icon: 'alignLeft' | 'alignCenter' | 'alignRight' | 'justify' | 'alignDistribute', title: string) => (
     <Btn icon={icon} title={title} active={f?.align === a} disabled={off} onClick={() => ctl.format({ op: 'align', align: a })} />
   )
   return (
@@ -123,6 +123,7 @@ export function FormatBar({ controller: ctl, className, style }: Props) {
       {align('center', 'alignCenter', t.edit.center)}
       {align('right', 'alignRight', t.edit.alignRight)}
       {paragraphs && align('justify', 'justify', t.edit.justify)}
+      {s.kind === 'docx' && align('distribute', 'alignDistribute', t.edit.alignDistribute)}
       {paragraphs && <Sep />}
       {paragraphs && <Btn icon="bullets" title={t.edit.bullets} active={f?.list === 'bullet'} disabled={off || f.list === undefined} onClick={() => list('bullet')} />}
       {paragraphs && <Btn icon="numbers" title={t.edit.numbers} active={f?.list === 'number'} disabled={off || f.list === undefined} onClick={() => list('number')} />}

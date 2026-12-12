@@ -202,6 +202,7 @@ export const en = {
     center: 'Center',
     alignRight: 'Align right',
     justify: 'Justify',
+    alignDistribute: 'Distribute',
     bullets: 'Bulleted list',
     numbers: 'Numbered list',
     indentLess: 'Decrease indent',
@@ -403,6 +404,14 @@ export const en = {
     cell: 'Cell',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} ${rows === 1 ? 'row' : 'rows'} × ${cols.toLocaleString(locale)} ${cols === 1 ? 'col' : 'cols'}`,
     statusLoading: ' · loading…',
+    /** the selection's figures at the right of the sheet tabs */
+    selectionSum: 'Sum',
+    selectionCount: 'Count',
+    selectionAverage: 'Average',
+    /** the tag after a fill, and its two modes */
+    fillOptions: 'Fill options',
+    fillCopyCells: 'Copy cells',
+    fillSeries: 'Fill series',
     overLimit: (max: number, locale: string | undefined = undefined) => ` · over Excel’s ${max.toLocaleString(locale)}-row limit: save as CSV`,
     sheets: 'Sheets',
     hiddenSheets: (n: number, locale: string | undefined = undefined) => ` (${n.toLocaleString(locale)} hidden)`,

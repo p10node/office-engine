@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
+import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { TABLE_FILTER } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
@@ -39,7 +39,7 @@ import type { CommentThread } from '../../core/comments'
 import { cssColor, cssPaint } from '../../core/color'
 import { cssFont } from '../../core/fonts'
 import { dict } from '../../core/dict'
-import { formatCount, useStrings } from '../strings'
+import { formatCount, formatNumber, useStrings } from '../strings'
 
 const BLOCK = 128
 const HH = 22
@@ -505,6 +505,23 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const curRef = useRef(cur)
   curRef.current = cur
 
+  // ---- the selected range's figures, shown at the right of the sheet tabs ----
+  const [selRect, setSelRect] = useState<Range>({ r0: 0, c0: 0, r1: 0, c1: 0 })
+  const onSelection = useCallback((r: Range) => setSelRect(r), [])
+  const [stats, setStats] = useState<RangeStats | null>(null)
+  useEffect(() => {
+    let live = true
+    setStats(null)
+    // a drag changes the selection many times a second: only the settled one is counted
+    const timer = setTimeout(() => {
+      client.call('xlsx.stats', cur, selRect).then((res) => live && setStats(res), () => {})
+    }, 80)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [client, cur, selRect.r0, selRect.c0, selRect.r1, selRect.c1, state.done, store.edits])
+
   // ---- comments: a thread points at a cell ----
   const cm = useCommentsCtl()
   useEffect(() => {
@@ -592,9 +609,11 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         flush={flushGrid}
         onSheet={setActive}
         gotoSheet={gotoSheet}
+        onSelection={onSelection}
       />
-      <div className="de-tabs" role="tablist" hidden={headless}>
-        {viewer.editable && (
+      <div className="de-tab-bar" hidden={headless}>
+        <div className="de-tabs" role="tablist">
+          {viewer.editable && (
           <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={() => void bookOp({ op: 'add', after: cur }, cur + 1)}>
             <Icon name="sheetAdd" size={16} />
           </button>
@@ -640,6 +659,12 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
             </button>
           ),
         )}
+        </div>
+        <div className="de-tab-stats" aria-live="polite">
+          <span>{str.xlsx.selectionSum}: {stats ? formatNumber(str, stats.sum, { useGrouping: true, maximumFractionDigits: 6 }) : '…'}</span>
+          <span>{str.xlsx.selectionCount}: {stats ? formatCount(str, stats.count) : '…'}</span>
+          <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? formatNumber(str, stats.sum / stats.numericCount, { useGrouping: true, maximumFractionDigits: 6 }) : '—') : '…'}</span>
+        </div>
       </div>
       {tabMenu && (
         <ContextMenu
@@ -691,6 +716,8 @@ interface GridProps {
   flush: MutableRefObject<() => Promise<void>>
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
+  /** the shown selection (merged cells included), for the status figures beside the tabs */
+  onSelection: (r: Range) => void
 }
 
 /** text rotation (OOXML degrees, + = counter-clockwise, 255 = stacked) */
@@ -890,7 +917,7 @@ export function withMerges(r: Range, merges: Merge[]): Range {
 /** the hidden input field of a grid at rest: inside the view, so that nothing scrolls to it */
 const SINK_STYLE: CSSProperties = { left: 4, top: 4, width: 1, height: 1 }
 
-function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet }: GridProps) {
+function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet, onSelection }: GridProps) {
   const viewer = useViewer()
   const str = useStrings()
   const editable = viewer.editable
@@ -942,6 +969,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the fill handle being dragged: the cells it started from, and the cell it is over */
   const fillRef = useRef<{ src: Range; to?: { r: number; c: number } } | null>(null)
   const [fillTo, setFillTo] = useState<{ r: number; c: number } | null>(null)
+  /** the tag a finished fill leaves at the corner of the filled cells, with what it filled and the mode it used */
+  const [fillTag, setFillTag] = useState<{ src: Range; ext: Range; mode: 'copy' | 'series' } | null>(null)
+  const [fillMenu, setFillMenu] = useState<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    if (edit) {
+      setFillTag(null)
+      setFillMenu(null)
+    }
+  }, [!!edit]) // eslint-disable-line react-hooks/exhaustive-deps
   /** the column a row of entries began in: Enter after Tab goes back to it */
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
@@ -1109,6 +1145,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   })
   // (whole columns / rows are the ones picked: a merged title across them does not widen the selection to all it spans)
   const rect = sel.whole === 'col' || sel.whole === 'row' ? rectOf(sel) : withMerges(rectOf(sel), s.merges)
+  useEffect(() => onSelection(rect), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1]) // eslint-disable-line react-hooks/exhaustive-deps
   /** one cell, or exactly one merged cell */
   const oneCell = (rect.r0 === rect.r1 && rect.c0 === rect.c1) || s.merges.some((m) => m.r0 === rect.r0 && m.c0 === rect.c0 && m.r1 === rect.r1 && m.c1 === rect.c1)
   const selRef = useRef(rect)
@@ -1147,6 +1184,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (whole columns / rows keep their corner: moved to the first cell of a merged title, it would take the title's other columns in)
     const m = next.whole === 'col' || next.whole === 'row' ? undefined : mergeAt(next.ar, next.ac)
     if (m) next = { ...next, ar: m.r0, ac: m.c0 }
+    setFillTag(null)
+    setFillMenu(null)
     setSelState(next)
   }
 
@@ -1277,6 +1316,32 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           <div key="fillp" className="de-fill-preview" style={{ left: colAxis.pos(f.c0) - ox - 1, top: rowAxis.pos(f.r0) - oy - 1, width: colAxis.pos(f.c1 + 1) - colAxis.pos(f.c0) + 1, height: rowAxis.pos(f.r1 + 1) - rowAxis.pos(f.r0) + 1 }} />,
         )
       }
+    }
+    // Excel's fill-options tag: floats at the bottom-right of the *visible* part of the filled range,
+    // so a long fill keeps its tag on screen instead of losing it past the viewport edge
+    if (fillTag && editable && !edit && !fillRef.current &&
+        fillTag.ext.r0 <= rr1 && fillTag.ext.r1 >= rr0 && fillTag.ext.c0 <= cc1 && fillTag.ext.c1 >= cc0) {
+      const tagR = Math.min(fillTag.ext.r1, rr1)
+      const tagC = Math.min(fillTag.ext.c1, cc1)
+      out.push(
+        <button
+          key="filltag"
+          type="button"
+          data-fill-tag
+          className="de-fill-tag"
+          title={str.xlsx.fillOptions}
+          aria-label={str.xlsx.fillOptions}
+          style={{
+            left: Math.max(0, Math.min(colAxis.pos(tagC + 1) - ox + 3, w - 18)),
+            top: Math.max(0, Math.min(rowAxis.pos(tagR + 1) - oy + 3, h - 18)),
+          }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); setFillMenu({ x: e.clientX, y: e.clientY }) }}
+        >
+          <Icon name="chevron" size={12} />
+        </button>,
+      )
     }
     // selection range + active cell
     if (rect.r1 >= rr0 && rect.r0 <= rr1 && rect.c1 >= cc0 && rect.c0 <= cc1 && !oneCell) {
@@ -2305,8 +2370,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** the cells the handle would fill if let go over `to`: down or right of the selection, whichever it is further along */
-  const fillExtent = (to: { r: number; c: number }): Range | null => {
-    const src = fillRef.current?.src ?? rect
+  const fillExtent = (to: { r: number; c: number }, from?: Range): Range | null => {
+    const src = from ?? fillRef.current?.src ?? rect
     const dr = to.r - src.r1
     const dc = to.c - src.c1
     if (dr > 0 && dr >= dc) return { r0: src.r0, c0: src.c0, r1: to.r, c1: src.c1 }
@@ -2318,13 +2383,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * Fill handle: the cells copied down or to the right as far as the handle was dragged. One row (column) is the
    * `fill` operation; several are repeated, as a block of copied cells is.
    */
-  const doFill = async (src: Range, to: { r: number; c: number }) => {
-    const ext = fillExtent(to)
+  const doFill = async (src: Range, to: { r: number; c: number }, mode: 'copy' | 'series', showTag = true) => {
+    const ext = fillExtent(to, src)
     if (!ext) return
     const down = ext.r1 > src.r1
+    const dir = down ? 'down' : 'right'
     const h = src.r1 - src.r0 + 1
     const w = src.c1 - src.c0 + 1
-    if (down ? h === 1 : w === 1) await sheetOp({ op: 'fill', range: ext, dir: down ? 'down' : 'right' })
+    if (mode === 'series') await sheetOp({ op: 'fill', range: ext, dir, mode: 'series', src })
+    else if (down ? h === 1 : w === 1) await sheetOp({ op: 'fill', range: ext, dir })
     else {
       const clip = await client.call('xlsx.copy', sheet, src)
       const rows = down ? ext.r1 - src.r1 : h
@@ -2343,6 +2410,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       await sheetOp({ op: 'paste', range, cells, from: { sheet: clip.sheet, r0: src.r0, c0: src.c0 } })
     }
     setSelState({ ar: src.r0, ac: src.c0, fr: ext.r1, fc: ext.c1 })
+    if (showTag) setFillTag({ src, ext, mode })
+    else setFillTag((t) => (t ? { ...t, mode } : t))
+  }
+
+  /** re-apply the finished fill with the mode picked in the tag's menu */
+  const refill = (mode: 'copy' | 'series') => {
+    const tag = fillTag
+    setFillMenu(null)
+    if (!tag) return
+    void doFill(tag.src, { r: tag.ext.r1, c: tag.ext.c1 }, mode, false)
+  }
+
+  /** double click on the handle: fill down to the end of the data beside the selection (as Excel does) */
+  const autoFill = async () => {
+    const to = await client.call('xlsx.fillTarget', sheet, rect)
+    if (to !== null) await doFill(rect, { r: to, c: rect.c1 }, 'copy')
   }
 
   /** double click on the edge of a column / row: it is as wide / high as what it holds (all the selected ones, when they are) */
@@ -2361,6 +2444,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const onMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return
     if (listAt) setListAt(null)
+    setFillTag(null)
+    setFillMenu(null)
     if ((e.target as HTMLElement).closest('[data-fill]') && !edit) {
       e.preventDefault()
       fillRef.current = { src: { ...rect } }
@@ -2368,7 +2453,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const f = fillRef.current
         fillRef.current = null
         setFillTo(null)
-        if (f?.to) void doFill(f.src, f.to)
+        if (f?.to) void doFill(f.src, f.to, 'copy')
       }
       return
     }
@@ -3135,7 +3220,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             }}
             onDoubleClick={(e) => {
               if (edit) return
-              const grip = (e.target as HTMLElement).closest('[data-grip-col],[data-grip-row]') as HTMLElement | null
+              const el = e.target as HTMLElement
+              if (el.closest('[data-fill]')) {
+                e.preventDefault()
+                e.stopPropagation()
+                void autoFill()
+                return
+              }
+              const grip = el.closest('[data-grip-col],[data-grip-row]') as HTMLElement | null
               if (grip) void fitGrip(grip)
               else void startEdit()
             }}
@@ -3279,6 +3371,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       )}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
       {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems()} onClose={() => setCtx(null)} />}
+      {fillMenu && fillTag && (
+        <ContextMenu
+          x={fillMenu.x}
+          y={fillMenu.y}
+          onClose={() => setFillMenu(null)}
+          items={[
+            { label: str.xlsx.fillCopyCells, icon: fillTag.mode === 'copy' ? 'check' : undefined, run: () => refill('copy') },
+            { label: str.xlsx.fillSeries, icon: fillTag.mode === 'series' ? 'check' : undefined, run: () => refill('series') },
+          ]}
+        />
+      )}
     </>
   )
 }

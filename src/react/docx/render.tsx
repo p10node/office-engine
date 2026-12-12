@@ -107,13 +107,16 @@ export function contextual(p: Block | undefined, prev: Block | undefined, next: 
 }
 
 function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
+  // 'distribute': justified, and the last line is stretched as well (text-align-last does it where the browser knows it)
+  const dist = ps.align === 'distribute'
   const css: CSSProperties = {
     paddingTop: sp.includes('b') ? undefined : pt(ps.before),
     paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
     paddingLeft: pt(ps.indL),
     paddingRight: pt(ps.indR),
     textIndent: pt(ps.indFirst),
-    textAlign: ps.align,
+    textAlign: dist ? 'justify' : (ps.align as CSSProperties['textAlign']),
+    ...(dist ? { textAlignLast: 'justify' as const } : {}),
     lineHeight: lineHeight(ps),
   }
   if (ps.shd) css.background = cssColor(ps.shd)

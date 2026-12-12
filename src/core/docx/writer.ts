@@ -408,7 +408,7 @@ function checkedLook(look: StyleLook): StyleLook {
     color: (v) => typeof v === 'string' && /^(#[0-9a-fA-F]{6}|auto)$/.test(v),
     sz: (v) => typeof v === 'number' && v >= 1 && v <= 1638,
     font: (v) => typeof v === 'string' && v.length > 0 && v.length <= 100,
-    align: (v) => v === 'left' || v === 'center' || v === 'right' || v === 'justify',
+    align: (v) => v === 'left' || v === 'center' || v === 'right' || v === 'justify' || v === 'distribute',
     line: (v) => typeof v === 'number' && v > 0 && v <= 1584,
     before: (v) => typeof v === 'number' && v >= 0 && v <= 1584,
     after: (v) => typeof v === 'number' && v >= 0 && v <= 1584,

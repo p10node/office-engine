@@ -70,7 +70,8 @@ export interface TextFormat {
   color?: string
   /** text highlight; in a spreadsheet, the cell's fill */
   highlight?: string
-  align?: 'left' | 'center' | 'right' | 'justify'
+  /** 'distribute' is Word's scattered text (the last line stretched too); documents only */
+  align?: 'left' | 'center' | 'right' | 'justify' | 'distribute'
   /** the paragraph's list; null for no list, undefined where unsupported (cells). Mixed selections are not aggregated. */
   list?: 'bullet' | 'number' | null
 }
@@ -84,7 +85,7 @@ export type FormatCommand =
   /** Opaque #rgb, #rrggbb or #rrggbbff; null removes the color. Other CSS colors do nothing. */
   | { op: 'color'; color: string | null }
   | { op: 'highlight'; color: string | null }
-  | { op: 'align'; align: 'left' | 'center' | 'right' | 'justify' }
+  | { op: 'align'; align: 'left' | 'center' | 'right' | 'justify' | 'distribute' }
   /** Sets every selected paragraph to this kind; null explicitly removes lists. Repeating is idempotent. */
   | { op: 'list'; list: 'bullet' | 'number' | null }
   | { op: 'clear' }

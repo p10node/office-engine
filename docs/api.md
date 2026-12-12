@@ -159,7 +159,8 @@ const f = useViewerState(ctl).format
 ```
 
 `TextFormat`: `bold`, `italic`, `underline`, `strike`, `font`, `size` (points), `color`, `highlight` (a cell's fill in a
-spreadsheet), `align` (`'left' | 'center' | 'right' | 'justify'`), `list` (`'bullet' | 'number' | null`; undefined for
+spreadsheet), `align` (`'left' | 'center' | 'right' | 'justify' | 'distribute'`; `'distribute'` is Word's scattered text,
+its last line stretched too, and documents only), `list` (`'bullet' | 'number' | null`; undefined for
 cells). `FormatCommand`: `{ op: 'toggle', mark }`, `{ op: 'font', name }`, `{ op: 'size', pt }`, `{ op: 'color', color }`,
 `{ op: 'highlight', color }` (`null` removes either), `{ op: 'align', align }`, `{ op: 'list', list }`, `{ op: 'clear' }`.
 Sizes must be finite and in **1–400 points**, rounded to the nearest half point, just like the built-in size box.

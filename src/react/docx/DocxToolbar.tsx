@@ -282,6 +282,7 @@ export function DocxToolbar(props: {
       <Btn icon="alignCenter" title={t.edit.center} active={st?.align === 'center'} disabled={dis} onClick={() => editor.setPara({ align: 'center' }, { align: 'center' })} />
       <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={dis} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
       <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={dis} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
+      <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={dis} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
       <Dropdown
         title={t.docx.spacing}
         icon="lineSpacing"

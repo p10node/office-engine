@@ -198,6 +198,7 @@ export const zhCn: Strings = {
     center: '居中',
     alignRight: '右对齐',
     justify: '两端对齐',
+    alignDistribute: '分散对齐',
     bullets: '项目符号',
     numbers: '编号',
     indentLess: '减少缩进',
@@ -399,6 +400,14 @@ export const zhCn: Strings = {
     cell: '单元格',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} 行 × ${cols.toLocaleString(locale)} 列`,
     statusLoading: ' · 正在加载…',
+    /** 工作表标签右侧的选区统计 */
+    selectionSum: '求和',
+    selectionCount: '计数',
+    selectionAverage: '平均值',
+    /** the tag after a fill, and its two modes */
+    fillOptions: '填充选项',
+    fillCopyCells: '复制单元格',
+    fillSeries: '填充序列',
     overLimit: (max: number, locale: string | undefined = undefined) => ` · 超出 Excel 的 ${max.toLocaleString(locale)} 行上限：请另存为 CSV`,
     sheets: '工作表',
     hiddenSheets: (n: number, locale: string | undefined = undefined) => `（${n.toLocaleString(locale)} 个隐藏）`,

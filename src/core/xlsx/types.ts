@@ -248,6 +248,16 @@ export interface Range {
   c1: number
 }
 
+/** the status-bar figures of the cells in a range */
+export interface RangeStats {
+  /** cells that hold something (text and numbers included) */
+  count: number
+  /** cells whose value is a number (dates by their serial) */
+  numericCount: number
+  /** the sum of the numbers in the range */
+  sum: number
+}
+
 export interface XlsxEditResult {
   sheet: number
   range: Range
@@ -296,7 +306,11 @@ export type SheetOp =
   | { op: 'colWidth'; c0: number; c1: number; px: number }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
   | { op: 'freeze'; rows: number; cols: number }
-  | { op: 'fill'; range: Range; dir: 'down' | 'right' }
+  /**
+   * Fills `range` from its first row / column. `mode: 'series'`: extrapolate the source values in `src`
+   * (a number's step, a date's step) instead of repeating them; the part of `range` inside `src` is left as it is.
+   */
+  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series'; src?: Range }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
   | { op: 'clear'; range: Range; hidden?: boolean }

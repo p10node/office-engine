@@ -590,8 +590,18 @@
   pointer-events: none;
   z-index: 3;
 }
-.de-tabs[hidden] {
+.de-tabs[hidden],
+.de-tab-bar[hidden] {
   display: none;
+}
+/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box */
+.de-tab-bar {
+  display: flex;
+  align-items: stretch;
+  height: 34px;
+  flex: none;
+  background: var(--de-head);
+  border-top: 1px solid var(--de-border);
 }
 .de-tabs {
   display: flex;
@@ -604,6 +614,11 @@
   border-top: 1px solid var(--de-border);
   overflow-x: auto;
   scrollbar-width: thin;
+}
+.de-tab-bar > .de-tabs {
+  flex: 1;
+  min-width: 0;
+  border-top: 0;
 }
 .de-tab {
   flex: none;
@@ -619,6 +634,21 @@
   font-weight: 600;
   box-shadow: inset 0 2px 0 var(--de-tab-ink);
 }
+/* the selected range's sum / count / average, beside (not inside) the scrolling tabs */
+.de-tab-stats {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 10px 0 14px;
+  border-left: 1px solid var(--de-border);
+  background: var(--de-head);
+  color: var(--de-head-ink);
+  font: 12px/1 var(--de-font-mono);
+  white-space: nowrap;
+  user-select: none;
+}
+.de-tab-stats span { display: inline-flex; gap: 4px; }
 
 /* ---------------------------------------------------------------- pptx */
 .de-thumbs {
@@ -1139,6 +1169,9 @@
 /* the corner of the selection: dragged to copy it down / right */
 .de-fill-handle { position: absolute; z-index: 4; box-sizing: border-box; width: 8px; height: 8px; border: 1px solid var(--de-page); background: var(--de-accent); cursor: crosshair; }
 .de-fill-preview { position: absolute; z-index: 3; box-sizing: border-box; border: 1px dashed var(--de-sheet-ink); pointer-events: none; }
+/* Excel's fill-options tag, below the filled cells' corner */
+.de-fill-tag { position: absolute; z-index: 5; box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 1px solid var(--de-border); border-radius: var(--de-radius); background: var(--de-pop); color: var(--de-muted); cursor: pointer; }
+.de-fill-tag:hover { background: var(--de-hover-soft); color: var(--de-text); }
 .de-cell-edit-fx { background: transparent; color: transparent; caret-color: var(--de-sheet-ink); box-shadow: none; }
 .de-cell-edit-fx::selection { color: transparent; background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 25%, transparent); }
 .de-fassist-at { position: absolute; z-index: 30; }

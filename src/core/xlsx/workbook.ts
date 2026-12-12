@@ -16,7 +16,7 @@ import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, v
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
-import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 export const T_NUM = 0
 export const T_SST = 1
@@ -1100,6 +1100,104 @@ export class XlsxWorkbook {
       }
     }
     return { text, num }
+  }
+
+  /**
+   * Count and sum of the cells in `range` (the values the file / the last edit holds, not their shown text), for the
+   * status bar. Cells holding text count but do not add to the sum; dates add by their serial, as SUM does.
+   */
+  async stats(sheet: number, range: Range): Promise<RangeStats> {
+    const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
+    const d = this.sheetsData.get(sheet)
+    if (!d) return out
+    await this.settled()
+    const r0 = Math.max(0, range.r0)
+    const r1 = Math.min(MAX_ROWS - 1, range.r1)
+    const c0 = Math.max(0, range.c0)
+    const c1 = Math.min(MAX_COL - 1, range.c1)
+    if (r1 < r0 || c1 < c0) return out
+    const xfs = this.styles.xfs
+    const scan = (r: number, row: unknown[]) => {
+      for (let k = 0; k < row.length; k += 4) {
+        const c = row[k] as number
+        if (c < c0 || c > c1) continue
+        const t = row[k + 1] as number
+        const v = row[k + 2]
+        const formula = d.formulas.has(r * MAX_COL + c)
+        if ((t === T_EMPTY || (t === T_STR && v === '')) && !formula) continue
+        out.count++
+        let num: number | undefined
+        if (t === T_NUM) num = v as number
+        else if (t === T_DATE) {
+          const format = xfs[row[k + 3] as number]?.numFmt
+          if (format && format !== 'General') num = isoToSerial(v as string, this.date1904) ?? undefined
+        }
+        if (num !== undefined && Number.isFinite(num)) {
+          out.numericCount++
+          const sum = out.sum + num
+          if (Number.isFinite(sum)) out.sum = sum
+        }
+      }
+    }
+    if (!d.pages) {
+      const last = Math.min(r1, d.rows.length - 1)
+      for (let r = r0; r <= last; r++) {
+        const row = d.rows[r]
+        if (row) scan(r, row)
+      }
+    } else {
+      // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
+      const size = d.pages.size
+      for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
+        const rows = await d.pages.peek(p)
+        const base = p * size
+        for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
+          const row = rows[i]
+          if (row) scan(base + i, row)
+        }
+      }
+    }
+    return out
+  }
+
+  /**
+   * The last row a double-click on the fill handle fills down to: the end of the contiguous data in the column
+   * next to `range` (the one on its left, else the one on its right), as Excel fills to the neighbouring data.
+   * `null` when there is nothing next to the selection to follow.
+   */
+  async fillTarget(sheet: number, range: Range): Promise<number | null> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return null
+    await this.settled()
+    const start = range.r1 + 1
+    const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
+    if (start < 0 || start > limit) return null
+    const filled = (r: number, c: number): boolean => {
+      const row = d.rows[r]
+      if (!row) return false
+      for (let k = 0; k < row.length; k += 4) {
+        if (row[k] !== c) continue
+        const t = row[k + 1] as number
+        const v = row[k + 2]
+        return !((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))
+      }
+      return false
+    }
+    // Excel follows the column on the left first, and only falls back to the one on the right
+    // when that left column has nothing in the row just below the selection.
+    for (const c of [range.c0 - 1, range.c1 + 1]) {
+      if (c < 0 || c >= MAX_COL) continue
+      if (d.pages) await this.ensure(d, start, start)
+      if (!filled(start, c)) continue
+      let target = start
+      for (let r = start + 1; r <= limit; r++) {
+        if (d.pages) await this.ensure(d, r, r)
+        if (!filled(r, c)) break
+        target = r
+      }
+      return target
+    }
+    return null
   }
 
   /**

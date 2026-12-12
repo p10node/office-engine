@@ -295,6 +295,10 @@ export class Engine {
         return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.cell':
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
+      case 'xlsx.stats':
+        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range)
+      case 'xlsx.fillTarget':
+        return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':

@@ -385,7 +385,8 @@ export function docxBodyHtml(blocks: Block[], images?: Pictures): string {
     }
     closeTo(0)
     if (!inner) continue
-    const align = b.ps.align === 'center' || b.ps.align === 'right' ? ` style="text-align:${b.ps.align}"` : ''
+    // scattered text has no CSS keyword: justified, with its last line stretched
+    const align = b.ps.align === 'center' || b.ps.align === 'right' ? ` style="text-align:${b.ps.align}"` : b.ps.align === 'distribute' ? ' style="text-align:justify;text-align-last:justify"' : ''
     out.push(heading ? `<h${lvl + 1}${align}>${inner}</h${lvl + 1}>` : `<p${align}>${inner}</p>`)
   }
   endCode()

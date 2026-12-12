@@ -47,7 +47,8 @@ export interface PTab {
 }
 
 export interface ParaStyle {
-  align?: 'left' | 'center' | 'right' | 'justify'
+  /** 'distribute' (w:jc distribute): every line stretched, the last one too */
+  align?: 'left' | 'center' | 'right' | 'justify' | 'distribute'
   /** the tab stops set (w:tabs), by position; past the last one, and without any, a tab goes to the next half inch */
   tabs?: TabStop[]
   indL?: number
@@ -220,7 +221,7 @@ export interface Paragraph {
 /** null (alignment, spacing): the paragraph stops setting the property itself, its style decides. */
 export interface ParaDirty {
   style?: string
-  align?: 'left' | 'center' | 'right' | 'justify' | null
+  align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
   indL?: number
@@ -328,7 +329,7 @@ export interface StyleLook {
   sz?: number | null
   /** raw font name */
   font?: string | null
-  align?: 'left' | 'center' | 'right' | 'justify' | null
+  align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   /** line spacing: a multiple, or pt when `lineRule` says so */
   line?: number | null
   lineRule?: 'exact' | 'atLeast'
