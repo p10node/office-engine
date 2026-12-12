@@ -27,6 +27,8 @@ declare global {
     __german: typeof de
     __ctl: ViewerController
     __overlap: (phase: number, props?: Partial<DocViewerProps>) => void
+    /** the fixture's pdf.js, for tests that read a PDF file themselves */
+    __pdfjs: () => Promise<typeof import('pdfjs-dist')>
   }
 }
 window.__events = []
@@ -45,6 +47,7 @@ async function importPdfJs() {
   lib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl
   return lib
 }
+window.__pdfjs = importPdfJs
 const pdfjs = q.get('pdfjs') === '0' ? undefined : q.get('pdfjs') === 'url' ? pdfjsUrl : importPdfJs
 
 async function b64(blob: Blob) {

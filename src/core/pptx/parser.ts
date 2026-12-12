@@ -7,7 +7,7 @@ import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import type { Box, Fill, PParaSpec, PresentationMeta, PRunSet, SlideEl, SlideModel, Stroke, TCell, TextBody, TPara, TRun } from './types'
+import type { Box, EndSize, Fill, PParaSpec, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
@@ -324,6 +324,7 @@ export class PptxPresentation {
     if (!root) throw new Error('Missing presentation part')
     const rels = await pkg.rels(mainPath)
     const sz = kid(root, 'sldSz')
+    const nsz = kid(root, 'notesSz')
     const slides: PresentationMeta['slides'] = []
     for (const s of kids(kid(root, 'sldIdLst'), 'sldId')) {
       const rel = rels.get(s.a['r:id'])
@@ -334,6 +335,7 @@ export class PptxPresentation {
     const meta: PresentationMeta = {
       w: emuToPx(num(sz?.a.cx, 9144000)),
       h: emuToPx(num(sz?.a.cy, 6858000)),
+      ...(num(nsz?.a.cx) && num(nsz?.a.cy) ? { notesW: emuToPx(num(nsz!.a.cx)), notesH: emuToPx(num(nsz!.a.cy)) } : {}),
       count: slides.length,
       slides,
     }
@@ -759,11 +761,18 @@ class SlideRenderer {
         case 'blipFill': {
           const id = kid(c, 'blip')?.a['r:embed']
           const rel = id ? rels.get(id) : undefined
-          return rel && !rel.external ? { t: 'img', target: rel.target, tile: !!kid(c, 'tile') } : undefined
+          if (!rel || rel.external) return undefined
+          const tile = kid(c, 'tile')
+          if (!tile) return { t: 'img', target: rel.target, tile: false }
+          const flip = tile.a.flip === 'x' || tile.a.flip === 'y' || tile.a.flip === 'xy' ? tile.a.flip : undefined
+          const tiling: Tiling = { tx: emuToPx(num(tile.a.tx, 0)), ty: emuToPx(num(tile.a.ty, 0)), sx: num(tile.a.sx, 100000)! / 100000, sy: num(tile.a.sy, 100000)! / 100000, ...(flip ? { flip } : {}), ...(tile.a.algn ? { algn: tile.a.algn } : {}) }
+          return { t: 'img', target: rel.target, tile: true, tiling }
         }
         case 'pattFill': {
           const col = colorOf(kid(c, 'fgClr'), this.cc(phClr))
-          return col ? { t: 'solid', c: col } : undefined
+          // (a pattern with no background color of its own has a white one, as PowerPoint draws it)
+          const bg = colorOf(kid(c, 'bgClr'), this.cc(phClr)) ?? '#ffffff'
+          return col ? { t: 'solid', c: col, patt: { prst: c.a.prst || 'pct5', bg } } : undefined
         }
       }
     }
@@ -779,6 +788,59 @@ class SlideRenderer {
     const style = list[(idx >= 1001 ? idx - 1001 : idx - 1)]
     if (!style) return phClr ? { t: 'solid', c: phClr } : undefined
     return this.fill({ n: 'x', a: {}, c: [style], t: '' }, rels, phClr) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
+  }
+
+  /**
+   * A shape's outer shadow: its own effect list (the last of the placeholder chain that has one; an empty one means
+   * none), else the theme's effect style its style names
+   */
+  private shadow(chain: XEl[], effectRef: XEl | undefined, rot = 0): Shadow | undefined {
+    let list: XEl | undefined
+    for (let i = chain.length - 1; i >= 0 && !list; i--) list = path(chain[i], 'spPr', 'effectLst')
+    let phClr: string | undefined
+    if (!list && effectRef) {
+      const idx = num(effectRef.a.idx, 0)!
+      const style = idx > 0 ? this.theme.effectStyles?.[idx - 1] : undefined
+      list = kid(style, 'effectLst')
+      phClr = colorOf(effectRef, this.cc())
+    }
+    const sh = kid(list, 'outerShdw')
+    if (!sh) return undefined
+    const c = colorOf(sh, this.cc(phClr))
+    if (!c) return undefined
+    const dist = emuToPx(num(sh.a.dist, 0))
+    // drawn in the shape's own space: a shadow that does not turn with the shape is turned back by its turn
+    const turns = sh.a.rotWithShape === undefined || sh.a.rotWithShape === '1' || sh.a.rotWithShape === 'true'
+    const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
+    const sx = num(sh.a.sx, 100000)! / 100000
+    const sy = num(sh.a.sy, 100000)! / 100000
+    return {
+      c,
+      blur: Math.max(0, emuToPx(num(sh.a.blurRad, 0))),
+      dx: +(dist * Math.cos(dir)).toFixed(3),
+      dy: +(dist * Math.sin(dir)).toFixed(3),
+      ...(sx !== 1 ? { sx } : {}),
+      ...(sy !== 1 ? { sy } : {}),
+      ...(sh.a.algn && sh.a.algn !== 'b' ? { algn: sh.a.algn } : {}),
+    }
+  }
+
+  /** the slide a link goes to: one named by its relationship, or the first, last, next or previous */
+  private jumpOf(action: string | undefined, rel: { target: string; external?: boolean } | undefined): number | undefined {
+    const slides = this.pres.meta.slides
+    // (a slide of the package named by its relationship, also without PowerPoint's action, as converters write it)
+    if (action?.startsWith('ppaction://hlinksldjump') || (rel && !rel.external && !action)) {
+      if (!rel || rel.external) return undefined
+      const i = slides.findIndex((s) => s.path === rel.target)
+      return i >= 0 ? i : undefined
+    }
+    const show = /^ppaction:\/\/hlinkshowjump\?jump=(\w+)/.exec(action ?? '')?.[1]
+    if (!show || !slides.length) return undefined
+    if (show === 'firstslide') return 0
+    if (show === 'lastslide') return slides.length - 1
+    if (show === 'nextslide') return this.index + 1 < slides.length ? this.index + 1 : undefined
+    if (show === 'previousslide') return this.index > 0 ? this.index - 1 : undefined
+    return undefined
   }
 
   private stroke(ln: XEl | undefined, lnRef: XEl | undefined): Stroke | undefined {
@@ -797,10 +859,21 @@ class SlideRenderer {
     const dash = kid(ln, 'prstDash')?.a.val ?? kid(refLn, 'prstDash')?.a.val
     const s: Stroke = { c: color, w: Math.max(0.5, emuToPx(wEmu)) }
     if (dash && DASH[dash]) s.dash = DASH[dash].split(' ').map((d) => +(Number(d) * s.w).toFixed(2)).join(' ')
-    const head = kid(ln, 'headEnd')?.a.type
-    const tail = kid(ln, 'tailEnd')?.a.type
-    if (head && head !== 'none') s.head = head
-    if (tail && tail !== 'none') s.tail = tail
+    const headEnd = kid(ln, 'headEnd') ?? kid(refLn, 'headEnd')
+    const tailEnd = kid(ln, 'tailEnd') ?? kid(refLn, 'tailEnd')
+    const size = (v: string | undefined): EndSize | undefined => (v === 'sm' || v === 'lg' ? v : undefined)
+    const head = headEnd?.a.type
+    const tail = tailEnd?.a.type
+    if (head && head !== 'none') {
+      s.head = head
+      if (size(headEnd!.a.w)) s.headW = size(headEnd!.a.w)
+      if (size(headEnd!.a.len)) s.headLen = size(headEnd!.a.len)
+    }
+    if (tail && tail !== 'none') {
+      s.tail = tail
+      if (size(tailEnd!.a.w)) s.tailW = size(tailEnd!.a.w)
+      if (size(tailEnd!.a.len)) s.tailLen = size(tailEnd!.a.len)
+    }
     return s
   }
 
@@ -945,12 +1018,17 @@ class SlideRenderer {
     // body properties: inherit along the chain
     const bodyAttrs: Record<string, string> = {}
     let autofit: XEl | undefined
+    let fitKind: TextBody['autofit']
     for (const sp of chain) {
       const bp = path(sp, 'txBody', 'bodyPr')
       if (!bp) continue
       Object.assign(bodyAttrs, bp.a)
       const na = kid(bp, 'normAutofit')
       if (na) autofit = na
+      // the last of the chain that says how text fits decides
+      if (na) fitKind = 'norm'
+      else if (kid(bp, 'spAutoFit')) fitKind = 'shape'
+      else if (kid(bp, 'noAutofit')) fitKind = undefined
     }
     const fontScale = autofit ? num(autofit.a.fontScale, 100000)! / 100000 : 1
     const lnReduce = autofit ? num(autofit.a.lnSpcReduction, 0)! / 100000 : 0
@@ -974,16 +1052,23 @@ class SlideRenderer {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
           let text = textOf(kid(c, 't'))
           if (c.n === 'fld' && c.a.type === 'slidenum') text = String(this.index + 1)
-          const hrefId = path(c, 'rPr', 'hlinkClick')?.a['r:id']
-          const link = hrefId ? rels.get(hrefId) : undefined
-          // (a link to another slide is a part of the file, not an address: it looks like a link and leads nowhere)
-          const href = link?.external ? link.target : undefined
+          const click = path(c, 'rPr', 'hlinkClick')
+          const hrefId = click?.a['r:id']
+          const rel = hrefId ? rels.get(hrefId) : undefined
+          // an address outside the package; a slide of this one is a jump, not an address
+          const href = rel?.external ? rel.target : undefined
+          const jump = click ? this.jumpOf(click.a.action, rel) : undefined
+          // (a link, to an address or a slide, looks like one)
+          const link = rel
           runs.push({
             text,
             sz: (rp.sz ?? 18) * fontScale,
-            b: rp.b, i: rp.i, u: rp.u || !!link, strike: rp.strike,
-            color: rp.color ?? (link ? this.theme.colors.hlink : undefined),
+            // (a link, to an address or a slide, is underlined in the theme's link color unless its run says otherwise; a
+            // jump to the next or previous slide has no relationship)
+            b: rp.b, i: rp.i, u: rp.u || !!link || jump !== undefined, strike: rp.strike,
+            color: rp.color ?? (link || jump !== undefined ? this.theme.colors.hlink : undefined),
             font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src,
+            ...(jump !== undefined ? { jump } : {}),
             ...(c.n === 'fld' ? { fld: true } : {}),
           })
         } else if (c.n === 'br') {
@@ -1025,7 +1110,12 @@ class SlideRenderer {
       }
     })
     const anchor = bodyAttrs.anchor === 'ctr' ? 'ctr' : bodyAttrs.anchor === 'b' ? 'b' : 't'
-    return { anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined }
+    const numCol = Math.min(16, Math.max(1, Math.floor(num(bodyAttrs.numCol, 1)!)))
+    return {
+      anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined,
+      ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
+      ...(fitKind ? { autofit: fitKind } : {}),
+    }
   }
 
   // ---- shape tree ----------------------------------------------------------------
@@ -1133,7 +1223,8 @@ class SlideRenderer {
       if (t) this.title = t
     }
     if ((!fill || fill.t === 'none') && !stroke && !text) return
-    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, sid })
+    const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
+    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, sid, ...(shadow ? { shadow } : {}) })
   }
 
   private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
@@ -1156,6 +1247,7 @@ class SlideRenderer {
       stroke: this.stroke(path(el, 'spPr', 'ln'), path(el, 'style', 'lnRef')),
       geom: path(el, 'spPr', 'prstGeom')?.a.prst,
       video,
+      ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box.rot)),
     })
   }
 
@@ -1175,7 +1267,14 @@ class SlideRenderer {
     const frame = readXfrm(x)!
     const turns = !!(frame.rot || frame.flipH || frame.flipV)
     const local: Xform = (b) => {
-      const placed = { ...b, x: ox + (b.x - cx) * sx, y: oy + (b.y - cy) * sy, w: b.w * sx, h: b.h * sy }
+      // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
+      // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
+      const th = ((b.rot ?? 0) * Math.PI) / 180
+      const kw = b.rot ? Math.hypot(sx * Math.cos(th), sy * Math.sin(th)) : sx
+      const kh = b.rot ? Math.hypot(sx * Math.sin(th), sy * Math.cos(th)) : sy
+      const mcx = ox + (b.x + b.w / 2 - cx) * sx
+      const mcy = oy + (b.y + b.h / 2 - cy) * sy
+      const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
       return xf(turns ? turnedWith(placed, frame) : placed)
     }
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes

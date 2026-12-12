@@ -27,6 +27,8 @@ Options:
       --encoding <enc>  text files: the encoding they are read in (default: a guess)
       --slides <pages>  PDF: the slides written, as 1-3,5 (default all but the hidden ones)
       --hidden          PDF: hidden slides too
+      --notes           PDF: notes pages after the slides
+      --notes-only      PDF: notes pages instead of the slides
       --fonts <path>    PDF: a font file or folder to set text in, before the system's (again for more)
       --no-system-fonts PDF: only the fonts of --fonts
   -f, --force           overwrite files that exist
@@ -70,6 +72,8 @@ const { values: o, positionals } = (() => {
         port: { type: 'string', short: 'p' },
         slides: { type: 'string' },
         hidden: { type: 'boolean' },
+        notes: { type: 'boolean' },
+        'notes-only': { type: 'boolean' },
         fonts: { type: 'string', multiple: true },
         'no-system-fonts': { type: 'boolean' },
         host: { type: 'string' },
@@ -166,7 +170,7 @@ async function convertFiles() {
     if (!stdin && statSync(input).size > maxBytes) throw tooBig()
     // (read up to the limit whatever the size said: a pipe or a device has none)
     const data = await readAtMost(stdin ? process.stdin : createReadStream(input), maxBytes, tooBig)
-    const r = await converter.convert(data, { ...(to ? { to } : {}), name: stdin ? (o.name ?? 'document') : basename(input), ...(o.sheet !== undefined ? { sheet: o.sheet } : {}), ...(o.encoding ? { encoding: o.encoding } : {}), ...(slides ? { slides } : {}), ...(o.hidden ? { hidden: true } : {}) })
+    const r = await converter.convert(data, { ...(to ? { to } : {}), name: stdin ? (o.name ?? 'document') : basename(input), ...(o.sheet !== undefined ? { sheet: o.sheet } : {}), ...(o.encoding ? { encoding: o.encoding } : {}), ...(slides ? { slides } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o['notes-only'] ? { notes: 'only' as const } : o.notes ? { notes: true } : {}) })
     for (const w of r.warnings) process.stderr.write(`${input}: ${w}\n`)
     if (out === '-') {
       await new Promise<void>((done, failed) => process.stdout.write(r.data, (e) => (e ? failed(e) : done())))

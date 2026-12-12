@@ -9,6 +9,8 @@ export interface Theme {
   fillStyles: XEl[]
   bgFillStyles: XEl[]
   lineStyles: XEl[]
+  /** the theme's effect styles (`effectStyle`), by the index a shape's `effectRef` gives less one */
+  effectStyles?: XEl[]
 }
 
 export const DEFAULT_THEME: Theme = {
@@ -45,5 +47,6 @@ export function parseTheme(root: XEl | undefined): Theme {
     fillStyles: kid(fmt, 'fillStyleLst')?.c ?? [],
     bgFillStyles: kid(fmt, 'bgFillStyleLst')?.c ?? [],
     lineStyles: kids(kid(fmt, 'lnStyleLst'), 'ln'),
+    effectStyles: kids(kid(fmt, 'effectStyleLst'), 'effectStyle'),
   }
 }

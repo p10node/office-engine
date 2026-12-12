@@ -73,6 +73,8 @@ export interface ConvertOptions {
   slides?: number[]
   /** PDF output of a presentation: hidden slides are written too (default false: not even when `slides` names them) */
   hidden?: boolean
+  /** PDF output of a presentation: notes pages after the slides (`true`), or instead of them (`'only'`) */
+  notes?: boolean | 'only'
   /** gives up the conversion: the promise rejects with an `AbortError` */
   signal?: AbortSignal
 }
@@ -279,7 +281,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
           const what = opts.slides?.length ? 'Every slide asked for is hidden: ask for them with `hidden: true`' : opts.slides ? 'No slides were asked for' : 'Every slide is hidden: ask for them with `hidden: true`'
           throw new ConvertError(what, 'unsupported')
         }
-        out = (await call('pdf', { ...(opts.slides ? { slides: opts.slides } : {}), ...(opts.hidden ? { hidden: true } : {}), title: baseName(name) })) as Blob
+        out = (await call('pdf', { ...(opts.slides ? { slides: opts.slides } : {}), ...(opts.hidden ? { hidden: true } : {}), ...(opts.notes ? { notes: opts.notes } : {}), title: baseName(name) })) as Blob
       } else {
         const slides: SlideModel[] = []
         for (const s of info.pptx!.slides) {

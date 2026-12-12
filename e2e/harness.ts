@@ -41,17 +41,24 @@ let shared: Shared | null = null
 let server: ViteDevServer | null = null
 const open = new Set<BrowserContext>()
 
+/** Chromium's command line flags of the current test file (`useBrowser({ args })`); a browser launched again keeps them. */
+let flags: string[] | undefined
+
 function launch() {
   // PLAYWRIGHT_CHANNEL=chrome / msedge: an installed browser instead of Playwright's own Chromium
   const engine = process.env.E2E_BROWSER === 'firefox' ? firefox : process.env.E2E_BROWSER === 'webkit' ? webkit : chromium
-  return engine.launch({ channel: (engine === chromium && process.env.PLAYWRIGHT_CHANNEL) || undefined })
+  return engine.launch({ channel: (engine === chromium && process.env.PLAYWRIGHT_CHANNEL) || undefined, ...(engine === chromium && flags ? { args: flags } : {}) })
 }
 
-/** Starts the fixture server and the browser for the current test file. */
-export function useBrowser() {
+/**
+ * Starts the fixture server and the browser for the current test file. `args`: Chromium's command line flags for this
+ * file only.
+ */
+export function useBrowser(opts: { args?: string[] } = {}) {
   // per file: the setting does not carry over to the files that run next. A page made slower (E2E_CPU) has more time.
   setDefaultTimeout(testTime(90_000))
   beforeAll(async () => {
+    flags = opts.args
     server = await createServer({ configFile: 'vite.e2e.config.ts', server: { port: 0, strictPort: false } })
     await server.listen()
     shared = { base: server.resolvedUrls!.local[0], browser: await launch() }

@@ -35,6 +35,65 @@ function star(w: number, h: number, n: number, inner: number) {
   return poly(pts)
 }
 
+/**
+ * The point at `deg` on the ellipse of radii rx, ry about (cx, cy), the angle as DrawingML gives it: as seen from the
+ * centre (not the ellipse's own parameter), clockwise from the right
+ */
+function onEllipse(cx: number, cy: number, rx: number, ry: number, deg: number): [number, number] {
+  const th = (deg * Math.PI) / 180
+  const t = Math.atan2(rx * Math.sin(th), ry * Math.cos(th))
+  return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]
+}
+
+/** an angle of the file (60000ths of a degree) as degrees 0-360 */
+const ang = (adj: Adj, name: string, def: number) => ((((adj?.[name] ?? def) / 60000) % 360) + 360) % 360
+
+/**
+ * An arc of the ellipse inscribed in w × h (less `inset` all round) from `st` clockwise to `en` (degrees): its start as
+ * a move (`move`) or a line, and the arc (the other way round with `back`)
+ */
+function arcPath(w: number, h: number, st: number, en: number, move: boolean, inset = 0, back = false): string {
+  const rx = Math.max(0, w / 2 - inset)
+  const ry = Math.max(0, h / 2 - inset)
+  let sweep = en - st
+  if (sweep <= 0) sweep += 360
+  const [x0, y0] = onEllipse(w / 2, h / 2, rx, ry, back ? en : st)
+  const [x1, y1] = onEllipse(w / 2, h / 2, rx, ry, back ? st : en)
+  const head = `${move ? 'M' : 'L'}${f(x0)} ${f(y0)}`
+  // (a whole turn is two halves: an SVG arc whose ends meet draws nothing)
+  if (sweep >= 359.99) {
+    const [xm, ym] = onEllipse(w / 2, h / 2, rx, ry, (back ? en : st) + (back ? -180 : 180))
+    return `${head} A${f(rx)} ${f(ry)} 0 0 ${back ? 0 : 1} ${f(xm)} ${f(ym)} A${f(rx)} ${f(ry)} 0 0 ${back ? 0 : 1} ${f(x1)} ${f(y1)}`
+  }
+  return `${head} A${f(rx)} ${f(ry)} 0 ${sweep > 180 ? 1 : 0} ${back ? 0 : 1} ${f(x1)} ${f(y1)}`
+}
+
+/** a brace `{` in a box w × h: curls `r` high, its point at `mid` down (mirrored for `}`) */
+function brace(w: number, h: number, r: number, mid: number, right: boolean): string {
+  const X = (x: number) => f(right ? w - x : x)
+  const sw = (cw: boolean) => ((cw ? 1 : 0) ^ (right ? 1 : 0))
+  const rx = f(w / 2)
+  const ry = f(r)
+  return `M${X(w)} ${f(h)} A${rx} ${ry} 0 0 ${sw(true)} ${X(w / 2)} ${f(h - r)} V${f(mid + r)} A${rx} ${ry} 0 0 ${sw(false)} ${X(0)} ${f(mid)} A${rx} ${ry} 0 0 ${sw(false)} ${X(w / 2)} ${f(mid - r)} V${f(r)} A${rx} ${ry} 0 0 ${sw(true)} ${X(w)} 0`
+}
+
+/** a bracket `[` with round corners `r` high (mirrored for `]`) */
+function bracket(w: number, h: number, r: number, right: boolean): string {
+  const X = (x: number) => f(right ? w - x : x)
+  const sw = right ? 0 : 1
+  return `M${X(w)} ${f(h)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(0)} ${f(h - r)} V${f(r)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(w)} 0`
+}
+
+/**
+ * The area an open preset fills, where it is not the outline closed by a straight line (as its own fill path is for
+ * brackets and braces): an arc fills its pie, a pair of brackets the rounded box between them; null otherwise
+ */
+export function geomFillPath(geom: string, w: number, h: number, adj: Adj): string | null {
+  if (geom === 'arc') return `M${f(w / 2)} ${f(h / 2)} ` + arcPath(w, h, ang(adj, 'adj1', 16200000), ang(adj, 'adj2', 0), false) + ' Z'
+  if (geom === 'bracketPair') return roundRect(w, h, Math.min(w / 2, h / 2, Math.min(w, h) * a(adj, 'adj', 16667)))
+  return null
+}
+
 export const LINE_GEOMS = new Set(['line', 'straightConnector1', 'bentConnector2', 'bentConnector3', 'bentConnector4', 'curvedConnector3', 'curvedConnector2', 'curvedConnector4'])
 
 export function geomPath(geom: string, w: number, h: number, adj: Adj): string {
@@ -172,6 +231,36 @@ export function geomPath(geom: string, w: number, h: number, adj: Adj): string {
       const tx = w / 2 + w * a(adj, 'adj1', -20833)
       const ty = h / 2 + h * a(adj, 'adj2', 62500)
       return poly([[0, 0], [w, 0], [w, h], [w * 0.58, h], [tx, ty], [w * 0.42, h], [0, h]])
+    }
+    case 'arc':
+      // (open: its line ends are drawn)
+      return arcPath(w, h, ang(adj, 'adj1', 16200000), ang(adj, 'adj2', 0), true)
+    case 'pie':
+      return `M${f(w / 2)} ${f(h / 2)} ` + arcPath(w, h, ang(adj, 'adj1', 0), ang(adj, 'adj2', 16200000), false) + ' Z'
+    case 'chord':
+      return arcPath(w, h, ang(adj, 'adj1', 2700000), ang(adj, 'adj2', 16200000), true) + ' Z'
+    case 'blockArc': {
+      const st = ang(adj, 'adj1', 10800000)
+      const en = ang(adj, 'adj2', 0)
+      const t = ss * Math.min(0.5, a(adj, 'adj3', 25000))
+      return arcPath(w, h, st, en, true) + ' ' + arcPath(w, h, st, en, false, t, true) + ' Z'
+    }
+    case 'frame': {
+      const t = ss * Math.min(0.5, a(adj, 'adj1', 12500))
+      return `M0 0 H${f(w)} V${f(h)} H0 Z M${f(t)} ${f(t)} V${f(h - t)} H${f(w - t)} V${f(t)} Z`
+    }
+    case 'leftBracket':
+    case 'rightBracket':
+      return bracket(w, h, Math.min(h / 2, ss * a(adj, 'adj', 8333)), geom === 'rightBracket')
+    case 'bracketPair': {
+      const r = Math.min(w / 2, h / 2, ss * a(adj, 'adj', 16667))
+      return `M${f(r)} ${f(h)} A${f(r)} ${f(r)} 0 0 1 0 ${f(h - r)} V${f(r)} A${f(r)} ${f(r)} 0 0 1 ${f(r)} 0 M${f(w - r)} 0 A${f(r)} ${f(r)} 0 0 1 ${f(w)} ${f(r)} V${f(h - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w - r)} ${f(h)}`
+    }
+    case 'leftBrace':
+    case 'rightBrace': {
+      const mid = h * Math.min(1, Math.max(0, a(adj, 'adj2', 50000)))
+      const r = Math.min(ss * a(adj, 'adj1', 8333), mid / 2, (h - mid) / 2)
+      return brace(w, h, r, mid, geom === 'rightBrace')
     }
     case 'line':
     case 'straightConnector1':

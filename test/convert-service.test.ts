@@ -432,6 +432,22 @@ describe('PDF: review', () => {
     expect(await pages({ exportHiddenSlides: 'true' })).toBe(5)
   })
 
+  test('notes pages: exportNotesPages after the slides, with exportOnlyNotesPages instead of them; /convert\'s notes', async () => {
+    const deck = S('sample.pptx')
+    const pages = async (fields: Record<string, string>, path?: string) => {
+      const res = await post(form([['deck.pptx', deck]], fields), path)
+      return res.status === 200 ? count(new Uint8Array(await res.arrayBuffer())) : res.status
+    }
+    expect(await pages({ exportNotesPages: 'true' })).toBe(10)
+    expect(await pages({ exportNotesPages: 'true', exportOnlyNotesPages: 'true' })).toBe(5)
+    // (only with the first, as LibreOffice reads them)
+    expect(await pages({ exportOnlyNotesPages: 'true' })).toBe(5)
+    expect(await pages({ exportOnlyNotesPages: 'maybe' })).toBe(400)
+    expect(await pages({ exportNotesPages: 'true', nativePageRanges: '2' })).toBe(2)
+    expect(await pages({ to: 'pdf', notes: 'true' }, '/convert')).toBe(10)
+    expect(await pages({ to: 'pdf', notes: 'only', slides: '1-2' }, '/convert')).toBe(2)
+  })
+
   test("a presentation's bytes are a presentation whatever its name; an unreadable file is 400 for Gotenberg, 422 for /convert", async () => {
     const res = await post(form([['deck.docx', S('sample.pptx')]]))
     expect(res.status).toBe(200)
@@ -624,7 +640,8 @@ describe('PDF: with PDF files opened (main merged)', () => {
       ['allowCopying', 'false'],
       ['allowPrinting', '0'],
       ['splitUnify', 'true'],
-      ['exportNotesPages', 'true'],
+      ['exportNotesInMargin', 'true'],
+      ['exportNotes', 'true'],
       ['generateTaggedPdf', '1'],
       ['pdfua', 'true'],
       ['pdfa', 'PDF/A-2b'],

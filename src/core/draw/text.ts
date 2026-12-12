@@ -25,6 +25,8 @@ export interface RunStyle {
   highlight?: Rgba
   caps?: boolean
   href?: string
+  /** a link to a page of the same file (see the link item's `dest`); wins over `href` */
+  dest?: { page: number; y?: number }
 }
 
 export interface ParaRun {
@@ -219,6 +221,11 @@ export interface LaidOut {
   height: number
   /** the widest line */
   width: number
+  /**
+   * each line (an empty paragraph is one): its top and bottom, and the items drawn for it, `items[start, end)`: what a
+   * caller needs to flow lines into columns or pages
+   */
+  lines?: { top: number; bottom: number; start: number; end: number }[]
 }
 
 /**
@@ -227,6 +234,7 @@ export interface LaidOut {
  */
 export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width: number, opts: LayoutOptions = {}): Promise<LaidOut> {
   const items: DrawItem[] = []
+  const laidLines: NonNullable<LaidOut['lines']> = []
   let y = 0
   let widest = 0
   for (const p of paras) {
@@ -244,10 +252,13 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
+      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length })
       y += h + p.after
       continue
     }
     lines.forEach((line, li) => {
+      const lineTop = y
+      const lineStart = items.length
       const x0 = li === 0 ? firstX : p.marL
       // the line's height: each run's box (its size × the multiple, or the px height) around its baseline, as CSS
       // centres an inline box's glyphs in its line-height
@@ -289,10 +300,11 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       })
       widest = Math.max(widest, x0 + line.width)
       y = baseline + below
+      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length })
     })
     y += p.after
   }
-  return { items, height: y, width: widest }
+  return { items, height: y, width: widest, lines: laidLines }
 }
 
 /** each run's part of a line: `fn(run, from, to)` */
@@ -462,7 +474,8 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     const thick = Math.max(0.5, r.size / 15)
     if (st.underline) items.push({ t: 'path', d: rectPath(startX, y + r.size * 0.1, w, thick), fill: { t: 'color', color: st.color } })
     if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
-    if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
+    if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
+    else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
   return x
 }

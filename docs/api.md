@@ -687,20 +687,34 @@ A presentation is written as a PDF file by the library itself: no browser, no pr
 await doc.call('fonts.set', fonts)                     // the files text is set in (see "Reading font files")
 const pdf = await doc.call('pdf')                      // a Blob, application/pdf: every slide but the hidden ones
 await doc.call('pdf', { slides: [0, 2], title: 'Q3' }) // these slides; hidden ones only with `hidden: true`, even when named
+await doc.call('pdf', { notes: true })                 // notes pages after the slides ('only': instead of them)
 doc.on('warning', ({ text }) => {})                    // what could not be drawn as it is, once each
 const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG picture, drawn as the PDF draws it
 
 // without a document: pages of drawing commands, and the backends that paint them
-import { slidePage, writePdf, pageToSvg, svgItems, FontBook } from '@p10node/office-engine/core'
+import { slidePage, notesPage, writePdf, pageToSvg, svgItems, FontBook } from '@p10node/office-engine/core'
 const page = await slidePage(slideModel, { fonts: new FontBook(fonts), part: async (name) => bytesOf(name) })
 const bytes = await writePdf([page], { title: 'Deck', onWarning: console.warn })
 ```
 
-- **Pages**: a slide is a page at the slide's size; shapes, preset and custom outlines, solid and gradient fills, picture fills, outlines with their dashes and arrowheads, flips and rotation, pictures with their crop and shape, tables (rows grow to their text), charts (the viewer's chart, as shapes and text) and text boxes are placed as the viewer places them. One page of the outline per slide title.
-- **Text**: lines broken, aligned and spaced as the viewer's CSS does (`pre-wrap`, a unitless `line-height`), bullets in their hanging indent, underline, strikethrough, highlight, superscript and subscript, links, vertical text. Text no declared file serves is set in Helvetica (the PDF's own font, Windows-1252 characters only) and a warning names the font, so a server should declare its font files: Carlito, Caladea and Liberation stand in for Calibri, Cambria, Arial and Times New Roman.
+- **Pages**: a slide is a page at the slide's size; shapes, preset and custom outlines, solid, gradient, picture (stretched or tiled) and pattern fills, outlines with their dashes and line ends (triangle, stealth, diamond, oval, open arrow, in their three sizes), shadows (the file's own or its theme's), flips and rotation (of groups too), pictures with their crop and shape, tables (rows grow to their text), charts (the viewer's chart, as shapes and text) and text boxes are placed as the viewer places them. One page of the outline per slide title.
+- **Text**: lines broken, aligned and spaced as the viewer's CSS does (`pre-wrap`, a unitless `line-height`), bullets in their hanging indent, columns, underline, strikethrough, highlight, superscript and subscript, links (to addresses, and to other slides as links between pages), vertical text. Text that shrinks to fit its shape (`normAutofit`) is shrunk further when it still overflows in the fonts given, as LibreOffice does (the viewer shows it at the file's own scale); a shape that grows to its text (`spAutoFit`) grows when the text needs more room. Text no declared file serves is set in Helvetica (the PDF's own font, Windows-1252 characters only) and a warning names the font, so a server should declare its font files: Carlito, Caladea and Liberation stand in for Calibri, Cambria, Arial and Times New Roman.
+- **Shadows**: an outer shadow is drawn under its shape, moved, scaled and as transparent as the file says; its blur as rings that fade outwards (a PDF has no blur). A picture with transparent pixels casts the shadow of what it shows (its alpha, blurred, as a small picture of its own), an opaque one that of its frame (both cut to the picture's shape). A text box of no fill nor outline casts no shadow in the PDF (PowerPoint gives its text one: drawn twice, the text would be copied twice out of the file). The viewer draws them with CSS `drop-shadow`.
+- **Notes pages** (`notes`): the slide smaller at the top of a page of the presentation's notes size (7.5 × 10 in by default), framed, its notes under it in 12 pt, as PowerPoint's default notes master places them.
 - **Fonts' licenses**: a font that may not be embedded, or only as bitmaps, has its text set in Helvetica with a warning; one that may not be subset is embedded whole (but a CJK font keyed by CID, whose glyphs are not its characters, is set in Helvetica too). A damaged font file falls back the same way and the rest of the file is written.
-- **Pictures**: JPEG copied as it is, PNG and GIF with their transparency, SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.
-- **Not yet**: shadows and other effects, pattern fills (drawn in their foreground color), tiled pictures (stretched), text columns, autofit that shrinks text (the file's own scale is used) or grows the shape to its text, notes pages, SmartArt and OLE objects.
+- **Pictures**: JPEG copied as it is, PNG and GIF with their transparency (as a soft mask), SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.
+- **The file**: PDF 1.7, streams packed with the runtime's `CompressionStream`, fonts embedded as subsets with a `ToUnicode` map, links as link annotations, an outline. Pages can carry nested bookmarks (`Page.outline`: `{ title, level, y }`, as a document's headings will) and links to other pages (a link item's `dest: { page, y }`).
+- **A backend of your own**: the pages `pdf` writes, as plain objects that cross to the main thread (`doc.call('pages', opts)`: text items name their font by an index into `fonts`, each font file given once), for a canvas, a PDF library of your own or a raster renderer; `fromPortable` reads them back as pages `writePdf` and `pageToSvg` take. On an engine that runs where its host does (a server), `engine.pdfBackend = (pages, info) => bytes` writes the file of `pdf` instead of the library's writer, as `engine.readFont` reads its font files.
+
+```ts
+import { fromPortable, pageToSvg } from '@p10node/office-engine/core'
+const { pages, fonts } = await doc.call('pages', { slides: [0] }) // fonts: [{ family, postScript, weight, italic, unitsPerEm, bytes }]
+const svg = pageToSvg((await fromPortable({ pages, fonts }))[0])
+
+engine.pdfBackend = async (pages, info) => myPdfLibrary.write(pages, info.title) // Uint8Array or Blob
+```
+
+- **Not yet**: preset shapes beyond the common ones (about 65 of PowerPoint's 187 are drawn as they are, the rest as their box), pattern fills as patterns (their two colors mixed as much as the pattern covers them), soft edges, glows, reflections and inner shadows, 3-D effects, text effects (WordArt outlines, text shadows), SmartArt and OLE objects (drawn from their fallback picture where the file has one), shape-level links, comments.
 
 ## Standalone packages
 

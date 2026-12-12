@@ -1,12 +1,12 @@
 import { memo, useId, type CSSProperties, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
-import type { Box, Fill, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
+import type { Box, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
 import { useStrings } from '../strings'
-import { geomPath, LINE_GEOMS } from '../../core/pptx/geometry'
+import { geomFillPath, geomPath, LINE_GEOMS } from '../../core/pptx/geometry'
 
 function boxStyle(b: Box): CSSProperties {
   const t: string[] = []
@@ -67,6 +67,8 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
     justifyContent: text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
   }
   if (text.vert) style.writingMode = text.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl'
+  // columns filled one after the other, as PowerPoint fills them (at the top: CSS columns are no flex box)
+  if (text.cols && text.cols.n > 1) Object.assign(style, { display: 'block', columnCount: text.cols.n, columnGap: text.cols.spc, columnFill: 'auto' })
   if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={str.pptx.placeholder} />
   return (
     <div
@@ -147,12 +149,33 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
   )
 }
 
-function Marker({ id, s }: { id: string; s: Stroke }) {
+const END_SIZE = { sm: 2, med: 3, lg: 5 }
+
+/** a line end as PowerPoint draws it: its kind, 2, 3 or 5 times the line's width (at least 2 pt's) across and along */
+function Marker({ id, s, end }: { id: string; s: Stroke; end: 'head' | 'tail' }) {
+  const kind = end === 'head' ? s.head : s.tail
+  const base = Math.max(s.w, 8 / 3) / Math.max(s.w, 0.01)
+  const mw = base * END_SIZE[(end === 'head' ? s.headLen : s.tailLen) ?? 'med']
+  const mh = base * END_SIZE[(end === 'head' ? s.headW : s.tailW) ?? 'med']
+  const color = cssColor(s.c)
+  const centred = kind === 'diamond' || kind === 'oval'
   return (
-    <marker id={id} viewBox="0 0 10 10" refX="5" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
-      <path d="M0 0 L10 5 L0 10 Z" fill={cssColor(s.c)} />
+    <marker id={id} viewBox="0 0 10 10" refX={centred ? 5 : 10} refY="5" markerWidth={mw} markerHeight={mh} orient="auto-start-reverse" preserveAspectRatio="none" overflow="visible">
+      {kind === 'oval' ? (
+        <ellipse cx="5" cy="5" rx="5" ry="5" fill={color} />
+      ) : kind === 'arrow' ? (
+        <path d="M0 0 L10 5 L0 10" fill="none" stroke={color} strokeWidth={10 / mw} />
+      ) : (
+        <path d={kind === 'stealth' ? 'M0 0 L10 5 L0 10 L4 5 Z' : kind === 'diamond' ? 'M0 5 L5 0 L10 5 L5 10 Z' : 'M0 0 L10 5 L0 10 Z'} fill={color} />
+      )}
     </marker>
   )
+}
+
+/** an outer shadow as CSS: of what the element draws (its transparent pixels cast none), turned with it */
+function shadowCss(sh: Shadow | undefined): CSSProperties {
+  const c = sh && cssColor(sh.c)
+  return c ? { filter: `drop-shadow(${+sh.dx.toFixed(2)}px ${+sh.dy.toFixed(2)}px ${+(sh.blur / 2).toFixed(2)}px ${c})` } : {}
 }
 
 export interface SlideEditing {
@@ -169,6 +192,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const isLine = LINE_GEOMS.has(el.geom)
   const fillCss = useFillCss(client, el.fill, live)
   const d = el.path ?? geomPath(el.geom, box.w, box.h, el.adj)
+  // (an open preset whose area is not its outline closed: an arc fills its pie)
+  const fillD = el.path ? null : geomFillPath(el.geom, box.w, box.h, el.adj)
   const flipped = box.flipH || box.flipV
   const flip = flipped ? `translate(${box.flipH ? box.w : 0} ${box.flipV ? box.h : 0}) scale(${box.flipH ? -1 : 1} ${box.flipV ? -1 : 1})` : undefined
   const isRect = !isLine && !el.path && (el.geom === 'rect' || el.geom === 'flowChartProcess')
@@ -179,7 +204,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const w = Math.max(box.w, 1)
   const h = Math.max(box.h, 1)
   return (
-    <div className="de-el" style={boxStyle(box)} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top}>
+    <div className="de-el" style={{ ...boxStyle(box), ...shadowCss(el.shadow) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top}>
       {isRect && !s && (solid || css) ? (
         <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }) }} />
       ) : (
@@ -191,7 +216,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                 inset: 0,
                 ...css,
                 // quoted into the value: path data and nothing that could end the quote
-                clipPath: isRect || !/^[\sA-Za-z0-9.,+-]*$/.test(d) ? undefined : `path("${d}")`,
+                clipPath: isRect || !/^[\sA-Za-z0-9.,+-]*$/.test(fillD ?? d) ? undefined : `path("${fillD ?? d}")`,
                 transform: flipped ? `scale(${box.flipH ? -1 : 1}, ${box.flipV ? -1 : 1})` : undefined,
               }}
             />
@@ -200,14 +225,15 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
             <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
               {s && (s.head || s.tail) && (
                 <defs>
-                  {s.head && <Marker id={`h${id}`} s={s} />}
-                  {s.tail && <Marker id={`t${id}`} s={s} />}
+                  {s.head && <Marker id={`h${id}`} s={s} end="head" />}
+                  {s.tail && <Marker id={`t${id}`} s={s} end="tail" />}
                 </defs>
               )}
+              {fillD && solid && <path d={fillD} transform={flip} fill={solid} fillRule="evenodd" stroke="none" />}
               <path
                 d={d}
                 transform={flip}
-                fill={solid ?? 'none'}
+                fill={fillD ? 'none' : (solid ?? 'none')}
                 fillRule="evenodd"
                 stroke={cssColor(s?.c) ?? 'none'}
                 strokeWidth={s?.w}
@@ -240,7 +266,7 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   const url = useMediaUrl(client, el.target, live)
   const str = useStrings()
   const { box } = el
-  const style: CSSProperties = { ...boxStyle(box), overflow: 'hidden' }
+  const style: CSSProperties = { ...boxStyle(box), overflow: 'hidden', ...shadowCss(el.shadow) }
   const top = el.top
   if (el.geom === 'ellipse') style.borderRadius = '50%'
   else if (el.geom === 'roundRect') style.borderRadius = Math.min(box.w, box.h) * 0.1667

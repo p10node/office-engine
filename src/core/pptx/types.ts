@@ -2,17 +2,48 @@ import type { ChartModel } from '../xlsx/chart'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
 export type Fill =
-  | { t: 'solid'; c: string }
+  /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
+  | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
   | { t: 'grad'; css: string }
-  | { t: 'img'; target: string; tile?: boolean }
+  /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
+  | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling }
   | { t: 'none' }
+
+export interface Tiling {
+  tx: number
+  ty: number
+  sx: number
+  sy: number
+  flip?: 'x' | 'y' | 'xy'
+  algn?: string
+}
+
+/** the size of a line end: sm, med (default) or lg, across (`w`) and along (`len`) the line */
+export type EndSize = 'sm' | 'med' | 'lg'
 
 export interface Stroke {
   c: string
   w: number
   dash?: string
+  /** line ends: triangle, stealth, diamond, oval, arrow */
   head?: string
   tail?: string
+  headW?: EndSize
+  headLen?: EndSize
+  tailW?: EndSize
+  tailLen?: EndSize
+}
+
+/** an outer shadow as the file gives it: color (with its alpha), blur radius and offset in px, scale about `algn` */
+export interface Shadow {
+  c: string
+  blur: number
+  dx: number
+  dy: number
+  sx?: number
+  sy?: number
+  /** the point the shadow is scaled about: tl, t, tr, l, ctr, r, bl, b (default), br */
+  algn?: string
 }
 
 export interface Box {
@@ -39,6 +70,8 @@ export interface TRun {
   href?: string
   hl?: string
   br?: boolean
+  /** a link to a slide of this presentation (its index), not an address */
+  jump?: number
   /** slide field (number/date): kept as an object when editing */
   fld?: boolean
   /** [paragraph, run] index in the original shape XML */
@@ -72,12 +105,16 @@ export interface TextBody {
   paras: TPara[]
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean
+  /** text columns: how many, and the gap between them (px) */
+  cols?: { n: number; spc: number }
+  /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
+  autofit?: 'norm' | 'shape'
 }
 
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing) */
 export type SlideEl = (
-  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; sid?: number }
-  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; video?: boolean }
+  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; sid?: number; shadow?: Shadow }
+  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; video?: boolean; shadow?: Shadow }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
   | { t: 'table'; box: Box; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
@@ -140,6 +177,9 @@ export interface SlideModel {
 export interface PresentationMeta {
   w: number
   h: number
+  /** the notes pages' size, px (default 720 × 960, portrait letter-ish as PowerPoint's 7.5 × 10 in) */
+  notesW?: number
+  notesH?: number
   count: number
   slides: { index: number; path: string; hidden: boolean }[]
 }

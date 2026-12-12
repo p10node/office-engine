@@ -355,8 +355,8 @@ describe('slides as pages', () => {
     expect(shape.transform![5]).toBeCloseTo(0)
     const outline = shape.items[0] as Extract<DrawItem, { t: 'group' }>
     expect(outline.transform).toEqual([-1, 0, 0, 1, 200, 0])
-    // fill, outline, arrowhead
-    expect(outline.items.map((i) => i.t)).toEqual(['path', 'path', 'path'])
+    // fill and outline: a closed outline has no line ends (as in PowerPoint)
+    expect(outline.items.map((i) => i.t)).toEqual(['path', 'path'])
     const text = flat(shape.items).find((i) => i.t === 'text') as Extract<DrawItem, { t: 'text' }>
     // 7.5 pt is 10 px: "ab" is 20 px wide, centred in 180 px; one 12 px line centred in 90
     const block = shape.items[1] as Extract<DrawItem, { t: 'group' }>

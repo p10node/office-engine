@@ -9,6 +9,7 @@ import type { PptxCollabResult } from '../../collab/pptx-worker'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { SheetDrawing } from '../xlsx/drawings'
+import type { PortablePages } from '../draw/portable'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
@@ -31,6 +32,11 @@ export interface PdfExport {
   hidden?: boolean
   /** the document's title in the file's metadata */
   title?: string
+  /**
+   * notes pages (each slide smaller at the top, its notes under it): `true` after all the slides (as LibreOffice
+   * writes them), `'only'` instead of the slides
+   */
+  notes?: boolean | 'only'
 }
 
 export interface OpenParams {
@@ -201,6 +207,11 @@ export interface Methods {
   pdf(opts?: PdfExport): Blob
   /** a slide as an SVG picture, drawn as the PDF draws it */
   'pptx.svg'(index: number): string
+  /**
+   * The pages `pdf` would write, as drawing commands for a backend of the host's own (see `fromPortable`): font files
+   * once, text naming them by index
+   */
+  pages(opts?: PdfExport): PortablePages
   /** a PDF file's bytes from `start` to `end` (excluded), as pdf.js asks for them */
   'pdf.read'(start: number, end: number): Uint8Array
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */

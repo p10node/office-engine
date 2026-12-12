@@ -165,10 +165,12 @@ class PdfWriter {
       }
     }
     const kids: number[] = []
-    const outline: { title: string; page: number; h: number }[] = []
-    for (const page of pages) {
-      const ref = this.alloc()
-      kids.push(ref)
+    const outline: { title: string; level: number; page: number; top: number }[] = []
+    // every page's object number first: a link may go to a page written after it
+    for (let i = 0; i < pages.length; i++) kids.push(this.alloc())
+    for (let pi = 0; pi < pages.length; pi++) {
+      const page = pages[pi]
+      const ref = kids[pi]
       const content = this.alloc()
       const W = page.w * PT
       const H = page.h * PT
@@ -178,24 +180,56 @@ class PdfWriter {
       await this.stream(content, '', latin1(ctx.ops.join('\n')))
       const annots: number[] = []
       for (const l of ctx.links) {
+        let action: string
+        if (l.dest) {
+          // a page of this file: one that is not written is no link
+          const to = pages[l.dest.page]
+          if (!Number.isInteger(l.dest.page) || !to) continue
+          action = `/Dest[${kids[l.dest.page]} 0 R/XYZ null ${n((to.h - Math.max(0, Math.min(to.h, l.dest.y ?? 0))) * PT)} null]`
+        } else action = `/A<</S/URI/URI${uriString(l.url)}>>`
         const a = this.alloc()
-        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]/A<</S/URI/URI${uriString(l.url)}>>>>`)
+        this.set(a, `<</Type/Annot/Subtype/Link/Rect[${l.rect.map(n).join(' ')}]/Border[0 0 0]${action}>>`)
         annots.push(a)
       }
       this.set(ref, `<</Type/Page/Parent ${tree} 0 R/MediaBox[0 0 ${n(W)} ${n(H)}]/Resources ${this.resources(ctx.res)}/Contents ${content} 0 R${annots.length ? `/Annots[${annots.map((a) => `${a} 0 R`).join(' ')}]` : ''}>>`)
-      if (page.title) outline.push({ title: page.title, page: ref, h: H })
+      if (page.outline) {
+        for (const o of page.outline) {
+          if (o.title) outline.push({ title: o.title, level: Math.max(0, Math.floor(o.level) || 0), page: ref, top: (page.h - Math.max(0, Math.min(page.h, o.y ?? 0))) * PT })
+        }
+      } else if (page.title) outline.push({ title: page.title, level: 0, page: ref, top: H })
     }
     this.set(tree, `<</Type/Pages/Kids[${kids.map((k) => `${k} 0 R`).join(' ')}]/Count ${kids.length}>>`)
     await this.writeFonts()
     let outlines = ''
     if (this.opts.outline !== false && outline.length) {
       const root = this.alloc()
-      const refs = outline.map(() => this.alloc())
-      outline.forEach((o, i) => {
-        const links = `${i ? `/Prev ${refs[i - 1]} 0 R` : ''}${i < refs.length - 1 ? `/Next ${refs[i + 1]} 0 R` : ''}`
-        this.set(refs[i], `<</Title ${pdfString(o.title)}/Parent ${root} 0 R${links}/Dest[${o.page} 0 R/XYZ 0 ${n(o.h)} 0]>>`)
-      })
-      this.set(root, `<</Type/Outlines/First ${refs[0]} 0 R/Last ${refs[refs.length - 1]} 0 R/Count ${refs.length}>>`)
+      // a tree by level: an entry is under the last one before it of a lower level (a level skipped is no level)
+      interface Node {
+        ref: number
+        kids: Node[]
+        entry?: (typeof outline)[number]
+      }
+      const top: Node = { ref: root, kids: [] }
+      const stack: { level: number; node: Node }[] = [{ level: -1, node: top }]
+      for (const o of outline) {
+        while (stack.length > 1 && stack[stack.length - 1].level >= o.level) stack.pop()
+        const node: Node = { ref: this.alloc(), kids: [], entry: o }
+        stack[stack.length - 1].node.kids.push(node)
+        stack.push({ level: o.level, node })
+      }
+      const count = (nd: Node): number => nd.kids.reduce((k, c) => k + 1 + count(c), 0)
+      const write = (parent: Node) => {
+        parent.kids.forEach((nd, i) => {
+          const o = nd.entry!
+          const sib = `${i ? `/Prev ${parent.kids[i - 1].ref} 0 R` : ''}${i < parent.kids.length - 1 ? `/Next ${parent.kids[i + 1].ref} 0 R` : ''}`
+          // (open: every bookmark shows its own)
+          const below = nd.kids.length ? `/First ${nd.kids[0].ref} 0 R/Last ${nd.kids[nd.kids.length - 1].ref} 0 R/Count ${count(nd)}` : ''
+          this.set(nd.ref, `<</Title ${pdfString(o.title)}/Parent ${parent.ref} 0 R${sib}${below}/Dest[${o.page} 0 R/XYZ null ${n(o.top)} null]>>`)
+          write(nd)
+        })
+      }
+      write(top)
+      this.set(root, `<</Type/Outlines/First ${top.kids[0].ref} 0 R/Last ${top.kids[top.kids.length - 1].ref} 0 R/Count ${count(top)}>>`)
       outlines = `/Outlines ${root} 0 R/PageMode/UseOutlines`
     }
     this.set(catalog, `<</Type/Catalog/Pages ${tree} 0 R${outlines}>>`)
@@ -363,7 +397,7 @@ class PdfWriter {
         const pts = [apply(ctx.m, it.x, it.y), apply(ctx.m, it.x + it.w, it.y), apply(ctx.m, it.x, it.y + it.h), apply(ctx.m, it.x + it.w, it.y + it.h)]
         const xs = pts.map((p) => p[0])
         const ys = pts.map((p) => p[1])
-        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url })
+        ctx.links.push({ rect: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], url: it.url, ...(it.dest ? { dest: it.dest } : {}) })
         return
       }
       case 'group': {
@@ -657,7 +691,7 @@ interface Ctx {
   base: Matrix
   /** the page's size in points: what a form's box must hold */
   page: [number, number]
-  links: { rect: number[]; url: string }[]
+  links: { rect: number[]; url: string; dest?: { page: number; y?: number } }[]
   /** resources the page uses: "F name ref", "X name ref"… */
   res: Set<string>
 }

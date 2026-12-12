@@ -113,6 +113,7 @@ export function createHandler(converter: Converter, opts: ServiceOptions = {}): 
         ...(fields.get('language') ? { language: fields.get('language')! } : {}),
         ...(slides ? { slides } : {}),
         ...((gotenberg ? flag(fields, 'exportHiddenSlides') : /^(true|1|yes)$/i.test(fields.get('hidden')?.trim() ?? '')) ? { hidden: true } : {}),
+        ...notesOf(gotenberg, fields),
       }
       // one file failing (busy, too large, damaged) fails the request: the others are given up with it
       const batch = new AbortController()
@@ -156,7 +157,7 @@ const UNDONE_TEXT = [
   'nativeWatermarkText', 'nativeTiledWatermarkText', 'watermarkSource', 'watermarkExpression',
   'stampSource', 'stampExpression', 'rotateAngle', 'facturxConformanceLevel',
 ]
-const UNDONE_FLAGS = ['pdfua', 'generateTaggedPdf', 'splitUnify', 'exportNotes', 'exportNotesPages', 'exportOnlyNotesPages', 'exportNotesInMargin', 'addOriginalDocumentAsStream']
+const UNDONE_FLAGS = ['pdfua', 'generateTaggedPdf', 'splitUnify', 'exportNotes', 'exportNotesInMargin', 'addOriginalDocumentAsStream']
 /** the PDF's permissions: true (Gotenberg's default) is what the PDF gives anyway, false is refused */
 const PERMISSIONS = ['allowPrinting', 'allowCopying', 'allowModifying', 'allowAnnotating', 'allowFillingForms', 'allowAssembling']
 
@@ -291,6 +292,23 @@ async function zipResponse(results: Converted[], outName?: string): Promise<Resp
  * A boolean field as Gotenberg reads one (Go's ParseBool: 1, t, true, TRUE, True and their opposites, as they are);
  * a field that is none of them is refused
  */
+/**
+ * Notes pages: Gotenberg's `exportNotesPages` (after the slides) and `exportOnlyNotesPages` (instead of them, only
+ * with the first, as LibreOffice reads them); /convert's `notes`: true or `only`
+ */
+function notesOf(gotenberg: boolean, fields: Map<string, string>): { notes?: true | 'only' } {
+  if (gotenberg) {
+    // (both read, so a value that is no boolean is refused whichever is given)
+    const pages = flag(fields, 'exportNotesPages')
+    const only = flag(fields, 'exportOnlyNotesPages')
+    return pages ? (only ? { notes: 'only' } : { notes: true }) : {}
+  }
+  const v = fields.get('notes')?.trim()
+  if (!v) return {}
+  if (/^only$/i.test(v)) return { notes: 'only' }
+  return /^(true|1|yes)$/i.test(v) ? { notes: true } : {}
+}
+
 function flag(fields: Map<string, string>, name: string): boolean {
   const v = fields.get(name)
   return v === undefined ? false : parseFlag(name, v)
