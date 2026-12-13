@@ -1,5 +1,5 @@
 /** SUBTOTAL and AGGREGATE: aggregates that leave out hidden rows, errors and one another. */
-import { A, INF, type Ev, type FnDef } from './fn'
+import { A, INF, mean, median, sum, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { num, RangeV, UnionV, type Val } from './values'
 
@@ -45,29 +45,6 @@ function collect(args: Val[], ev: Ev, skip: Skip, all: boolean, refsOnly: boolea
     else for (const row of ev.toArray(a)) row.forEach(take)
   }
   return out
-}
-
-const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
-
-function mean(xs: number[]): number {
-  if (!xs.length) throw ERR.DIV0
-  return sum(xs) / xs.length
-}
-
-function variance(xs: number[], sample: boolean): number {
-  const n = xs.length
-  if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  const m = sum(xs) / n
-  let ss = 0
-  for (const x of xs) ss += (x - m) * (x - m)
-  return ss / (sample ? n - 1 : n)
-}
-
-function median(xs: number[]): number {
-  if (!xs.length) throw ERR.NUM
-  const s = [...xs].sort((a, b) => a - b)
-  const h = s.length >> 1
-  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2
 }
 
 function mode(xs: number[]): number {

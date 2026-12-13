@@ -1,57 +1,9 @@
-/** Package plumbing shared by the iWork → OOXML converters: parts with their relationships, media, content types. */
+/** Package plumbing shared by the iWork → OOXML converters: media extraction and image lookup. */
 import { isWebImage } from '../opc'
-import { escAttr } from '../raw'
 import type { IworkPackage } from './iwa'
 import type { Msg } from './proto'
-import { dict } from '../dict'
 
-export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-
-/** a package part and its relationships */
-export class Part {
-  rels: string[] = []
-  private links = new Map<string, string>()
-  constructor(readonly path: string) {}
-
-  /** relationship id of a target (relationship types are the officeDocument ones: image, hyperlink…) */
-  rel(type: string, target: string, external = false): string {
-    const key = `${type} ${target}`
-    let id = this.links.get(key)
-    if (id) return id
-    id = `rId${this.rels.length + 1}`
-    this.links.set(key, id)
-    this.rels.push(`<Relationship Id="${id}" Type="${REL}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
-    return id
-  }
-
-  get relsPath(): string {
-    const slash = this.path.lastIndexOf('/')
-    return `${this.path.slice(0, slash)}/_rels/${this.path.slice(slash + 1)}.rels`
-  }
-
-  relsXml(): string {
-    return `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${this.rels.join('')}</Relationships>`
-  }
-}
-
-const MIME: Record<string, string> = dict({
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  jpe: 'image/jpeg',
-  gif: 'image/gif',
-  bmp: 'image/bmp',
-  svg: 'image/svg+xml',
-  webp: 'image/webp',
-  ico: 'image/x-icon',
-})
-
-/** `<Default>` content types of the media extensions */
-export function mediaTypes(names: Iterable<string>): string {
-  const exts = new Set([...names].map((n) => n.split('.').pop()!.toLowerCase()))
-  return [...exts].map((e) => `<Default Extension="${e}" ContentType="${MIME[e] ?? 'application/octet-stream'}"/>`).join('')
-}
+export { mediaTypes, Part, XML_HEAD } from '../ooxml'
 
 /** Images copied from the iWork package's Data/ folder into `dir` of the OOXML package. */
 export class Media {

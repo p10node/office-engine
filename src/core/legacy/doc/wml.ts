@@ -1,4 +1,5 @@
 /** Word binary properties → WordprocessingML: run (w:rPr), paragraph (w:pPr), section (w:sectPr) and list levels. */
+import { WML_NS } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { applyPap, DEFAULT_PAP, type Brc, type Chp, type Pap, type Sep, type Tab } from './props'
 import type { Font, Lvl } from './styles'
@@ -36,6 +37,9 @@ const onOff = (tag: string, v: boolean) => (v ? `<w:${tag}/>` : `<w:${tag} w:val
 
 export const fontName = (fonts: Font[], i: number) => fonts[i]?.name ?? fonts[0]?.name ?? 'Times New Roman'
 
+const R_BOOLS: (keyof Chp)[] = ['b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'vanish', 'webHidden']
+const R_VALS: [keyof Chp, string][] = [['color', 'color'], ['space', 'spacing'], ['kern', 'kern'], ['pos', 'position'], ['hps', 'sz'], ['hpsBi', 'szCs']]
+
 /**
  * w:rPr content of a run whose properties are `c`, written as the differences from `base` (what the styles give).
  * `extra` goes first (w:rStyle).
@@ -45,34 +49,15 @@ export function rPrInner(c: Chp, base: Chp, fonts: Font[], extra = ''): string {
   if (c.f0 !== base.f0 || c.f1 !== base.f1 || c.f2 !== base.f2 || c.fBi !== base.fBi) {
     const f = (i: number) => escAttr(fontName(fonts, i))
     let a = ''
-    if (c.f0 !== base.f0) a += ` w:ascii="${f(c.f0)}"`
-    if (c.f2 !== base.f2) a += ` w:hAnsi="${f(c.f2)}"`
-    if (c.f1 !== base.f1) a += ` w:eastAsia="${f(c.f1)}"`
-    if (c.fBi !== base.fBi) a += ` w:cs="${f(c.fBi)}"`
+    for (const [k, attr] of [['f0', 'ascii'], ['f2', 'hAnsi'], ['f1', 'eastAsia'], ['fBi', 'cs']] as const)
+      if (c[k] !== base[k]) a += ` w:${attr}="${f(c[k])}"`
     x += `<w:rFonts${a}/>`
   }
-  if (c.b !== base.b) x += onOff('b', c.b)
-  if (c.bCs !== base.bCs) x += onOff('bCs', c.bCs)
-  if (c.i !== base.i) x += onOff('i', c.i)
-  if (c.iCs !== base.iCs) x += onOff('iCs', c.iCs)
-  if (c.caps !== base.caps) x += onOff('caps', c.caps)
-  if (c.smallCaps !== base.smallCaps) x += onOff('smallCaps', c.smallCaps)
-  if (c.strike !== base.strike) x += onOff('strike', c.strike)
-  if (c.dstrike !== base.dstrike) x += onOff('dstrike', c.dstrike)
-  if (c.outline !== base.outline) x += onOff('outline', c.outline)
-  if (c.shadow !== base.shadow) x += onOff('shadow', c.shadow)
-  if (c.emboss !== base.emboss) x += onOff('emboss', c.emboss)
-  if (c.imprint !== base.imprint) x += onOff('imprint', c.imprint)
-  if (c.noProof !== base.noProof) x += onOff('noProof', c.noProof)
-  if (c.vanish !== base.vanish) x += onOff('vanish', c.vanish)
-  if (c.webHidden !== base.webHidden) x += onOff('webHidden', c.webHidden)
-  if (c.color !== base.color) x += `<w:color w:val="${c.color}"/>`
-  if (c.space !== base.space) x += `<w:spacing w:val="${c.space}"/>`
-  if (c.scale !== base.scale && c.scale > 0 && c.scale <= 600) x += `<w:w w:val="${c.scale}"/>`
-  if (c.kern !== base.kern) x += `<w:kern w:val="${c.kern}"/>`
-  if (c.pos !== base.pos) x += `<w:position w:val="${c.pos}"/>`
-  if (c.hps !== base.hps) x += `<w:sz w:val="${c.hps}"/>`
-  if (c.hpsBi !== base.hpsBi) x += `<w:szCs w:val="${c.hpsBi}"/>`
+  for (const k of R_BOOLS) if (c[k] !== base[k]) x += onOff(k, c[k] as boolean)
+  for (const [k, tag] of R_VALS) {
+    if (tag === 'kern' && c.scale !== base.scale && c.scale > 0 && c.scale <= 600) x += `<w:w w:val="${c.scale}"/>`
+    if (c[k] !== base[k]) x += `<w:${tag} w:val="${c[k]}"/>`
+  }
   if (c.hl !== base.hl) x += `<w:highlight w:val="${HIGHLIGHT[c.hl] ?? 'none'}"/>`
   if (c.kul !== base.kul || (c.kul && c.cvUl !== base.cvUl)) x += `<w:u w:val="${UNDERLINE[c.kul] ?? 'single'}"${c.kul && c.cvUl !== 'auto' ? ` w:color="${c.cvUl}"` : ''}/>`
   if (!sameBrc(c.brc, base.brc)) x += brcXml('bdr', c.brc)
@@ -253,14 +238,7 @@ export function lvlXml(ilvl: number, l: Lvl, rPr: string, pStyle?: string): stri
 }
 
 /** namespaces of the WordprocessingML parts */
-export const NS =
-  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
-  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
-  'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"'
+export const NS = `${WML_NS} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"`
 
 /** text for w:t: lone surrogates and characters XML cannot hold are dropped */
 export function clean(s: string): string {

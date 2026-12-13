@@ -10,21 +10,17 @@
  * last column: those are never expanded. Empty rows below the content are dropped (unless formatted, and few),
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
+import { OoxmlPack, packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
 import { parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
-import { Part } from '../../iwork/ooxml'
 import { child, children, descendants, textContent, toHex, toPt, type OdfPackage, type ONode } from './common'
 import { fallbackFormat } from './ods-format'
 import { excelFormula, excelRef, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
-import { pageSetup, viewSettings, vmlNotes } from './ods-page'
+import { pageSetup, viewSettings } from './ods-page'
 import { CellFormats } from './ods-styles'
 import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName } from './ods-values'
 
-const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-const SML = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 const MAX_ROWS = 1_048_576
 const MAX_COLS = 16_384
 /** cells written in all: a guard against a small file repeating cells millions of times */
@@ -651,12 +647,9 @@ class OdsConverter {
     this.namedExpressions(child(this.body, 'table:named-expressions'))
     tables.forEach((t, i) => this.namedExpressions(child(t, 'table:named-expressions'), i))
 
-    const files = new Map<string, PartData>()
-    const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`
-    const overrides: string[] = []
-    let vml = false
+    const pack = new OoxmlPack()
     let block = 1
-    sheets.forEach((s, k) => {
+    const packSheets: XlsxPackSheet[] = sheets.map((s, k) => {
       const part = new Part(`xl/worksheets/sheet${k + 1}.xml`)
       let links = ''
       for (const l of s.links) {
@@ -670,7 +663,7 @@ class OdsConverter {
       }
       let drawing = ''
       if (s.notes.length) {
-        vml = true
+        pack.addDefault('vml')
         const authors: string[] = []
         const list = s.notes
           .map(({ r, c, note }) => {
@@ -679,49 +672,31 @@ class OdsConverter {
             return `<comment ref="${colName(c)}${r + 1}" authorId="${a}"><text><t xml:space="preserve">${escText(note.text)}</t></text></comment>`
           })
           .join('')
-        files.set(`xl/comments${k + 1}.xml`, `${XML_HEAD}<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${list}</commentList></comments>`)
-        files.set(`xl/drawings/vmlDrawing${k + 1}.vml`, vmlNotes(s.notes.map((n) => ({ r: n.r, c: n.c, shown: n.note.shown })), block))
+        pack.add(
+          `xl/comments${k + 1}.xml`,
+          `${XML_HEAD}<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${list}</commentList></comments>`,
+          `${SML}.comments+xml`,
+        )
+        pack.add(`xl/drawings/vmlDrawing${k + 1}.vml`, smlVmlNotes(s.notes.map((n) => ({ r: n.r, c: n.c, shown: n.note.shown })), block))
         block += Math.ceil((s.notes.length + 1) / 1024)
-        overrides.push(`<Override PartName="/xl/comments${k + 1}.xml" ContentType="${SML}.comments+xml"/>`)
         part.rel('comments', `../comments${k + 1}.xml`)
         drawing = `<legacyDrawing r:id="${part.rel('vmlDrawing', `../drawings/vmlDrawing${k + 1}.vml`)}"/>`
       }
       const tail = s.tail.replace('\u0001HYPERLINKS\u0001', links ? `<hyperlinks>${links}</hyperlinks>` : '').replace('\u0001DRAWING\u0001', drawing)
       const xml = new Blob([s.head, ...s.rows, tail])
-      files.set(part.path, () => xml.stream())
-      if (part.rels.length) files.set(part.relsPath, part.relsXml())
+      return { name: s.name, data: () => xml.stream(), part, state: s.hidden ? 'hidden' : undefined }
     })
 
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
-        (vml ? '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' : '') +
-        `<Override PartName="/xl/workbook.xml" ContentType="${SML}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${SML}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${SML}.sharedStrings+xml"/>` +
-        sheets.map((_, k) => `<Override PartName="/xl/worksheets/sheet${k + 1}.xml" ContentType="${SML}.worksheet+xml"/>`).join('') +
-        overrides.join('') +
-        '</Types>',
-    )
-    files.set('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rId1', 'officeDocument', 'xl/workbook.xml')}</Relationships>`)
-    files.set(
-      'xl/workbook.xml',
-      `${XML_HEAD}<workbook ${NS}>${this.date1904 ? '<workbookPr date1904="1"/>' : '<workbookPr/>'}<bookViews><workbookView activeTab="${Math.max(0, active)}"/></bookViews><sheets>` +
-        sheets.map((s, k) => `<sheet name="${escAttr(s.name)}" sheetId="${k + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${k + 1}"/>`).join('') +
-        '</sheets>' +
-        (this.defined.length ? `<definedNames>${this.defined.join('')}</definedNames>` : '') +
-        '</workbook>',
-    )
-    files.set(
-      'xl/_rels/workbook.xml.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        sheets.map((_, k) => rel(`rId${k + 1}`, 'worksheet', `worksheets/sheet${k + 1}.xml`)).join('') +
-        rel(`rId${sheets.length + 1}`, 'styles', 'styles.xml') +
-        rel(`rId${sheets.length + 2}`, 'sharedStrings', 'sharedStrings.xml') +
-        '</Relationships>',
-    )
-    files.set('xl/styles.xml', this.fmts.table.xml())
-    const sst = [...this.strings.keys()].map((t) => `<si><t xml:space="preserve">${escText(t)}</t></si>`).join('')
-    files.set('xl/sharedStrings.xml', `${XML_HEAD}<sst ${NS.split(' ')[0]} count="${this.strings.size}" uniqueCount="${this.strings.size}">${sst}</sst>`)
-    return writeZip(files, `${SML}.sheet`)
+    return packXlsx({
+      pack,
+      sheets: packSheets,
+      stylesXml: this.fmts.table.xml(),
+      sharedStringsXml: smlSharedStringsXml(this.strings.keys(), this.strings.size),
+      activeTab: active,
+      date1904: this.date1904,
+      workbookPr: true,
+      definedNames: this.defined.length ? `<definedNames>${this.defined.join('')}</definedNames>` : '',
+    })
   }
 }
 

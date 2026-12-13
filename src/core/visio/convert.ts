@@ -6,11 +6,10 @@
  */
 import { THEME } from '../convert'
 import { fileHex } from '../color'
-import { mediaTypes, Part, XML_HEAD } from '../iwork/ooxml'
+import { OoxmlPack, Part, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT } from '../ooxml'
 import { OpcPackage, relsOfType, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { ZipArchive } from '../zip'
-import { writeZip, type PartData } from '../zipwrite'
 import { apply, mul, placement, roundCorners, sectionPath, subPaths, transform, type Matrix, type SubPath } from './geometry'
 import { parseVisioXml, Resolved, Sheet, Styles, toNum, vkid, vkids, type VNode } from './sheet'
 import { readText } from './text'
@@ -51,13 +50,6 @@ export const VISIO_LIMITS = {
   output: 256 * 1024 * 1024,
 }
 const tooLarge = () => new Error('The Visio drawing is too large to show')
-
-const NS =
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-const GRP =
-  '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
 
 const emu = (inches: number) => Math.round(inches * EMU_IN)
 const hex6 = (c: string) => c.replace('#', '').toUpperCase()
@@ -219,7 +211,6 @@ class VisioConverter {
   private loaded = new Map<string, Promise<Master | undefined>>()
   private themes: VisioTheme[] = []
   private sheets = new WeakMap<VNode, Sheet>()
-  private files = new Map<string, PartData>()
   private media = new Map<string, string>()
   private slide!: Part
   private ids = 1
@@ -323,39 +314,13 @@ class VisioConverter {
     if (pattern === 1) return { t: 'solid', paint: fg }
     // the gradient patterns of older drawings: foreground to background
     if (pattern >= 25 && pattern <= 40) {
-      const two = [
-        { pos: 0, paint: fg },
-        { pos: 1, paint: bg },
-      ]
-      const axial = [
-        { pos: 0, paint: bg },
-        { pos: 0.5, paint: fg },
-        { pos: 1, paint: bg },
-      ]
-      switch (pattern) {
-        case 25:
-          return { t: 'grad', stops: two, angle: 0 }
-        case 26:
-          return { t: 'grad', stops: axial, angle: 0 }
-        case 27:
-          return { t: 'grad', stops: two, angle: 180 }
-        case 28:
-          return { t: 'grad', stops: two, angle: 90 }
-        case 29:
-          return { t: 'grad', stops: axial, angle: 90 }
-        case 30:
-          return { t: 'grad', stops: two, angle: 270 }
-        case 31:
-          return { t: 'grad', stops: two, angle: 45 }
-        case 32:
-          return { t: 'grad', stops: axial, angle: 45 }
-        case 33:
-          return { t: 'grad', stops: two, angle: 135 }
-        case 34:
-          return { t: 'grad', stops: axial, angle: 135 }
-        default:
-          return { t: 'grad', stops: two, angle: 0, radial: true }
+      const two = [{ pos: 0, paint: fg }, { pos: 1, paint: bg }]
+      const axial = [{ pos: 0, paint: bg }, { pos: 0.5, paint: fg }, { pos: 1, paint: bg }]
+      const pat: Record<number, [typeof two, number]> = {
+        25: [two, 0], 26: [axial, 0], 27: [two, 180], 28: [two, 90], 29: [axial, 90],
+        30: [two, 270], 31: [two, 45], 32: [axial, 45], 33: [two, 135], 34: [axial, 135],
       }
+      return pat[pattern] ? { t: 'grad', stops: pat[pattern][0], angle: pat[pattern][1] } : { t: 'grad', stops: two, angle: 0, radial: true }
     }
     // hatches: lines of the foreground over the background, shown as the mix a thin hatch reads as
     const mix = (a: string, b: string, t: number) => {
@@ -664,7 +629,7 @@ class VisioConverter {
   }
 
   async convert(): Promise<Blob> {
-    const { pkg, zip, files } = this
+    const { pkg, zip } = this
     const rootRels = await pkg.rels('')
     const docPart = [...rootRels.values()].find((r) => /\/visio\/.*\/document$/.test(r.type) && zip.has(r.target))?.target ?? 'visio/document.xml'
     const doc = await this.xml(docPart)
@@ -730,10 +695,7 @@ class VisioConverter {
     const SH = Math.max(MIN_SLIDE, maxH * g)
     const mixed = sizes.some((s) => Math.abs(s.w * g - SW) > 0.01 || Math.abs(s.h * g - SH) > 0.01)
 
-    const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
-    let overrides =
-      `<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${PML}.slideMaster+xml"/>` +
-      `<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="${PML}.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`
+    const pack = new OoxmlPack()
     const presRels = new Part('ppt/presentation.xml')
     presRels.rel('slideMaster', 'slideMasters/slideMaster1.xml')
     let sldIds = ''
@@ -761,45 +723,38 @@ class VisioConverter {
       }
       await this.drawPage(page, byId, to, g, new Set())
       const bg = `<p:bg><p:bgPr>${solid({ hex: mixed ? '#f0f0f0' : paper, trans: 0 })}<a:effectLst/></p:bgPr></p:bg>`
-      files.set(part.path, `${XML_HEAD}<p:sld ${NS}><p:cSld name="${escAttr(page.name)}">${bg}<p:spTree>${GRP}${this.out.join('')}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`)
-      files.set(part.relsPath, part.relsXml())
-      overrides += `<Override PartName="/${part.path}" ContentType="${PML}.slide+xml"/>`
+      pack.addPart(part, pmlSlideXml(this.out.join(''), { bg, name: page.name }), `${PML_CT}.slide+xml`, true)
       sldIds += `<p:sldId id="${256 + i}" r:id="${presRels.rel('slide', `slides/slide${i + 1}.xml`)}"/>`
     }
     presRels.rel('theme', 'theme/theme1.xml')
 
     const layout = new Part('ppt/slideLayouts/slideLayout1.xml')
     layout.rel('slideMaster', '../slideMasters/slideMaster1.xml')
-    files.set(layout.path, `${XML_HEAD}<p:sldLayout ${NS} type="blank" preserve="1"><p:cSld name="Blank"><p:spTree>${GRP}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`)
-    files.set(layout.relsPath, layout.relsXml())
+    pack.addPart(layout, pmlLayoutXml('', { name: 'Blank', type: 'blank' }), `${PML_CT}.slideLayout+xml`, true)
     const master = new Part('ppt/slideMasters/slideMaster1.xml')
     const layoutId = `<p:sldLayoutId id="2147483649" r:id="${master.rel('slideLayout', '../slideLayouts/slideLayout1.xml')}"/>`
     master.rel('theme', '../theme/theme1.xml')
-    files.set(
-      master.path,
-      `${XML_HEAD}<p:sldMaster ${NS}><p:cSld><p:bg><p:bgPr>${solid({ hex: '#ffffff', trans: 0 })}<a:effectLst/></p:bgPr></p:bg><p:spTree>${GRP}</p:spTree></p:cSld>` +
-        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
-        `<p:sldLayoutIdLst>${layoutId}</p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr></p:bodyStyle>` +
-        '<p:otherStyle><a:lvl1pPr><a:buNone/><a:defRPr sz="1200"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>',
+    pack.addPart(
+      master,
+      pmlMasterXml({
+        bg: `<p:bg><p:bgPr>${solid({ hex: '#ffffff', trans: 0 })}<a:effectLst/></p:bgPr></p:bg>`,
+        layoutIds: layoutId,
+        txStyles:
+          '<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr></p:bodyStyle>' +
+          '<p:otherStyle><a:lvl1pPr><a:buNone/><a:defRPr sz="1200"/></a:lvl1pPr></p:otherStyle></p:txStyles>',
+      }),
+      `${PML_CT}.slideMaster+xml`,
+      true,
     )
-    files.set(master.relsPath, master.relsXml())
-    files.set('ppt/theme/theme1.xml', THEME)
-    files.set(
-      'ppt/presentation.xml',
-      `${XML_HEAD}<p:presentation ${NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>` +
-        `<p:sldIdLst>${sldIds}</p:sldIdLst><p:sldSz cx="${emu(SW)}" cy="${emu(SH)}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
+    pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
+    pack.addPart(
+      presRels,
+      pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(SW), cy: emu(SH) }),
+      `${PML_CT}.presentation.main+xml`,
+      true,
     )
-    files.set(presRels.relsPath, presRels.relsXml())
-    files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
-    )
-    for (const [src, name] of this.media) files.set(`ppt/media/${name}`, await zip.bytes(src))
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${mediaTypes(this.media.values())}${overrides}</Types>`,
-    )
-    return writeZip(files, `${PML}.presentation`)
+    for (const [src, name] of this.media) pack.addMedia(`ppt/media/${name}`, await zip.bytes(src))
+    return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
   }
 }
 

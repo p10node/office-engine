@@ -5,10 +5,10 @@
  * is written on the element itself, so nothing depends on PowerPoint placeholder inheritance.
  */
 import { THEME } from '../convert'
+import { OoxmlPack, Part, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT } from '../ooxml'
 import { escAttr, escText } from '../raw'
-import { writeZip, type PartData } from '../zipwrite'
 import type { IworkPackage } from './iwa'
-import { imageData, Media, mediaTypes, Part, XML_HEAD } from './ooxml'
+import { imageData, Media } from './ooxml'
 import type { Msg } from './proto'
 import { fillColor, hangOf, hexColor, IworkStyles, type CharProps } from './styles'
 import { anchors, readTable, tableLook, type CellStroke, type IworkTable } from './table'
@@ -56,13 +56,6 @@ const ALGN: Record<string, string> = dict({ left: 'l', right: 'r', center: 'ctr'
 const ANCHOR = ['t', 'ctr', 'b', 't']
 const U: Record<string, string> = dict({ single: 'sng', double: 'dbl', wave: 'wavy', none: 'none' })
 const POLYGON: Record<number, string> = { 3: 'triangle', 4: 'diamond', 5: 'pentagon', 6: 'hexagon', 7: 'heptagon', 8: 'octagon', 10: 'decagon', 12: 'dodecagon' }
-
-const NS =
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-const GRP =
-  '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
 
 /** frame of a drawable (pt) */
 interface Frame {
@@ -707,10 +700,8 @@ export class KeynoteConverter {
     const size = show.msg(4)
     const W = size?.float(1) || 1024
     const H = size?.float(2) || 768
-    const files = new Map<string, PartData>()
-    const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
-    let overrides = `<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${PML}.slideMaster+xml"/>`
-    overrides += '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+    const pack = new OoxmlPack()
+    pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
 
     // masters → layouts (their own objects, placeholders aside)
     const layouts = new Map<number | undefined, number>()
@@ -726,10 +717,8 @@ export class KeynoteConverter {
       this.ids = 1
       const master = pkg.get(masterId)
       const shapes = master ? this.order(master).filter((d) => pkg.type(d) !== PLACEHOLDER).map((d) => this.drawable(d)).join('') : ''
-      const name = escAttr(master?.str(10) || `Layout ${n}`)
-      files.set(part.path, `${XML_HEAD}<p:sldLayout ${NS} preserve="1"><p:cSld name="${name}"><p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`)
+      pack.add(part.path, pmlLayoutXml(shapes, { name: master?.str(10) || `Layout ${n}` }), `${PML_CT}.slideLayout+xml`)
       layoutParts.push(part)
-      overrides += `<Override PartName="/${part.path}" ContentType="${PML}.slideLayout+xml"/>`
       return n
     }
 
@@ -748,43 +737,36 @@ export class KeynoteConverter {
       this.slideIndex = k
       const bg = this.background(slide, pkg.get(masterId))
       const shapes = this.order(slide).map((d) => this.drawable(d)).join('')
-      files.set(part.path, `${XML_HEAD}<p:sld ${NS}${hidden ? ' show="0"' : ''}><p:cSld>${bg}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`)
-      files.set(part.relsPath, part.relsXml())
-      overrides += `<Override PartName="/${part.path}" ContentType="${PML}.slide+xml"/>`
+      pack.addPart(part, pmlSlideXml(shapes, { bg, hidden }), `${PML_CT}.slide+xml`, true)
       sldIds += `<p:sldId id="${256 + k}" r:id="${presRels.rel('slide', `slides/slide${k + 1}.xml`)}"/>`
     })
     if (!layouts.size) layoutOf(undefined)
     presRels.rel('theme', 'theme/theme1.xml')
-    for (const part of layoutParts) files.set(part.relsPath, part.relsXml())
+    for (const part of layoutParts) pack.files.set(part.relsPath, part.relsXml())
 
     const master = new Part('ppt/slideMasters/slideMaster1.xml')
     const layoutIds = layoutParts.map((_, k) => `<p:sldLayoutId id="${2147483649 + k}" r:id="${master.rel('slideLayout', `../slideLayouts/slideLayout${k + 1}.xml`)}"/>`).join('')
     master.rel('theme', '../theme/theme1.xml')
-    files.set(
-      master.path,
-      `${XML_HEAD}<p:sldMaster ${NS}><p:cSld><p:bg><p:bgPr>${solid('FFFFFF')}<a:effectLst/></p:bgPr></p:bg><p:spTree>${GRP}</p:spTree></p:cSld>` +
-        '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
-        `<p:sldLayoutIdLst>${layoutIds}</p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr></p:bodyStyle>` +
-        '<p:otherStyle><a:lvl1pPr><a:buNone/><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>',
+    pack.addPart(
+      master,
+      pmlMasterXml({
+        bg: `<p:bg><p:bgPr>${solid('FFFFFF')}<a:effectLst/></p:bgPr></p:bg>`,
+        layoutIds,
+        txStyles:
+          '<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="4400"/></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2400"/></a:lvl1pPr></p:bodyStyle>' +
+          '<p:otherStyle><a:lvl1pPr><a:buNone/><a:defRPr sz="1800"/></a:lvl1pPr></p:otherStyle></p:txStyles>',
+      }),
+      `${PML_CT}.slideMaster+xml`,
+      true,
     )
-    files.set(master.relsPath, master.relsXml())
-    files.set('ppt/theme/theme1.xml', THEME)
-    files.set(
-      'ppt/presentation.xml',
-      `${XML_HEAD}<p:presentation ${NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>` +
-        `${sldIds ? `<p:sldIdLst>${sldIds}</p:sldIdLst>` : ''}<p:sldSz cx="${emu(W)}" cy="${emu(H)}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
+    pack.addPart(
+      presRels,
+      pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(W), cy: emu(H) }),
+      `${PML_CT}.presentation.main+xml`,
+      true,
     )
-    files.set(presRels.relsPath, presRels.relsXml())
-    files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
-    )
-    for (const [name, bytes] of await this.media.bytes()) files.set(name, bytes)
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${mediaTypes(this.media.files.keys())}${overrides}</Types>`,
-    )
-    return writeZip(files, `${PML}.presentation`)
+    for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
+    return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
   }
 }
 

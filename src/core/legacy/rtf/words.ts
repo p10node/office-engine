@@ -19,6 +19,14 @@ const def = (names: string | string[], fn: Fn, dest = false, star = false) => {
 }
 const dest = (names: string | string[], fn: Fn) => def(names, fn, true)
 const star = (names: string | string[], fn: Fn) => def(names, fn, false, true)
+const map = <T>(entries: Record<string, T>, make: (v: T, k: string) => Fn, isDest = false, isStar = false) => {
+  for (const [k, v] of Object.entries(entries)) def(k, make(v, k), isDest, isStar)
+}
+const textAcc = (r: RtfReader, onText: (text: string) => void) => {
+  r.st.dest = D_TEXT
+  r.st.acc = new TextAcc()
+  r.st.onEnd = (s) => onText(s.acc!.text())
+}
 
 // ---------------------------------------------------------------- ignored destinations
 
@@ -33,10 +41,11 @@ dest(
     'password', 'passwordhash', 'hlfr', 'hlloc', 'hlsrc', 'hl', 'txfieldtext', 'mmathPict', 'oldcprops', 'oldpprops', 'oldsprops',
     'oldtprops', 'ebcstart', 'ebcend', 'factoidname', 'xmlattrname', 'xmlattrvalue', 'xmlclose', 'xmlopen', 'xmlname', 'xmlattr',
     'mhtmltag', 'htmltag', 'svb', 'gridtbl', 'fchars', 'lchars', 'bkmkcolf', 'bkmkcoll',
+    // document defaults (\defchp, \defpap) are Word's own: RTF text and styles state their formatting in full
+    'defchp', 'defpap',
   ],
   (r) => r.skip(),
 )
-
 dest('NeXTGraphic', (r) => {
   r.skip()
   r.dropAttachment = true
@@ -48,7 +57,6 @@ dest('fonttbl', (r) => {
   r.st.dest = D_FONT
   r.st.onEnd = () => r.fontCommit()
 })
-
 dest('colortbl', (r) => {
   r.st.dest = D_COLOR
   r.color = { r: 0, g: 0, b: 0, set: false }
@@ -56,7 +64,6 @@ dest('colortbl', (r) => {
     if (r.color.set) r.colorCommit()
   }
 })
-
 dest('stylesheet', (r) => {
   r.st.dest = D_SHEET
   r.st.onEnd = () => {
@@ -66,7 +73,6 @@ dest('stylesheet', (r) => {
 })
 
 const styleOf = (r: RtfReader) => (r.st.dest === D_STYLE ? r.style : undefined)
-
 def('s', (r, p) => {
   const st = styleOf(r)
   if (st) {
@@ -81,63 +87,35 @@ star('cs', (r, p) => {
     st.num = p
   } else if (r.st.dest !== D_SHEET) r.chp().cs = p
 })
-star('ts', (r, p) => {
+map(
+  { ts: 't', ds: 'd' } as const,
+  (k) => (r, p) => {
+    const st = styleOf(r)
+    if (st) {
+      st.kind = k
+      st.num = p
+    }
+  },
+  false,
+  true,
+)
+map({ sbasedon: 'basedOn', snext: 'next', slink: 'link', spriority: 'priority' } as const, (k) => (r, p) => {
   const st = styleOf(r)
-  if (st) {
-    st.kind = 't'
-    st.num = p
-  }
+  if (st) st[k] = p
 })
-star('ds', (r, p) => {
+map({ sqformat: 'qformat', shidden: 'hidden' } as const, (k) => (r) => {
   const st = styleOf(r)
-  if (st) {
-    st.kind = 'd'
-    st.num = p
-  }
+  if (st) st[k] = true
 })
-def('sbasedon', (r, p) => {
+map({ ssemihidden: 'semiHidden', sunhideused: 'unhide' } as const, (k) => (r, p, has) => {
   const st = styleOf(r)
-  if (st) st.basedOn = p
+  if (st) st[k] = on(p, has)
 })
-def('snext', (r, p) => {
-  const st = styleOf(r)
-  if (st) st.next = p
-})
-def('slink', (r, p) => {
-  const st = styleOf(r)
-  if (st) st.link = p
-})
-def('sqformat', (r) => {
-  const st = styleOf(r)
-  if (st) st.qformat = true
-})
-def('ssemihidden', (r, p, has) => {
-  const st = styleOf(r)
-  if (st) st.semiHidden = on(p, has)
-})
-def('sunhideused', (r, p, has) => {
-  const st = styleOf(r)
-  if (st) st.unhide = on(p, has)
-})
-def('shidden', (r) => {
-  const st = styleOf(r)
-  if (st) st.hidden = true
-})
-def('spriority', (r, p) => {
-  const st = styleOf(r)
-  if (st) st.priority = p
-})
-
-// document defaults (\defchp, \defpap) are Word's own: RTF text and styles state their formatting in full
-dest(['defchp', 'defpap'], (r) => r.skip())
 
 def('ansicpg', (r, p) => {
   if (knownCp(p)) r.setAnsi(p)
 })
-def('mac', (r) => r.setAnsi(10000))
-def('pc', (r) => r.setAnsi(437))
-def('pca', (r) => r.setAnsi(850))
-def('urtf', (r) => r.setAnsi(65001))
+map({ mac: 10000, pc: 437, pca: 850, urtf: 65001 }, (cp) => (r) => r.setAnsi(cp))
 def('cocoartf', (r) => {
   r.cocoa = true
 })
@@ -176,14 +154,9 @@ dest('listlevel', (r) => {
     if (r.level === lv) r.level = undefined
   }
 })
-dest('leveltext', (r) => {
-  const st = r.st
-  st.dest = D_TEXT
-  st.acc = new TextAcc()
-  st.onEnd = (s) => {
-    if (r.level) r.level.text = s.acc!.text()
-  }
-})
+dest('leveltext', (r) => textAcc(r, (t) => {
+  if (r.level) r.level.text = t
+}))
 dest('listoverride', (r) => {
   const o: Override = { starts: new Map(), lfo: 0 }
   r.ovr = o
@@ -204,19 +177,16 @@ def('listid', (r, p) => {
   if (r.ovr) r.ovr.listid = p
   else if (r.list) r.list.id = p
 })
-const lvl = (f: (lv: Level, p: number, has: boolean) => void): Fn => (r, p, has) => {
-  if (r.level) f(r.level, p, has)
-}
-def(['levelnfc', 'levelnfcn'], lvl((lv, p) => (lv.nfc = p)))
-def(['leveljc', 'leveljcn'], lvl((lv, p) => (lv.jc = p)))
-def('levelfollow', lvl((lv, p) => (lv.follow = p)))
+map({ levelnfc: 'nfc', levelnfcn: 'nfc', leveljc: 'jc', leveljcn: 'jc', levelfollow: 'follow' } as const, (k) => (r, p) => {
+  if (r.level) r.level[k] = p
+})
 def('levelstartat', (r, p) => {
   if (r.ovr && r.lfo >= 0) r.ovr.starts.set(r.lfo, p)
   else if (r.level) r.level.start = p
 })
-def('levellegal', lvl((lv, p, has) => (lv.legal = on(p, has))))
-def('levelnorestart', lvl((lv, p, has) => (lv.norestart = on(p, has))))
-
+map({ levellegal: 'legal', levelnorestart: 'norestart' } as const, (k) => (r, p, has) => {
+  if (r.level) r.level[k] = on(p, has)
+})
 def('ls', (r, p) => {
   if (r.ovr) r.ovr.ls = p
   else r.pap().ls = p
@@ -245,28 +215,13 @@ dest('pnseclvl', (r, p) => {
   }
 })
 dest(['pntxta', 'pntxtb'], (r) => {
-  const st = r.st
-  const after = r.lx.word === 'pntxta'
-  st.dest = D_TEXT
-  st.acc = new TextAcc()
-  st.onEnd = (s) => {
-    if (r.pn) r.pn[after ? 'after' : 'before'] = s.acc!.text()
-  }
+  const k = r.lx.word === 'pntxta' ? 'after' : 'before'
+  textAcc(r, (t) => { if (r.pn) r.pn[k] = t })
 })
-const pnw = (f: (pn: Pn, p: number, has: boolean) => void): Fn => (r, p, has) => {
-  if (r.pn) f(r.pn, p, has)
-}
-def('pnlvl', pnw((pn, p) => (pn.lvl = p)))
-def('pnlvlblt', pnw((pn) => (pn.lvl = 'blt')))
-def('pnlvlbody', pnw((pn) => (pn.lvl = 'body')))
-def('pnlvlcont', pnw((pn) => (pn.lvl = 'cont')))
-for (const w of ['pndec', 'pnucrm', 'pnlcrm', 'pnucltr', 'pnlcltr', 'pnord', 'pncard', 'pnordt', 'pndecd']) def(w, pnw((pn) => (pn.fmt = pnFormat(w))))
-def('pnstart', pnw((pn, p) => (pn.start = p)))
-def('pnindent', pnw((pn, p) => (pn.indent = p)))
-def('pnf', pnw((pn, p) => (pn.f = p)))
-def('pnfs', pnw((pn, p) => (pn.fs = p)))
-def('pnb', pnw((pn, p, has) => (pn.b = on(p, has))))
-def('pni', pnw((pn, p, has) => (pn.i = on(p, has))))
+map({ pnlvlblt: 'blt', pnlvlbody: 'body', pnlvlcont: 'cont' } as const, (v) => (r) => { if (r.pn) r.pn.lvl = v })
+for (const w of ['pndec', 'pnucrm', 'pnlcrm', 'pnucltr', 'pnlcltr', 'pnord', 'pncard', 'pnordt', 'pndecd']) def(w, (r) => { if (r.pn) r.pn.fmt = pnFormat(w) })
+map({ pnlvl: 'lvl', pnstart: 'start', pnindent: 'indent', pnf: 'f', pnfs: 'fs' } as const, (k) => (r, p) => { if (r.pn) r.pn[k] = p })
+map({ pnb: 'b', pni: 'i' } as const, (k) => (r, p, has) => { if (r.pn) r.pn[k] = on(p, has) })
 
 // ---------------------------------------------------------------- character formatting
 
@@ -276,108 +231,34 @@ def('plain', (r) => {
   r.dirty = true
   r.lastCh = undefined
 })
-const tog = (k: 'b' | 'i' | 'caps' | 'scaps' | 'strike' | 'outl' | 'shad' | 'embo' | 'impr' | 'v' | 'del' | 'ins'): Fn => (r, p, has) => {
-  r.chp()[k] = on(p, has)
-}
-def('b', tog('b'))
-def('i', tog('i'))
-def('caps', tog('caps'))
-def('scaps', tog('scaps'))
-def('strike', tog('strike'))
-def('outl', tog('outl'))
-def('shad', tog('shad'))
-def('embo', tog('embo'))
-def('impr', tog('impr'))
-def('v', tog('v'))
-def('deleted', tog('del'))
-def('revised', tog('ins'))
-const rev = (k: 'insA' | 'insD' | 'delA' | 'delD'): Fn => (r, p) => {
-  r.chp()[k] = p
-}
-def('revauth', rev('insA'))
-def('revdttm', rev('insD'))
-def('revauthdel', rev('delA'))
-def('revdttmdel', rev('delD'))
-dest('revtbl', (r) => {
-  const st = r.st
-  st.dest = D_TEXT
-  st.acc = new TextAcc()
-  st.onEnd = (s) => {
-    r.revAuthors = s.acc!.text().split(';').map((x) => x.trim()).slice(0, -1)
-  }
-})
-def('striked', (r, p, has) => {
-  r.chp().dstrike = on(p, has)
-})
-const UL: Record<string, string> = dict({
+map({
+  b: 'b', i: 'i', caps: 'caps', scaps: 'scaps', strike: 'strike', outl: 'outl', shad: 'shad', embo: 'embo', impr: 'impr',
+  v: 'v', deleted: 'del', revised: 'ins', striked: 'dstrike',
+} as const, (k) => (r, p, has) => { r.chp()[k] = on(p, has) })
+map({
+  revauth: 'insA', revdttm: 'insD', revauthdel: 'delA', revdttmdel: 'delD',
+  ulc: 'ulc', f: 'f', cf: 'cf', expndtw: 'expnd', charscalex: 'scale', kerning: 'kern',
+} as const, (k) => (r, p) => { r.chp()[k] = p })
+dest('revtbl', (r) => textAcc(r, (t) => { r.revAuthors = t.split(';').map((x) => x.trim()).slice(0, -1) }))
+map(dict({
   ul: 'single', uld: 'dotted', uldash: 'dash', uldashd: 'dotDash', uldashdd: 'dotDotDash', uldb: 'double', ulhwave: 'wavyHeavy',
   ulldash: 'dashLong', ulth: 'thick', ulthd: 'dottedHeavy', ulthdash: 'dashedHeavy', ulthdashd: 'dashDotHeavy',
   ulthdashdd: 'dashDotDotHeavy', ulthldash: 'dashLongHeavy', ululdbwave: 'wavyDouble', ulw: 'words', ulwave: 'wave',
-})
-for (const [w, v] of Object.entries(UL)) def(w, (r, p, has) => {
-  r.chp().ul = on(p, has) ? v : 'none'
-})
-def('ulnone', (r) => {
-  r.chp().ul = 'none'
-})
-def('ulc', (r, p) => {
-  r.chp().ulc = p
-})
-def('f', (r, p) => {
-  r.chp().f = p
-})
-def('af', (r, p) => {
-  if (r.st.dbch) r.chp().fEA = p
-})
-def('dbch', (r) => {
-  r.st.dbch = true
-})
-def(['loch', 'hich', 'rtlch', 'ltrch'], (r) => {
-  r.st.dbch = false
-})
-def('fs', (r, p, has) => {
-  r.chp().fs = has && p > 0 ? p : 24
-})
-def('cf', (r, p) => {
-  r.chp().cf = p
-})
-const shd = (k: 'bg' | 'fg' | 'pct'): Fn => (r, p) => {
+}), (v) => (r, p, has) => { r.chp().ul = on(p, has) ? v : 'none' })
+def('ulnone', (r) => { r.chp().ul = 'none' })
+def('af', (r, p) => { if (r.st.dbch) r.chp().fEA = p })
+def('dbch', (r) => { r.st.dbch = true })
+def(['loch', 'hich', 'rtlch', 'ltrch'], (r) => { r.st.dbch = false })
+def('fs', (r, p, has) => { r.chp().fs = has && p > 0 ? p : 24 })
+map({ cb: 'bg', chcbpat: 'bg', chcfpat: 'fg', chshdng: 'pct' } as const, (k) => (r, p) => {
   const ch = r.chp()
   ch.shd = { ...ch.shd, [k]: p }
-}
-def(['cb', 'chcbpat'], shd('bg'))
-def('chcfpat', shd('fg'))
-def('chshdng', shd('pct'))
-def('highlight', (r, p) => {
-  r.chp().hl = p || undefined
 })
-def('super', (r) => {
-  r.chp().va = 'superscript'
-})
-def('sub', (r) => {
-  r.chp().va = 'subscript'
-})
-def('nosupersub', (r) => {
-  r.chp().va = undefined
-})
-def('up', (r, p, has) => {
-  r.chp().up = has ? p : 6
-})
-def('dn', (r, p, has) => {
-  r.chp().up = -(has ? p : 6)
-})
-def('expnd', (r, p) => {
-  r.chp().expnd = p * 5
-})
-def('expndtw', (r, p) => {
-  r.chp().expnd = p
-})
-def('charscalex', (r, p) => {
-  r.chp().scale = p
-})
-def('kerning', (r, p) => {
-  r.chp().kern = p
-})
+def('highlight', (r, p) => { r.chp().hl = p || undefined })
+map({ super: 'superscript', sub: 'subscript', nosupersub: undefined } as const, (v) => (r) => { r.chp().va = v })
+def('up', (r, p, has) => { r.chp().up = has ? p : 6 })
+def('dn', (r, p, has) => { r.chp().up = -(has ? p : 6) })
+def('expnd', (r, p) => { r.chp().expnd = p * 5 })
 
 // ---------------------------------------------------------------- paragraph formatting
 
@@ -386,65 +267,20 @@ def('pard', (r) => {
   r.st.ppOwn = true
   r.dirty = true
 })
-const JC: Record<string, string> = dict({ ql: 'left', qc: 'center', qr: 'right', qj: 'both', qd: 'distribute', qk: 'both', qt: 'thaiDistribute' })
-for (const [w, v] of Object.entries(JC)) def(w, (r) => {
-  r.pap().jc = v
-})
-const num = (k: 'li' | 'ri' | 'fi' | 'sb' | 'sa' | 'outline' | 'itap'): Fn => (r, p) => {
-  r.pap()[k] = p
-}
-def(['li', 'lin'], num('li'))
-def(['ri', 'rin'], num('ri'))
-def('fi', num('fi'))
-def('sb', num('sb'))
-def('sa', num('sa'))
-def('outlinelevel', num('outline'))
-def('itap', num('itap'))
-def('sbauto', (r, p) => {
-  r.pap().sbauto = p === 1
-})
-def('saauto', (r, p) => {
-  r.pap().saauto = p === 1
-})
-def('sl', (r, p, has) => {
-  r.pap().sl = has ? p : 0
-})
-def('slmult', (r, p) => {
-  r.pap().slmult = p === 1
-})
-const ptog = (k: 'keepn' | 'keep' | 'pagebb' | 'contextual'): Fn => (r, p, has) => {
-  r.pap()[k] = on(p, has)
-}
-def('keepn', ptog('keepn'))
-def('keep', ptog('keep'))
-def('pagebb', ptog('pagebb'))
-def('contextualspace', ptog('contextual'))
+map(dict({ ql: 'left', qc: 'center', qr: 'right', qj: 'both', qd: 'distribute', qk: 'both', qt: 'thaiDistribute' }), (v) => (r) => { r.pap().jc = v })
+map({ li: 'li', lin: 'li', ri: 'ri', rin: 'ri', fi: 'fi', sb: 'sb', sa: 'sa', outlinelevel: 'outline', itap: 'itap' } as const, (k) => (r, p) => { r.pap()[k] = p })
+map({ sbauto: 'sbauto', saauto: 'saauto', slmult: 'slmult' } as const, (k) => (r, p) => { r.pap()[k] = p === 1 })
+def('sl', (r, p, has) => { r.pap().sl = has ? p : 0 })
+map({ keepn: 'keepn', keep: 'keep', pagebb: 'pagebb', contextualspace: 'contextual' } as const, (k) => (r, p, has) => { r.pap()[k] = on(p, has) })
 def('widowctrl', (r) => {
   r.styles.setDefaults(r.styles.defChp, { ...r.styles.defPap, widctl: true })
   r.invalidate()
 })
-def('widctlpar', (r) => {
-  r.pap().widctl = true
-})
-def('nowidctlpar', (r) => {
-  r.pap().widctl = false
-})
-def('intbl', (r) => {
-  r.pap().intbl = true
-})
-def('rtlpar', (r) => {
-  r.pap().rtl = true
-})
-def('ltrpar', (r) => {
-  r.pap().rtl = false
-})
-const pshd = (k: 'bg' | 'fg' | 'pct'): Fn => (r, p) => {
+map({ widctlpar: ['widctl', true], nowidctlpar: ['widctl', false], intbl: ['intbl', true], rtlpar: ['rtl', true], ltrpar: ['rtl', false] } as const, ([k, v]) => (r) => { r.pap()[k] = v })
+map({ cbpat: 'bg', cfpat: 'fg', shading: 'pct' } as const, (k) => (r, p) => {
   const pp = r.pap()
   pp.shd = { ...pp.shd, [k]: p }
-}
-def('cbpat', pshd('bg'))
-def('cfpat', pshd('fg'))
-def('shading', pshd('pct'))
+})
 
 // frames: positioned paragraphs
 const frame = (f: (fr: Frame, p: number) => void): Fn => (r, p) => {
@@ -453,30 +289,20 @@ const frame = (f: (fr: Frame, p: number) => void): Fn => (r, p) => {
   f(fr, p)
   pp.frame = fr
 }
-def('absw', frame((f, p) => (f.w = p)))
-def('absh', frame((f, p) => (f.h = p)))
-def(['posx', 'posnegx'], frame((f, p) => (f.x = p)))
-def(['posy', 'posnegy'], frame((f, p) => (f.y = p)))
+map({ absw: 'w', absh: 'h', posx: 'x', posnegx: 'x', posy: 'y', posnegy: 'y', dfrmtxtx: 'hSpace', dfrmtxty: 'vSpace' } as const, (k) => frame((f, p) => (f[k] = p)))
 def('abslock', frame((f) => (f.lock = true)))
 def('dxfrtext', frame((f, p) => (f.hSpace = f.vSpace = p)))
-def('dfrmtxtx', frame((f, p) => (f.hSpace = p)))
-def('dfrmtxty', frame((f, p) => (f.vSpace = p)))
-const FRAME: Record<string, [keyof Frame, string]> = dict({
+map(dict({
   phmrg: ['hAnchor', 'margin'], phpg: ['hAnchor', 'page'], phcol: ['hAnchor', 'text'], pvmrg: ['vAnchor', 'margin'], pvpg: ['vAnchor', 'page'],
   pvpara: ['vAnchor', 'text'], posxc: ['xAlign', 'center'], posxi: ['xAlign', 'inside'], posxo: ['xAlign', 'outside'], posxr: ['xAlign', 'right'],
   posxl: ['xAlign', 'left'], posyil: ['yAlign', 'inline'], posyt: ['yAlign', 'top'], posyc: ['yAlign', 'center'], posyb: ['yAlign', 'bottom'],
   posyin: ['yAlign', 'inside'], posyout: ['yAlign', 'outside'], nowrap: ['wrap', 'notBeside'], wraparound: ['wrap', 'around'],
   wraptight: ['wrap', 'tight'], wrapthrough: ['wrap', 'through'],
-})
-for (const [w, [k, v]] of Object.entries(FRAME)) def(w, frame((f) => ((f as Record<string, unknown>)[k] = v)))
+}), ([k, v]) => frame((f) => ((f as Record<string, unknown>)[k] = v)))
 
 // tabs: kind and leader come before the position
-for (const w of ['tqr', 'tqc', 'tqdec']) def(w, (r) => {
-  r.tabKind = tabKind(w)
-})
-for (const w of ['tldot', 'tlhyph', 'tlul', 'tlth', 'tleq', 'tlmdot']) def(w, (r) => {
-  r.tabLeader = tabLeader(w)
-})
+for (const w of ['tqr', 'tqc', 'tqdec']) def(w, (r) => { r.tabKind = tabKind(w) })
+for (const w of ['tldot', 'tlhyph', 'tlul', 'tlth', 'tleq', 'tlmdot']) def(w, (r) => { r.tabLeader = tabLeader(w) })
 def('tx', (r, p) => {
   const pp = r.pap()
   if ((pp.tabs?.length ?? 0) < 64) pp.tabs = [...(pp.tabs ?? []), { pos: p, kind: r.tabKind, leader: r.tabLeader }]
@@ -489,36 +315,20 @@ def('tb', (r, p) => {
 })
 
 // borders: a side word, then the border's properties
-const sides = (kind: 'p' | 'r' | 'c', s: Side[]): Fn => (r) => {
-  r.brdr = { kind, sides: s }
+map<['p' | 'r' | 'c', Side[]]>({
+  brdrt: ['p', ['t']], brdrb: ['p', ['b']], brdrl: ['p', ['l']], brdrr: ['p', ['r']], brdrbtw: ['p', ['btw']], box: ['p', ['t', 'l', 'b', 'r']],
+  trbrdrt: ['r', ['t']], trbrdrl: ['r', ['l']], trbrdrb: ['r', ['b']], trbrdrr: ['r', ['r']], trbrdrh: ['r', ['h']], trbrdrv: ['r', ['v']],
+  clbrdrt: ['c', ['t']], clbrdrl: ['c', ['l']], clbrdrb: ['c', ['b']], clbrdrr: ['c', ['r']],
+}, ([kind, sides]) => (r) => {
+  r.brdr = { kind, sides }
   r.border()
-}
-def('brdrt', sides('p', ['t']))
-def('brdrb', sides('p', ['b']))
-def('brdrl', sides('p', ['l']))
-def('brdrr', sides('p', ['r']))
-def('brdrbtw', sides('p', ['btw']))
-def('box', sides('p', ['t', 'l', 'b', 'r']))
-def(['brdrbar', 'chbrdr'], (r) => {
-  r.brdr = undefined
 })
-def('trbrdrt', sides('r', ['t']))
-def('trbrdrl', sides('r', ['l']))
-def('trbrdrb', sides('r', ['b']))
-def('trbrdrr', sides('r', ['r']))
-def('trbrdrh', sides('r', ['h']))
-def('trbrdrv', sides('r', ['v']))
-def('clbrdrt', sides('c', ['t']))
-def('clbrdrl', sides('c', ['l']))
-def('clbrdrb', sides('c', ['b']))
-def('clbrdrr', sides('c', ['r']))
-for (const [w, style] of Object.entries(BORDER)) def(w, (r) => r.setBorder((b) => {
+def(['brdrbar', 'chbrdr'], (r) => { r.brdr = undefined })
+map(BORDER, (style, w) => (r) => r.setBorder((b) => {
   b.style = style
   if (w === 'brdrhair' && b.w === undefined) b.w = 5
 }))
-def('brdrw', (r, p) => r.setBorder((b) => (b.w = p)))
-def('brdrcf', (r, p) => r.setBorder((b) => (b.cf = p)))
-def('brsp', (r, p) => r.setBorder((b) => (b.sp = p)))
+map({ brdrw: 'w', brdrcf: 'cf', brsp: 'sp' } as const, (k) => (r, p) => r.setBorder((b) => (b[k] = p)))
 
 // ---------------------------------------------------------------- text
 
@@ -532,22 +342,20 @@ def('cell', (r) => r.cellEnd(false))
 def('nestcell', (r) => r.cellEnd(true))
 def('row', (r) => r.rowEnd(false))
 def('nestrow', (r) => r.rowEnd(true))
-const CHARS: Record<string, string> = dict({
+map(dict({
   emdash: '\u2014', endash: '\u2013', emspace: '\u2003', enspace: '\u2002', qmspace: '\u2005', bullet: '\u2022',
   lquote: '\u2018', rquote: '\u2019', ldblquote: '\u201c', rdblquote: '\u201d', zwj: '\u200d', zwnj: '\u200c',
   ltrmark: '\u200e', rtlmark: '\u200f', zwbo: '\u200b', zwnbo: '\u2060',
-})
-for (const [w, c] of Object.entries(CHARS)) def(w, (r) => r.char(c))
+}), (c) => (r) => r.char(c))
 def('u', (r, p) => r.unicode(p))
-def('uc', (r, p) => {
-  r.st.uc = Math.max(0, Math.min(16, p))
-})
+def('uc', (r, p) => { r.st.uc = Math.max(0, Math.min(16, p)) })
 def('chftn', (r) => noteMark(r))
 def('ftnalt', (r) => {
-  const story = r.st.story
-  if (!story.note) return
-  story.note.end = true
-  story.part = r.endPart
+  const s = r.st.story
+  if (s.note) {
+    s.note.end = true
+    s.part = r.endPart
+  }
 })
 def('chpgn', (r) => r.item(`<w:fldSimple w:instr=" PAGE "><w:r>${r.rPrOf(r.st)}<w:t>1</w:t></w:r></w:fldSimple>`))
 
@@ -565,189 +373,61 @@ dest('fldinst', (r) => {
 })
 dest('fldrslt', (r) => fieldResult(r))
 dest(['bkmkstart', 'bkmkend'], (r) => {
-  const st = r.st
   const start = r.lx.word === 'bkmkstart'
-  if (st.dest !== D_STORY) {
+  if (r.st.dest !== D_STORY) {
     r.skip()
     return
   }
-  st.dest = D_TEXT
-  st.acc = new TextAcc()
-  st.onEnd = (s) => bookmark(r, start, s.acc!.text())
+  textAcc(r, (t) => bookmark(r, start, t))
 })
 dest('footnote', (r) => footnote(r))
 for (const w of ['header', 'headerl', 'headerr', 'headerf', 'footer', 'footerl', 'footerr', 'footerf'] as const) dest(w, (r) => headerFooter(r, w))
-
 dest('upr', (r) => {
   r.st.ret = r.st.dest
   r.st.dest = D_UPR
 })
-dest('ud', (r) => {
-  if (r.st.dest === D_UPR) r.st.dest = r.st.ret ?? D_STORY
-})
+dest('ud', (r) => { if (r.st.dest === D_UPR) r.st.dest = r.st.ret ?? D_STORY })
 
 // ---------------------------------------------------------------- sections and the page
 
-const docw = (k: 'pgW' | 'pgH' | 'ml' | 'mr' | 'mt' | 'mb' | 'gutter' | 'deftab'): Fn => (r, p) => {
-  r.doc[k] = p
-}
-def('paperw', docw('pgW'))
-def('paperh', docw('pgH'))
-def('margl', docw('ml'))
-def('margr', docw('mr'))
-def('margt', docw('mt'))
-def('margb', docw('mb'))
-def('gutter', docw('gutter'))
-def('deftab', (r, p) => {
-  if (p > 0) r.doc.deftab = p
-})
-def('landscape', (r) => {
-  r.doc.landscape = true
-})
-def('facingp', (r) => {
-  r.doc.facing = true
-})
-def('margmirror', (r) => {
-  r.doc.mirror = true
-})
-def('sectd', (r) => {
-  r.sect = { hf: r.sect.hf }
-})
-const BRK: Record<string, string> = dict({ sbknone: 'continuous', sbkcol: 'nextColumn', sbkpage: 'nextPage', sbkeven: 'evenPage', sbkodd: 'oddPage' })
-for (const [w, v] of Object.entries(BRK)) def(w, (r) => {
-  r.sect.brk = v
-})
-const sectw = (k: 'pgW' | 'pgH' | 'ml' | 'mr' | 'mt' | 'mb' | 'gutter' | 'hy' | 'fy' | 'cols' | 'colsx' | 'pgnStart'): Fn => (r, p) => {
-  r.sect[k] = p
-}
-def('pgwsxn', sectw('pgW'))
-def('pghsxn', sectw('pgH'))
-def('marglsxn', sectw('ml'))
-def('margrsxn', sectw('mr'))
-def('margtsxn', sectw('mt'))
-def('margbsxn', sectw('mb'))
-def('guttersxn', sectw('gutter'))
-def('headery', sectw('hy'))
-def('footery', sectw('fy'))
-def('cols', sectw('cols'))
-def('colsx', sectw('colsx'))
-def('pgnstarts', sectw('pgnStart'))
-def('lndscpsxn', (r) => {
-  r.sect.landscape = true
-})
-def('linebetcol', (r) => {
-  r.sect.lineBetween = true
-})
-def('titlepg', (r) => {
-  r.sect.titlePg = true
-})
-def('pgnrestart', (r) => {
-  r.sect.pgnRestart = true
-})
-const PGN: Record<string, string> = dict({ pgndec: 'decimal', pgnucrm: 'upperRoman', pgnlcrm: 'lowerRoman', pgnucltr: 'upperLetter', pgnlcltr: 'lowerLetter' })
-for (const [w, v] of Object.entries(PGN)) def(w, (r) => {
-  r.sect.pgnFmt = v === 'decimal' ? undefined : v
-})
-const VAL: Record<string, string> = dict({ vertalt: 'top', vertalc: 'center', vertalj: 'both', vertalb: 'bottom' })
-for (const [w, v] of Object.entries(VAL)) def(w, (r) => {
-  r.sect.vAlign = v === 'top' ? undefined : v
-})
+map({ paperw: 'pgW', paperh: 'pgH', margl: 'ml', margr: 'mr', margt: 'mt', margb: 'mb', gutter: 'gutter' } as const, (k) => (r, p) => { r.doc[k] = p })
+def('deftab', (r, p) => { if (p > 0) r.doc.deftab = p })
+map({ landscape: 'landscape', facingp: 'facing', margmirror: 'mirror' } as const, (k) => (r) => { r.doc[k] = true })
+def('sectd', (r) => { r.sect = { hf: r.sect.hf } })
+map(dict({ sbknone: 'continuous', sbkcol: 'nextColumn', sbkpage: 'nextPage', sbkeven: 'evenPage', sbkodd: 'oddPage' }), (v) => (r) => { r.sect.brk = v })
+map({
+  pgwsxn: 'pgW', pghsxn: 'pgH', marglsxn: 'ml', margrsxn: 'mr', margtsxn: 'mt', margbsxn: 'mb',
+  guttersxn: 'gutter', headery: 'hy', footery: 'fy', cols: 'cols', colsx: 'colsx', pgnstarts: 'pgnStart',
+} as const, (k) => (r, p) => { r.sect[k] = p })
+map({ lndscpsxn: 'landscape', linebetcol: 'lineBetween', titlepg: 'titlePg', pgnrestart: 'pgnRestart' } as const, (k) => (r) => { r.sect[k] = true })
+map(dict({ pgndec: 'decimal', pgnucrm: 'upperRoman', pgnlcrm: 'lowerRoman', pgnucltr: 'upperLetter', pgnlcltr: 'lowerLetter' }), (v) => (r) => { r.sect.pgnFmt = v === 'decimal' ? undefined : v })
+map(dict({ vertalt: 'top', vertalc: 'center', vertalj: 'both', vertalb: 'bottom' }), (v) => (r) => { r.sect.vAlign = v === 'top' ? undefined : v })
 
 // ---------------------------------------------------------------- tables
 
 def('trowd', (r) => r.newRowDef())
 // the nested row's definition, and its \nestrow
-dest('nesttableprops', (r) => {
-  r.st.nest = true
-})
-def('trgaph', (r, p) => {
-  r.row.gaph = p
-})
-def('trleft', (r, p) => {
-  r.row.left = p
-})
-def('trrh', (r, p) => {
-  r.row.rh = p
-})
-def('trhdr', (r) => {
-  r.row.hdr = true
-})
-def('trkeep', (r) => {
-  r.row.keep = true
-})
-def('trql', (r) => {
-  r.row.jc = undefined
-})
-def('trqc', (r) => {
-  r.row.jc = 'center'
-})
-def('trqr', (r) => {
-  r.row.jc = 'right'
-})
-def('trautofit', (r, p) => {
-  r.row.auto = p === 1
-})
-const tpad = (k: 'l' | 'r' | 't' | 'b'): Fn => (r, p) => {
-  r.row.pad[k] = p
-}
-def('trpaddl', tpad('l'))
-def('trpaddr', tpad('r'))
-def('trpaddt', tpad('t'))
-def('trpaddb', tpad('b'))
+dest('nesttableprops', (r) => { r.st.nest = true })
+map({ trgaph: 'gaph', trleft: 'left', trrh: 'rh' } as const, (k) => (r, p) => { r.row[k] = p })
+map({ trhdr: 'hdr', trkeep: 'keep' } as const, (k) => (r) => { r.row[k] = true })
+map({ trql: undefined, trqc: 'center', trqr: 'right' } as const, (v) => (r) => { r.row.jc = v })
+def('trautofit', (r, p) => { r.row.auto = p === 1 })
+map({ trpaddl: 'l', trpaddr: 'r', trpaddt: 't', trpaddb: 'b' } as const, (k) => (r, p) => { r.row.pad[k] = p })
 def('cellx', (r, p) => {
-  const row = r.row
   const c = r.cell
   c.x = p
-  if (row.cells.length < 63) row.cells.push(c)
+  if (r.row.cells.length < 63) r.row.cells.push(c)
   r.cell = newCell()
 })
-def('clmgf', (r) => {
-  r.cell.mgf = true
-})
-def('clmrg', (r) => {
-  r.cell.mrg = true
-})
-def('clvmgf', (r) => {
-  r.cell.vmgf = true
-})
-def('clvmrg', (r) => {
-  r.cell.vmrg = true
-})
-def('clvertalt', (r) => {
-  r.cell.va = 'top'
-})
-def('clvertalc', (r) => {
-  r.cell.va = 'center'
-})
-def('clvertalb', (r) => {
-  r.cell.va = 'bottom'
-})
-const cshd = (k: 'bg' | 'fg' | 'pct'): Fn => (r, p) => {
-  r.cell.shd = { ...r.cell.shd, [k]: p }
-}
-def('clcbpat', cshd('bg'))
-def('clcfpat', cshd('fg'))
-def('clshdng', cshd('pct'))
-def('clshdrawnil', (r) => {
-  r.cell.shd = undefined
-})
+map({ clmgf: 'mgf', clmrg: 'mrg', clvmgf: 'vmgf', clvmrg: 'vmrg', clNoWrap: 'noWrap' } as const, (k) => (r) => { r.cell[k] = true })
+map({ clvertalt: 'top', clvertalc: 'center', clvertalb: 'bottom' } as const, (v) => (r) => { r.cell.va = v })
+map({ clcbpat: 'bg', clcfpat: 'fg', clshdng: 'pct' } as const, (k) => (r, p) => { r.cell.shd = { ...r.cell.shd, [k]: p } })
+def('clshdrawnil', (r) => { r.cell.shd = undefined })
 // Word writes the top padding as \clpadl and the left one as \clpadt (Cocoa follows the spec)
-const cpad = (k: 'l' | 'r' | 't' | 'b'): Fn => (r, p) => {
+map({ clpadl: 'l', clpadt: 't', clpadr: 'r', clpadb: 'b' } as const, (k) => (r, p) => {
   r.cell.pad[r.cocoa ? k : k === 'l' ? 't' : k === 't' ? 'l' : k] = p
-}
-def('clpadl', cpad('l'))
-def('clpadt', cpad('t'))
-def('clpadr', cpad('r'))
-def('clpadb', cpad('b'))
-def('clNoWrap', (r) => {
-  r.cell.noWrap = true
 })
-def('cltxtbrl', (r) => {
-  r.cell.dir = 'tbRl'
-})
-def('cltxbtlr', (r) => {
-  r.cell.dir = 'btLr'
-})
+map({ cltxtbrl: 'tbRl', cltxbtlr: 'btLr' } as const, (v) => (r) => { r.cell.dir = v })
 
 // ---------------------------------------------------------------- pictures and shapes
 
@@ -761,23 +441,11 @@ dest('nonshppict', (r) => {
   r.shppict = 'none'
   if (skip) r.skip()
 })
-const pic = (k: 'picw' | 'pich' | 'goalw' | 'goalh' | 'scalex' | 'scaley' | 'cropl' | 'cropr' | 'cropt' | 'cropb'): Fn => (r, p) => {
-  if (r.pict) r.pict[k] = p
-}
-def('picw', pic('picw'))
-def('pich', pic('pich'))
-def('picwgoal', pic('goalw'))
-def('pichgoal', pic('goalh'))
-def('picscalex', pic('scalex'))
-def('picscaley', pic('scaley'))
-def('piccropl', pic('cropl'))
-def('piccropr', pic('cropr'))
-def('piccropt', pic('cropt'))
-def('piccropb', pic('cropb'))
-const BLIP: Record<string, string> = dict({ pngblip: 'png', jpegblip: 'jpeg', emfblip: 'emf', wmetafile: 'wmf', dibitmap: 'dib', wbitmap: 'other', macpict: 'mac', pmmetafile: 'other' })
-for (const [w, k] of Object.entries(BLIP)) def(w, (r) => {
-  if (r.pict) r.pict.kind = k
-})
+map({
+  picw: 'picw', pich: 'pich', picwgoal: 'goalw', pichgoal: 'goalh', picscalex: 'scalex', picscaley: 'scaley',
+  piccropl: 'cropl', piccropr: 'cropr', piccropt: 'cropt', piccropb: 'cropb',
+} as const, (k) => (r, p) => { if (r.pict) r.pict[k] = p })
+map(dict({ pngblip: 'png', jpegblip: 'jpeg', emfblip: 'emf', wmetafile: 'wmf', dibitmap: 'dib', wbitmap: 'other', macpict: 'mac', pmmetafile: 'other' }), (k) => (r) => { if (r.pict) r.pict.kind = k })
 
 dest('shp', (r) => shapeBegin(r, false))
 dest('shpgrp', (r) => shapeBegin(r, true))
@@ -795,45 +463,22 @@ dest('sp', (r) => {
   }
 })
 dest(['sn', 'sv'], (r) => {
-  const st = r.st
   const name = r.lx.word === 'sn'
-  st.dest = D_TEXT
-  st.acc = new TextAcc()
-  if (!name) st.pictTo = r.shapes[r.shapes.length - 1]
-  st.onEnd = (s) => {
-    const v = s.acc!.text().trim()
+  if (!name) r.st.pictTo = r.shapes[r.shapes.length - 1]
+  textAcc(r, (t) => {
+    const v = t.trim()
     if (name) r.sn = v
     else r.sv = v
-  }
+  })
 })
 dest('shptxt', (r) => shapeText(r))
 dest('shprslt', (r) => shapeResult(r))
-const shp = (f: (r: RtfReader, p: number) => void): Fn => (r, p) => {
-  if (r.shapes.length) f(r, p)
-}
 const top = (r: RtfReader) => r.shapes[r.shapes.length - 1]
-def('shpleft', shp((r, p) => (top(r).l = p)))
-def('shptop', shp((r, p) => (top(r).t = p)))
-def('shpright', shp((r, p) => (top(r).r = p)))
-def('shpbottom', shp((r, p) => (top(r).b = p)))
-def('shpbxpage', shp((r) => (top(r).relH = 'page')))
-def('shpbxmargin', shp((r) => (top(r).relH = 'margin')))
-def('shpbxcolumn', shp((r) => (top(r).relH = 'column')))
-def('shpbxignore', shp((r) => (top(r).relH = undefined)))
-def('shpbypage', shp((r) => (top(r).relV = 'page')))
-def('shpbymargin', shp((r) => (top(r).relV = 'margin')))
-def('shpbypara', shp((r) => (top(r).relV = 'paragraph')))
-def('shpbyignore', shp((r) => (top(r).relV = undefined)))
-def('shpwr', shp((r, p) => (top(r).wr = p)))
-def('shpwrk', shp((r, p) => (top(r).wrk = p)))
-def('shpfblwtxt', shp((r, p) => (top(r).behind = p === 1)))
-def('shpz', shp((r, p) => (top(r).z = p)))
+map({ shpleft: 'l', shptop: 't', shpright: 'r', shpbottom: 'b', shpwr: 'wr', shpwrk: 'wrk', shpz: 'z' } as const, (k) => (r, p) => { if (r.shapes.length) top(r)[k] = p })
+map({ shpbxpage: 'page', shpbxmargin: 'margin', shpbxcolumn: 'column', shpbxignore: undefined } as const, (v) => (r) => { if (r.shapes.length) top(r).relH = v })
+map({ shpbypage: 'page', shpbymargin: 'margin', shpbypara: 'paragraph', shpbyignore: undefined } as const, (v) => (r) => { if (r.shapes.length) top(r).relV = v })
+def('shpfblwtxt', (r, p) => { if (r.shapes.length) top(r).behind = p === 1 })
 
 // embedded objects: their result (a picture) is shown
-dest('object', (r) => {
-  r.st.dest = D_NONE
-})
-dest('result', (r) => {
-  r.st.dest = D_STORY
-})
-
+dest('object', (r) => { r.st.dest = D_NONE })
+dest('result', (r) => { r.st.dest = D_STORY })

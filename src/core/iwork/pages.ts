@@ -5,10 +5,10 @@
  * Message and field numbers follow the reverse-engineered iWork schemas (obriensp/iWorkFileFormat,
  * psobot/keynote-parser); attribute-table semantics follow LibreOffice's libetonyek.
  */
+import { OoxmlPack, Part, WML_CT, WML_NS as NS, XML_HEAD } from '../ooxml'
 import { escAttr, escText } from '../raw'
-import { writeZip, type PartData } from '../zipwrite'
 import type { IworkPackage } from './iwa'
-import { imageData, Media, mediaTypes, Part, XML_HEAD } from './ooxml'
+import { imageData, Media } from './ooxml'
 import type { Msg } from './proto'
 import { fillColor, hangOf, hexColor, IworkStyles, type CharProps, type ParaProps } from './styles'
 import { anchors, readTable, tableLook, type CellStroke, type IworkTable } from './table'
@@ -158,14 +158,6 @@ function hfHeight(xml: string): number {
   return lines * sz * 1.2 + 6
 }
 
-const NS =
-  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
-  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
-
 /** a drawable converted for the flow: inline content of a run, or a block (table) */
 type Out = { run: string } | { block: string }
 
@@ -231,50 +223,32 @@ export class PagesConverter {
     return x
   }
 
-  /** w:styleId of the named paragraph style a style id resolves to (emitted on first use) */
-  private paraStyleId(id: number | undefined): string | undefined {
+  /** w:styleId of the named paragraph or character style a style id resolves to (emitted on first use) */
+  private styleId(id: number | undefined, kind: 'p' | 'c'): string | undefined {
     const { st } = this
     const nid = st.named(id)
     if (nid === undefined) return undefined
-    const sid = `P${nid}`
+    const sid = `${kind === 'p' ? 'P' : 'C'}${nid}`
     if (this.styleXml.has(sid)) return sid
     const rec = st.style(nid)!
     this.styleXml.set(sid, { name: '', xml: '' })
     const parent = st.named(rec.parent)
     const own = st.chain(nid, 1, parent)
-    const basedOn = parent !== undefined ? this.paraStyleId(parent) : undefined
+    const basedOn = parent !== undefined ? this.styleId(parent, kind) : undefined
     const name = rec.name || sid
+    const isP = kind === 'p'
     const xml =
-      `<w:style w:type="paragraph" w:styleId="${sid}"%DEFAULT%><w:name w:val="${escAttr(name)}"/>` +
+      `<w:style w:type="${isP ? 'paragraph' : 'character'}" w:styleId="${sid}"${isP ? '%DEFAULT%' : ''}><w:name w:val="${escAttr(name)}"/>` +
       (basedOn ? `<w:basedOn w:val="${basedOn}"/>` : '') +
-      '<w:qFormat/>' +
-      pPrXml(st.paraOf(own)) +
-      rPrXml(st.charOf(own), undefined, st.resolved(nid).sz) +
+      (isP ? '<w:qFormat/>' + pPrXml(st.paraOf(own)) : '') +
+      rPrXml(st.charOf(own), undefined, isP ? st.resolved(nid).sz : st.charFull(nid).sz) +
       '</w:style>'
     this.styleXml.set(sid, { name, xml })
     return sid
   }
 
-  private charStyleId(id: number | undefined): string | undefined {
-    const { st } = this
-    const nid = st.named(id)
-    if (nid === undefined) return undefined
-    const sid = `C${nid}`
-    if (this.styleXml.has(sid)) return sid
-    const rec = st.style(nid)!
-    this.styleXml.set(sid, { name: '', xml: '' })
-    const parent = st.named(rec.parent)
-    const own = st.chain(nid, 1, parent)
-    const basedOn = parent !== undefined ? this.charStyleId(parent) : undefined
-    const name = rec.name || sid
-    const xml =
-      `<w:style w:type="character" w:styleId="${sid}"><w:name w:val="${escAttr(name)}"/>` +
-      (basedOn ? `<w:basedOn w:val="${basedOn}"/>` : '') +
-      rPrXml(st.charOf(own), undefined, st.charFull(nid).sz) +
-      '</w:style>'
-    this.styleXml.set(sid, { name, xml })
-    return sid
-  }
+  private paraStyleId = (id: number | undefined) => this.styleId(id, 'p')
+  private charStyleId = (id: number | undefined) => this.styleId(id, 'c')
 
   /** w:numId of a list style (undefined: no labels) */
   private numId(id: number | undefined): number | undefined {
@@ -404,14 +378,7 @@ export class PagesConverter {
   }
 
   private noteLabel(n: number): string {
-    switch (this.noteFormat) {
-      case 1:
-        return roman(n)
-      case 2:
-        return NOTE_SYMBOLS[(n - 1) % NOTE_SYMBOLS.length].repeat(Math.floor((n - 1) / NOTE_SYMBOLS.length) + 1)
-      default:
-        return String(n)
-    }
+    return this.noteFormat === 1 ? roman(n) : this.noteFormat === 2 ? NOTE_SYMBOLS[(n - 1) % NOTE_SYMBOLS.length].repeat(Math.floor((n - 1) / NOTE_SYMBOLS.length) + 1) : String(n)
   }
 
   private noteRef(id: number, rPr: string): string {
@@ -763,32 +730,18 @@ export class PagesConverter {
       '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
       `${styles}</w:styles>`
     docPart.rel('styles', 'styles.xml')
-    const WML = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
-    const files = new Map<string, PartData>()
-    let overrides = `<Override PartName="/word/document.xml" ContentType="${WML}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="${WML}.styles+xml"/>`
+    const pack = new OoxmlPack()
+    pack.add('word/styles.xml', stylesXml, `${WML_CT}.styles+xml`)
     if (this.numXml.length) {
       docPart.rel('numbering', 'numbering.xml')
-      files.set('word/numbering.xml', `${XML_HEAD}<w:numbering ${NS}>${this.abstractNums.join('')}${this.numXml.join('')}</w:numbering>`)
-      overrides += `<Override PartName="/word/numbering.xml" ContentType="${WML}.numbering+xml"/>`
+      pack.add('word/numbering.xml', `${XML_HEAD}<w:numbering ${NS}>${this.abstractNums.join('')}${this.numXml.join('')}</w:numbering>`, `${WML_CT}.numbering+xml`)
     }
     for (const [path, { part, xml }] of this.hf) {
-      files.set('word/' + path, xml)
-      if (part.rels.length) files.set(part.relsPath, part.relsXml())
-      overrides += `<Override PartName="/word/${path}" ContentType="${WML}.${path.startsWith('header') ? 'header' : 'footer'}+xml"/>`
+      pack.add('word/' + path, xml, `${WML_CT}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part)
     }
-    for (const [name, bytes] of await this.media.bytes()) files.set(name, bytes)
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${mediaTypes(this.media.files.keys())}${overrides}</Types>`,
-    )
-    files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
-    )
-    files.set('word/document.xml', documentXml)
-    files.set('word/styles.xml', stylesXml)
-    files.set(docPart.relsPath, docPart.relsXml())
-    return writeZip(files, `${WML}.document`)
+    for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
+    pack.addPart(docPart, documentXml, `${WML_CT}.document.main+xml`, true)
+    return pack.pack('word/document.xml', `${WML_CT}.document`)
   }
 }
 

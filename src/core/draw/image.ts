@@ -3,8 +3,43 @@
  * unpacked to 8-bit color and alpha. No DOM, no dependency: inflate is the runtime's `DecompressionStream`.
  */
 import { sniffImage } from '../legacy/odf/odp-media'
+import type { ImageData } from './types'
 
 export { sniffImage }
+
+/** Cached picture loader for PDF/drawing backends: reads a package part once, sniffs its MIME type, warns on error. */
+export function imageLoader(
+  part: (name: string) => Promise<Uint8Array | null>,
+  warn: (text: string) => void,
+): (target: string) => Promise<ImageData | null> {
+  const cache = new Map<string, Promise<ImageData | null>>()
+  return (target: string) => {
+    let p = cache.get(target)
+    if (!p) {
+      p = Promise.resolve()
+        .then(() => part(target))
+        .then(
+          (bytes) => {
+            if (!bytes) return null
+            const kind = sniffImage(bytes)
+            return { bytes, type: kind ? `image/${kind === 'svg' ? 'svg+xml' : kind}` : 'application/octet-stream', key: target }
+          },
+          (e: unknown) => {
+            let msg = 'an error'
+            if (e instanceof Error) msg = e.message
+            else
+              try {
+                msg = String(e)
+              } catch {}
+            warn(`A picture could not be read: ${msg}`)
+            return null
+          },
+        )
+      cache.set(target, p)
+    }
+    return p
+  }
+}
 
 /** pixels past which a picture is not unpacked: 1 GB of RGBA would be too much for one page */
 export const MAX_PIXELS = 64 * 1024 * 1024

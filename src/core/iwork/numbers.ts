@@ -5,12 +5,11 @@
  * and the table its column widths, row heights, merged cells, hidden rows / columns and frozen header.
  * Formulas are not converted: cells hold the values Numbers computed.
  */
-import { escAttr, escText } from '../raw'
-import { writeZip, type PartData } from '../zipwrite'
+import { packXlsx, SML_NS_R as NS, smlSharedStringsXml, smlSheetName as sheetName, StyleSheetBuilder, XML_HEAD } from '../ooxml'
+import { escAttr } from '../raw'
 import { colName } from '../xlsx/workbook'
 import { excelFormat, FMT, lowerAmPm, toSerial } from './format'
 import type { IworkPackage } from './iwa'
-import { XML_HEAD } from './ooxml'
 import type { Msg } from './proto'
 import { fillColor, hexColor, IworkStyles, type CharProps } from './styles'
 import { anchors, readTable, tableLook, type CellStroke, type IworkCell, type IworkTable } from './table'
@@ -20,8 +19,6 @@ import { dict } from '../dict'
 const TABLE_INFO = 6000
 /** cells read per table (the largest Numbers tables: 1,000,000 rows × 1,000 columns) */
 const MAX_CELLS = 5_000_000
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-const SML = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
 const ALIGN: Record<string, string> = dict({ left: 'left', right: 'right', center: 'center', both: 'justify' })
 const VALIGN = ['top', 'center', 'bottom']
 const U: Record<string, string> = dict({ single: 'single', double: 'double', wave: 'single' })
@@ -40,19 +37,9 @@ interface Look {
 }
 
 /** styles.xml: fonts, fills, borders, number formats and cell formats, each written once */
-class StyleTable {
-  private fonts = new Map<string, number>()
-  private fills = new Map<string, number>()
-  private borders = new Map<string, number>()
-  private formats = new Map<string, number>()
-  private xfs = new Map<string, number>()
-  private fontXml: string[] = []
-  private fillXml = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']
-  private borderXml = ['<border><left/><right/><top/><bottom/><diagonal/></border>']
-  private formatXml: string[] = []
-  private xfXml: string[] = []
-
+class StyleTable extends StyleSheetBuilder {
   constructor(base: CharProps) {
+    super()
     this.font(base)
     this.xf({ font: base, wrap: false, borders: [] })
   }
@@ -67,81 +54,25 @@ class StyleTable {
     x += `<sz val="${+(c.sz ?? 10).toFixed(2)}"/>`
     if (c.color) x += `<color rgb="FF${c.color}"/>`
     x += `<name val="${escAttr(c.font ?? 'Helvetica Neue')}"/>`
-    const xml = `<font>${x}</font>`
-    let id = this.fonts.get(xml)
-    if (id === undefined) {
-      id = this.fontXml.length
-      this.fonts.set(xml, id)
-      this.fontXml.push(xml)
-    }
-    return id
-  }
-
-  private fill(c: string | undefined): number {
-    if (!c) return 0
-    let id = this.fills.get(c)
-    if (id === undefined) {
-      id = this.fillXml.length
-      this.fills.set(c, id)
-      this.fillXml.push(`<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`)
-    }
-    return id
+    return this.addFont(`<font>${x}</font>`)
   }
 
   private border(sides: (CellStroke | null | undefined)[]): number {
     const side = (tag: string, s: CellStroke | null | undefined) => (s ? `<${tag} style="${borderStyle(s)}"><color rgb="FF${s.color}"/></${tag}>` : `<${tag}/>`)
-    const xml = `<border>${side('left', sides[0])}${side('right', sides[1])}${side('top', sides[2])}${side('bottom', sides[3])}<diagonal/></border>`
-    if (xml === this.borderXml[0]) return 0
-    let id = this.borders.get(xml)
-    if (id === undefined) {
-      id = this.borderXml.length
-      this.borders.set(xml, id)
-      this.borderXml.push(xml)
-    }
-    return id
-  }
-
-  private numFmt(code: string | undefined): number {
-    if (!code) return 0
-    let id = this.formats.get(code)
-    if (id === undefined) {
-      id = 164 + this.formatXml.length
-      this.formats.set(code, id)
-      this.formatXml.push(`<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
-    }
-    return id
+    return this.addBorder(`<border>${side('left', sides[0])}${side('right', sides[1])}${side('top', sides[2])}${side('bottom', sides[3])}<diagonal/></border>`)
   }
 
   /** index of the cell format with this look */
   xf(l: Look): number {
     const font = this.font(l.font)
-    const fill = this.fill(l.fill)
+    const fill = this.addSolidFill(l.fill)
     const border = this.border(l.borders)
-    const fmt = this.numFmt(l.numFmt)
+    const fmt = this.addNumFmt(l.numFmt)
     const al = (l.align ? ` horizontal="${l.align}"` : '') + (l.valign ? ` vertical="${l.valign}"` : '') + (l.wrap ? ' wrapText="1"' : '')
-    const xml =
+    return this.addXf(
       `<xf numFmtId="${fmt}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0"` +
-      `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
-      (al ? ` applyAlignment="1"><alignment${al}/></xf>` : '/>')
-    let id = this.xfs.get(xml)
-    if (id === undefined) {
-      id = this.xfXml.length
-      this.xfs.set(xml, id)
-      this.xfXml.push(xml)
-    }
-    return id
-  }
-
-  xml(): string {
-    return (
-      `${XML_HEAD}<styleSheet ${NS}>` +
-      (this.formatXml.length ? `<numFmts count="${this.formatXml.length}">${this.formatXml.join('')}</numFmts>` : '') +
-      `<fonts count="${this.fontXml.length}">${this.fontXml.join('')}</fonts>` +
-      `<fills count="${this.fillXml.length}">${this.fillXml.join('')}</fills>` +
-      `<borders count="${this.borderXml.length}">${this.borderXml.join('')}</borders>` +
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      `<cellXfs count="${this.xfXml.length}">${this.xfXml.join('')}</cellXfs>` +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+        `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
+        (al ? ` applyAlignment="1"><alignment${al}/></xf>` : '/>'),
     )
   }
 }
@@ -152,15 +83,6 @@ function textHeight(text: string, width: number, sz: number): number {
   if (text.length <= perLine && !text.includes('\n')) return sz * 1.2 + 8
   const lines = text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0)
   return lines * sz * 1.2 + 8
-}
-
-/** Excel sheet names: no []:*?/\, at most 31 characters, unique */
-function sheetName(name: string, used: Set<string>): string {
-  const base = name.replace(/[[\]:*?/\\]/g, '_').replace(/^'+|'+$/g, '').slice(0, 31).trim() || 'Sheet'
-  let out = base
-  for (let k = 2; used.has(out.toLowerCase()); k++) out = `${base.slice(0, 31 - ` (${k})`.length)} (${k})`
-  used.add(out.toLowerCase())
-  return out
 }
 
 export class NumbersConverter {
@@ -351,35 +273,12 @@ export class NumbersConverter {
     // a workbook shows at least one sheet
     if (sheets.every((s) => s.hidden)) sheets[0].hidden = false
 
-    const files = new Map<string, PartData>()
-    const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
-        `<Override PartName="/xl/workbook.xml" ContentType="${SML}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${SML}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${SML}.sharedStrings+xml"/>` +
-        sheets.map((_, k) => `<Override PartName="/xl/worksheets/sheet${k + 1}.xml" ContentType="${SML}.worksheet+xml"/>`).join('') +
-        '</Types>',
-    )
-    files.set('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rId1', 'officeDocument', 'xl/workbook.xml')}</Relationships>`)
-    files.set(
-      'xl/workbook.xml',
-      `${XML_HEAD}<workbook ${NS}><bookViews><workbookView activeTab="${Math.max(0, sheets.findIndex((s) => !s.hidden))}"/></bookViews><sheets>` +
-        sheets.map((s, k) => `<sheet name="${escAttr(s.name)}" sheetId="${k + 1}"${s.hidden ? ' state="hidden"' : ''} r:id="rId${k + 1}"/>`).join('') +
-        '</sheets></workbook>',
-    )
-    files.set(
-      'xl/_rels/workbook.xml.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        sheets.map((_, k) => rel(`rId${k + 1}`, 'worksheet', `worksheets/sheet${k + 1}.xml`)).join('') +
-        rel(`rId${sheets.length + 1}`, 'styles', 'styles.xml') +
-        rel(`rId${sheets.length + 2}`, 'sharedStrings', 'sharedStrings.xml') +
-        '</Relationships>',
-    )
-    sheets.forEach((s, k) => files.set(`xl/worksheets/sheet${k + 1}.xml`, s.xml))
-    files.set('xl/styles.xml', this.styles.xml())
-    const sst = [...this.strings.keys()].map((t) => `<si><t xml:space="preserve">${escText(t)}</t></si>`).join('')
-    files.set('xl/sharedStrings.xml', `${XML_HEAD}<sst ${NS} count="${this.strings.size}" uniqueCount="${this.strings.size}">${sst}</sst>`)
-    return writeZip(files, `${SML}.sheet`)
+    return packXlsx({
+      sheets: sheets.map((s) => ({ name: s.name, data: s.xml, state: s.hidden ? 'hidden' : undefined })),
+      stylesXml: this.styles.xml(),
+      sharedStringsXml: smlSharedStringsXml(this.strings.keys(), this.strings.size),
+      activeTab: Math.max(0, sheets.findIndex((s) => !s.hidden)),
+    })
   }
 }
 

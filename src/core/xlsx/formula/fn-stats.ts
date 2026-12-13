@@ -1,34 +1,7 @@
 /** Aggregate, statistical and criteria (*IF/*IFS) functions. */
-import { A, eachNum, flat, INF, lift, nums, visit, type Ev, type FnDef } from './fn'
+import { A, eachNum, flat, grid, INF, lift, mean, median, nums, sum, variance, visit, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, criteria, num, parseNumberText, RangeV, UnionV, type Val } from './values'
-
-function sum(xs: number[]): number {
-  let s = 0
-  for (const x of xs) s += x
-  return s
-}
-
-function mean(xs: number[]): number {
-  if (!xs.length) throw ERR.DIV0
-  return sum(xs) / xs.length
-}
-
-function variance(xs: number[], sample: boolean): number {
-  const n = xs.length
-  if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  const m = sum(xs) / n
-  let ss = 0
-  for (const x of xs) ss += (x - m) * (x - m)
-  return ss / (sample ? n - 1 : n)
-}
-
-function median(xs: number[]): number {
-  if (!xs.length) throw ERR.NUM
-  const s = [...xs].sort((a, b) => a - b)
-  const h = s.length >> 1
-  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2
-}
+import { ArrayV, criteria, num, parseNumberText, RangeV, type Val } from './values'
 
 function mode(xs: number[]): number {
   const counts = new Map<number, number>()
@@ -72,11 +45,6 @@ function rank(a: Val[], ev: Ev): number {
 }
 
 /** 2-D data of a criteria/value range argument. */
-function grid(v: Val, ev: Ev): Value[][] {
-  if (v instanceof UnionV) throw ERR.VALUE
-  return ev.toArray(v)
-}
-
 /** Value range of SUMIF/AVERAGEIF: resized to the criteria range's shape from its top-left. */
 function resized(v: Val, h: number, w: number, ev: Ev): Value[][] {
   if (v instanceof RangeV) return ev.toArray(new RangeV(v.sheet, v.r0, v.c0, v.r0 + h - 1, v.c0 + w - 1))

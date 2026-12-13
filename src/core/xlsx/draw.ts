@@ -7,12 +7,12 @@
  */
 import type { FontBook } from '../font/book'
 import { cssFont } from '../fonts'
-import { sniffImage } from '../draw/image'
+import { imageLoader } from '../draw/image'
 import { multiply, parseColor, rectPath, scale as scaleM, translate } from '../draw/path'
 import { svgItems } from '../draw/svg-in'
 import { checkTimeZone } from '../draw/zone'
 import { layoutParagraphs, textLine, type ParaSpec, type RunStyle } from '../draw/text'
-import type { DrawItem, ImageData, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/types'
+import type { DrawItem, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
 import { readSheetDrawings, type SheetDrawing } from './drawings'
@@ -332,7 +332,10 @@ export class SheetDrawer {
   private mergeIdx?: MergeIndex
   private drawings: SheetDrawing[] = []
   private drawn = new Map<SheetDrawing, Promise<DrawItem[]>>()
-  private images = new Map<string, Promise<ImageData | null>>()
+  private image = imageLoader(
+    (name) => this.opts.part(name),
+    (msg) => this.warn(msg),
+  )
   private missed = new Set<string>()
   /** the headers and footers read, by their text, and the parts of them laid out that no page number changes */
   private hf = new Map<string, { parts: HfParts; laid: Map<string, { items: DrawItem[]; height: number }> }>()
@@ -1393,27 +1396,6 @@ export class SheetDrawer {
       if (items.length) out.push({ t: 'group', transform: translate(box.x - x0, box.y - y0), items })
     }
     return out
-  }
-
-  private image(target: string): Promise<ImageData | null> {
-    let p = this.images.get(target)
-    if (!p) {
-      p = Promise.resolve()
-        .then(() => this.opts.part(target))
-        .then(
-          (bytes) => {
-            if (!bytes) return null
-            const kind = sniffImage(bytes)
-            return { bytes, type: kind ? `image/${kind === 'svg' ? 'svg+xml' : kind}` : 'application/octet-stream', key: target }
-          },
-          (e: unknown) => {
-            this.warn(`A picture could not be read: ${e instanceof Error ? e.message : String(e)}`)
-            return null
-          },
-        )
-      this.images.set(target, p)
-    }
-    return p
   }
 
   /** a picture or chart as drawing commands in a box w × h at (0, 0) */

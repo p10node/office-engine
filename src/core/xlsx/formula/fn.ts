@@ -202,3 +202,36 @@ export function opt(a: Value[], i: number, def: number): number {
   if (n instanceof FormulaError) throw n
   return n
 }
+
+/** 2-D values of a range/array/scalar; unions throw #VALUE!. */
+export function grid(v: Val, ev: Ev): Value[][] {
+  if (v instanceof UnionV) throw ERR.VALUE
+  return ev.toArray(v)
+}
+
+export function sum(xs: number[]): number {
+  let s = 0
+  for (const x of xs) s += x
+  return s
+}
+
+export function mean(xs: number[]): number {
+  if (!xs.length) throw ERR.DIV0
+  return sum(xs) / xs.length
+}
+
+export function variance(xs: number[], sample: boolean): number {
+  const n = xs.length
+  if (n < (sample ? 2 : 1)) throw ERR.DIV0
+  const m = sum(xs) / n
+  let ss = 0
+  for (const x of xs) ss += (x - m) * (x - m)
+  return ss / (sample ? n - 1 : n)
+}
+
+export function median(xs: number[]): number {
+  if (!xs.length) throw ERR.NUM
+  const s = [...xs].sort((a, b) => a - b)
+  const h = s.length >> 1
+  return s.length & 1 ? s[h] : (s[h - 1] + s[h]) / 2
+}

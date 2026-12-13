@@ -1,5 +1,5 @@
 /** Lookup & reference functions. */
-import { A, flat, lift, type Ev, type FnDef } from './fn'
+import { A, flat, grid, lift, type Ev, type FnDef } from './fn'
 import { parseRefText } from './lexer'
 import { INTERSECT } from './parser'
 import { sameSheet, type RefAddr } from './refs'
@@ -35,11 +35,6 @@ function lookupValue(v: Val, ev: Ev): Value {
   const x = ev.scalar(v)
   if (x instanceof FormulaError) throw x
   return x
-}
-
-function grid(v: Val, ev: Ev): Value[][] {
-  if (v instanceof UnionV) throw ERR.VALUE
-  return ev.toArray(v)
 }
 
 function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {

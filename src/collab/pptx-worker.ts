@@ -3,6 +3,7 @@ import { addSlideImage, shapeOps, slideOp } from '../core/pptx/edit'
 import type { PptxPresentation } from '../core/pptx/parser'
 import type { PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../core/pptx/types'
 import type { POp } from './pptx-ops'
+import { RecStore } from './rec-store'
 
 interface Snap {
   xml: string
@@ -26,12 +27,8 @@ export interface PptxCollabResult {
   rid?: string
 }
 
-const MAX_RECS = 300
-
 export class PptxCollabWorker {
-  private recs = new Map<number, Rec>()
-  private byOp = new Map<string, number>()
-  private seq = 0
+  private recs = new RecStore<Rec>(300)
   /** image key → relationship id, per slide */
   private images = new Map<string, string>()
 
@@ -100,7 +97,6 @@ export class PptxCollabWorker {
       await this.originals()
       // slide parts and indexes changed: older records would restore stale slides
       this.recs.clear()
-      this.byOp.clear()
       return { res: { meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }, rec: null }
     }
     // comments are set through the engine (main-thread adapter)
@@ -108,8 +104,7 @@ export class PptxCollabWorker {
     let path: string
     let target: Rec | undefined
     if (op.t === 'revert') {
-      const id = this.byOp.get(op.target)
-      target = id !== undefined ? this.recs.get(id) : undefined
+      target = this.recs.forOp(op.target)
       if (!target) return { res: {}, rec: null }
       path = target.path
     } else path = op.slide
@@ -134,23 +129,14 @@ export class PptxCollabWorker {
     // shared undo replaces the view's own shape history
     pres.undoStack = []
     pres.redoStack = []
-    const id = ++this.seq
-    this.recs.set(id, { path, before, after: await this.snap(path), op: op.id })
-    this.byOp.set(op.id, id)
-    if (this.recs.size > MAX_RECS) {
-      const [old, r] = this.recs.entries().next().value as [number, Rec]
-      this.recs.delete(old)
-      if (this.byOp.get(r.op) === old) this.byOp.delete(r.op)
-    }
+    const id = this.recs.add({ path, before, after: await this.snap(path), op: op.id })
     return { res: await this.model(path), rec: id }
   }
 
   /** exactly undoes an applied operation (rebase) */
   async revert(id: number): Promise<PptxCollabResult> {
-    const r = this.recs.get(id)
+    const r = this.recs.take(id)
     if (!r) return {}
-    this.recs.delete(id)
-    if (this.byOp.get(r.op) === id) this.byOp.delete(r.op)
     this.restore(r.path, r.before)
     return this.model(r.path)
   }

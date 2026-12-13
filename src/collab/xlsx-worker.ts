@@ -6,6 +6,7 @@ import type { Change, XlsxEditor } from '../core/xlsx/editor'
 import type { BookOp, SheetProgress, XlsxEditResult } from '../core/xlsx/types'
 import type { XlsxWorkbook } from '../core/xlsx/workbook'
 import { STRUCTURAL, type XOp } from './xlsx-ops'
+import { RecStore } from './rec-store'
 
 interface Rec {
   ch?: Change
@@ -14,13 +15,8 @@ interface Rec {
   op: string
 }
 
-const MAX_RECS = 400
-
 export class XlsxCollabWorker {
-  private recs = new Map<number, Rec>()
-  /** op id → record of its latest application */
-  private byOp = new Map<string, number>()
-  private seq = 0
+  private recs = new RecStore<Rec>(400)
 
   constructor(
     private ed: XlsxEditor,
@@ -40,16 +36,6 @@ export class XlsxCollabWorker {
     return i
   }
 
-  /** forgets the records of a sheet (null: all), whose cell keys / indexes changed under them */
-  private dropSheet(i: number | null) {
-    for (const [id, r] of this.recs) {
-      if (i === null || r.ch?.sheet === i) {
-        this.recs.delete(id)
-        this.byOp.delete(r.op)
-      }
-    }
-  }
-
   async apply(op: XOp): Promise<{ res: XlsxEditResult | null; rec: number | null }> {
     const styles = await this.ed.styleMark()
     // What the editor recorded before is not this operation's (edits made before the room was joined; an operation
@@ -66,26 +52,14 @@ export class XlsxCollabWorker {
     const after = await this.ed.styleMark()
     // only an op that grew the style table may shrink it back: styles derived later by others must stay
     const grew = Object.keys(after).some((k) => after[k] !== styles[k])
-    if (op.t === 'book') {
-      this.dropSheet(null)
-      return { res, rec: null }
-    }
-    if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
-      // formulas of every sheet were rewritten: older records would restore stale ones
-      this.dropSheet(null)
+    if (op.t === 'book' || (op.t === 'sheet' && STRUCTURAL.has(op.op.op))) {
+      // sheet list or formulas of every sheet changed: older records would restore stale ones
+      this.recs.clear()
       return { res, rec: null }
     }
     // nothing changed: nothing to revert
     if (!ch && !grew) return { res, rec: null }
-    const id = ++this.seq
-    this.recs.set(id, { ch, styles: grew ? styles : undefined, op: op.id })
-    this.byOp.set(op.id, id)
-    if (this.recs.size > MAX_RECS) {
-      const [old, r] = this.recs.entries().next().value as [number, Rec]
-      this.recs.delete(old)
-      if (this.byOp.get(r.op) === old) this.byOp.delete(r.op)
-    }
-    return { res, rec: id }
+    return { res, rec: this.recs.add({ ch, styles: grew ? styles : undefined, op: op.id }) }
   }
 
   private async run(op: XOp): Promise<XlsxEditResult | null> {
@@ -118,8 +92,7 @@ export class XlsxCollabWorker {
         }
       }
       case 'revert': {
-        const id = this.byOp.get(op.target)
-        const r = id !== undefined ? this.recs.get(id) : undefined
+        const r = this.recs.forOp(op.target)
         if (!r?.ch) throw new SkipOp()
         return ed.restoreRecord(r.ch, op.which)
       }
@@ -128,10 +101,8 @@ export class XlsxCollabWorker {
 
   /** exactly undoes an applied operation (rebase) */
   async revert(id: number): Promise<XlsxEditResult | null> {
-    const r = this.recs.get(id)
+    const r = this.recs.take(id)
     if (!r) return null
-    this.recs.delete(id)
-    if (this.byOp.get(r.op) === id) this.byOp.delete(r.op)
     const res = r.ch ? this.ed.revertRecord(r.ch) : null
     if (r.styles) await this.ed.styleTruncate(r.styles)
     return res

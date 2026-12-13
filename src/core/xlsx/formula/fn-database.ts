@@ -1,12 +1,7 @@
 /** Database functions (DSUM, DGET, …): a list with a header row, a field, a range of criteria. */
-import { A, type Ev, type FnDef } from './fn'
+import { A, grid, sum, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { criteria, maxOf, minOf, parseNumberText, toStr, UnionV, wildcard, type Matcher, type Val } from './values'
-
-function grid(v: Val, ev: Ev): Value[][] {
-  if (v instanceof UnionV) throw ERR.VALUE
-  return ev.toArray(v)
-}
+import { criteria, maxOf, minOf, parseNumberText, toStr, wildcard, type Matcher, type Val } from './values'
 
 const label = (v: Value): string => {
   const s = toStr(v)
@@ -72,16 +67,6 @@ function numbers(a: Val[], ev: Ev): number[] {
   return out
 }
 
-const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
-
-function variance(xs: number[], sample: boolean): number {
-  const n = xs.length
-  if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  const m = sum(xs) / n
-  let ss = 0
-  for (const x of xs) ss += (x - m) * (x - m)
-  return ss / (sample ? n - 1 : n)
-}
 
 const D = (f: (xs: number[]) => number): FnDef => A(3, 3, (a, ev) => f(numbers(a, ev)))
 

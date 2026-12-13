@@ -1,20 +1,11 @@
 /** WordprocessingML pieces of the OpenDocument text converter: runs, notes, settings, core properties and the package. */
-import { Part } from '../../iwork/ooxml'
+import { OoxmlPack, Part, WML_CT as WML, WML_NS as NS, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import { escText } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
 import { child, children, type ONode, textContent } from './common'
 import type { OdtMedia } from './odt-draw'
-import { tw, XML_HEAD } from './odt-props'
+import { tw } from './odt-props'
 
-export const NS =
-  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
-  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
-
-export const WML = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
+export { NS, WML }
 
 /** collects a paragraph's runs; adjacent text with the same properties shares a run */
 export class Runs {
@@ -94,9 +85,7 @@ export function isoDate(v: string): string {
 
 /** footnotes.xml / endnotes.xml: Word's separators, then the notes */
 export function notesXml(cls: 'footnote' | 'endnote', notes: string[]): string {
-  const sep = (type: string, id: number, el: string) =>
-    `<w:${cls} w:type="${type}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${el}/></w:r></w:p></w:${cls}>`
-  return `${XML_HEAD}<w:${cls}s ${NS}>${sep('separator', -1, 'separator')}${sep('continuationSeparator', 0, 'continuationSeparator')}${notes.join('')}</w:${cls}s>`
+  return wmlNotesXml(cls, notes.join(''))
 }
 
 export interface SettingsOpts {
@@ -164,28 +153,19 @@ export interface PackPart {
 
 /** Writes the DOCX package. */
 export function packDocx(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Promise<Blob> {
-  const files = new Map<string, PartData>()
-  let overrides = `<Override PartName="/word/document.xml" ContentType="${WML}.document.main+xml"/>`
+  const pack = new OoxmlPack()
+  pack.addPart(doc, documentXml, `${WML}.document.main+xml`, true)
   for (const p of parts) {
-    files.set(p.path, p.xml)
-    overrides += `<Override PartName="/${p.path}" ContentType="${p.type}"/>`
+    pack.add(p.path, p.xml, p.type, p.part)
     if (p.rel) doc.rel(p.rel, p.path.slice(5))
-    if (p.part?.rels.length) files.set(p.part.relsPath, p.part.relsXml())
   }
-  for (const [name, bytes] of media.files) files.set(name, bytes)
-  let rootRels = '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+  // refresh document.xml.rels after part.rel() additions
+  pack.files.set(doc.relsPath, doc.relsXml())
+  for (const [name, bytes] of media.files) pack.addMedia(name, bytes)
+  let extraRel = ''
   if (core) {
-    files.set('docProps/core.xml', core)
-    overrides += '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
-    rootRels += '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+    pack.add('docProps/core.xml', core, 'application/vnd.openxmlformats-package.core-properties+xml')
+    extraRel = '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
   }
-  files.set(
-    '[Content_Types].xml',
-    `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-      `<Default Extension="xml" ContentType="application/xml"/>${media.types()}${overrides}</Types>`,
-  )
-  files.set('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rootRels}</Relationships>`)
-  files.set('word/document.xml', documentXml)
-  files.set(doc.relsPath, doc.relsXml())
-  return writeZip(files, `${WML}.document`)
+  return pack.pack('word/document.xml', `${WML}.document`, extraRel)
 }

@@ -40,13 +40,7 @@ export const excelError = (t: string) => {
 }
 
 /** Excel sheet names: no []:*?/\, at most 31 characters, unique */
-export function sheetName(name: string, used: Set<string>): string {
-  const base = name.replace(/[[\]:*?/\\]/g, '_').replace(/^'+|'+$/g, '').slice(0, 31).trim() || 'Sheet'
-  let out = base
-  for (let k = 2; used.has(out.toLowerCase()); k++) out = `${base.slice(0, 31 - ` (${k})`.length)} (${k})`
-  used.add(out.toLowerCase())
-  return out
-}
+export { smlSheetName as sheetName } from '../../ooxml'
 
 /** a defined name as Excel takes it */
 export function definedName(name: string): string {

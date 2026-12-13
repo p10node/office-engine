@@ -6,9 +6,8 @@
  * the slide, so per-slide schemes keep their look.
  */
 import { THEME } from '../../convert'
-import { Part, XML_HEAD } from '../../iwork/ooxml'
+import { OoxmlPack, Part, PML_CLRMAP as CLR_MAP, PML_CT as PML, PML_GRP as GRP, PML_NS as NS, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
 import type { Cfb } from '../cfb'
 import { PptDocument, type HeadersFooters, type SlideRef } from './document'
 import { BlipStore, patternBmp, type Props } from './escher'
@@ -16,20 +15,11 @@ import { dateText, emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { allShapes, drawingOf, DrawingWriter, shapeInfo, type ShapeInfo } from './shapes'
 import { progTag, TX, type TextBlock } from './text'
-import { dict } from '../../dict'
 
-const NS =
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-const GRP =
-  '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-const CLR_MAP = '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
-const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
 /** PowerPoint's default scheme: background, text, shadow, title, fill, accent, hyperlink, followed hyperlink */
 const DEFAULT_SCHEME = ['FFFFFF', '000000', '808080', '000000', '00CC99', '3333CC', 'CCCCFF', 'B2B2B2']
 const JUMPS = ['', 'nextslide', 'previousslide', 'firstslide', 'lastslide', 'lastslideviewed', 'endshow']
-const MEDIA_TYPES: Record<string, string> = dict({ png: 'image/png', jpg: 'image/jpeg', bmp: 'image/bmp', gif: 'image/gif', emf: 'image/x-emf', wmf: 'image/x-wmf', tiff: 'image/tiff' })
+const MEDIA_EXTS = new Set(['png', 'jpg', 'bmp', 'gif', 'emf', 'wmf', 'tiff'])
 
 /** placeholder types: footers on masters, title / body on masters and title masters */
 const FOOTER_PH = new Set([7, 8, 9])
@@ -65,8 +55,7 @@ const bgXml = (fill: string) => `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p
 export class PptConverter {
   private doc: PptDocument
   private blips: BlipStore
-  private files = new Map<string, PartData>()
-  private overrides: string[] = []
+  private pack = new OoxmlPack()
   private masterRecs = new Map<number, MasterRec>()
   private mainMasters: MasterRec[] = []
   private masterShapes = new Map<number, Props>()
@@ -74,7 +63,6 @@ export class PptConverter {
   private outLayouts: OutLayout[] = []
   private styleCache = new Map<number, TextStyles>()
   private mediaNames = new Map<number, Promise<string | undefined>>()
-  private mediaExts = new Set<string>()
   /** output slide number by PPT slide id */
   private slideNumbers = new Map<number, number>()
   /** comment authors (name and initials) by name */
@@ -97,10 +85,9 @@ export class PptConverter {
     let p = this.mediaNames.get(pib)
     if (!p) {
       p = this.blips.get(pib).then((b) => {
-        if (!b || !MEDIA_TYPES[b.ext] || !b.data.length) return undefined
+        if (!b || !MEDIA_EXTS.has(b.ext) || !b.data.length) return undefined
         const name = `image${pib}.${b.ext}`
-        this.files.set(`ppt/media/${name}`, b.data)
-        this.mediaExts.add(b.ext)
+        this.pack.addMedia(`ppt/media/${name}`, b.data)
         return name
       })
       this.mediaNames.set(pib, p)
@@ -118,8 +105,7 @@ export class PptConverter {
         const data = patternBmp(b, fore, back)
         if (!data) return undefined
         const name = `pattern${this.patterns.size}.bmp`
-        this.files.set(`ppt/media/${name}`, data)
-        this.mediaExts.add('bmp')
+        this.pack.addMedia(`ppt/media/${name}`, data)
         return name
       })
       this.patterns.set(key, p)
@@ -222,45 +208,35 @@ export class PptConverter {
       const nm = new Part('ppt/notesMasters/notesMaster1.xml')
       const theme = this.outMasters.size + 1
       nm.rel('theme', `../theme/theme${theme}.xml`)
-      this.files.set(`ppt/theme/theme${theme}.xml`, THEME)
-      this.overrides.push(`<Override PartName="/ppt/theme/theme${theme}.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`)
-      this.files.set(nm.path, this.notesMasterXml())
-      this.files.set(nm.relsPath, nm.relsXml())
-      this.overrides.push(`<Override PartName="/${nm.path}" ContentType="${PML}.notesMaster+xml"/>`)
+      this.pack.add(`ppt/theme/theme${theme}.xml`, THEME, THEME_CT)
+      this.pack.addPart(nm, this.notesMasterXml(), `${PML}.notesMaster+xml`, true)
       notesMasterLst = `<p:notesMasterIdLst><p:notesMasterId r:id="${presRels.rel('notesMaster', 'notesMasters/notesMaster1.xml')}"/></p:notesMasterIdLst>`
-      for (const n of notes) {
-        this.files.set(n.part.path, n.xml)
-        this.files.set(n.part.relsPath, n.part.relsXml())
-        this.overrides.push(`<Override PartName="/${n.part.path}" ContentType="${PML}.notesSlide+xml"/>`)
-      }
+      for (const n of notes) this.pack.addPart(n.part, n.xml, `${PML}.notesSlide+xml`, true)
     }
     for (const om of this.outMasters.values()) presRels.rel('theme', `theme/theme${om.n}.xml`)
     if (this.authors.size) {
       const list = [...this.authors].map(([name, a]) => `<p:cmAuthor id="${a.id}" name="${escAttr(name)}" initials="${escAttr(a.initials)}" lastIdx="${a.last}" clrIdx="${a.id % 8}"/>`)
-      this.files.set('ppt/commentAuthors.xml', `${XML_HEAD}<p:cmAuthorLst ${NS}>${list.join('')}</p:cmAuthorLst>`)
-      this.overrides.push(`<Override PartName="/ppt/commentAuthors.xml" ContentType="${PML}.commentAuthors+xml"/>`)
+      this.pack.add('ppt/commentAuthors.xml', `${XML_HEAD}<p:cmAuthorLst ${NS}>${list.join('')}</p:cmAuthorLst>`, `${PML}.commentAuthors+xml`)
       presRels.rel('commentAuthors', 'commentAuthors.xml')
     }
 
     const size = (v: number) => Math.max(914400, Math.min(51206400, emu(v)))
-    this.files.set(
-      'ppt/presentation.xml',
-      `${XML_HEAD}<p:presentation ${NS} saveSubsetFonts="1"${doc.firstSlideNumber !== 1 ? ` firstSlideNum="${doc.firstSlideNumber}"` : ''}><p:sldMasterIdLst>${masterIds.join('')}</p:sldMasterIdLst>${notesMasterLst}` +
-        `${slideIds.length ? `<p:sldIdLst>${slideIds.join('')}</p:sldIdLst>` : ''}<p:sldSz cx="${size(doc.width)}" cy="${size(doc.height)}"/>` +
-        `<p:notesSz cx="${size(doc.notesWidth)}" cy="${size(doc.notesHeight)}"/></p:presentation>`,
+    this.pack.addPart(
+      presRels,
+      pmlPresentationXml({
+        masterIds: masterIds.join(''),
+        sldIds: slideIds.join(''),
+        cx: size(doc.width),
+        cy: size(doc.height),
+        notesIds: notesMasterLst,
+        notesCx: size(doc.notesWidth),
+        notesCy: size(doc.notesHeight),
+        attrs: doc.firstSlideNumber !== 1 ? ` firstSlideNum="${doc.firstSlideNumber}"` : '',
+      }),
+      `${PML}.presentation.main+xml`,
+      true,
     )
-    this.files.set(presRels.relsPath, presRels.relsXml())
-    this.files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
-    )
-    const defaults = [...this.mediaExts].map((e) => `<Default Extension="${e}" ContentType="${MEDIA_TYPES[e]}"/>`).join('')
-    this.files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        `<Default Extension="xml" ContentType="application/xml"/>${defaults}<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/>${this.overrides.join('')}</Types>`,
-    )
-    return writeZip(this.files, `${PML}.presentation`)
+    return this.pack.pack('ppt/presentation.xml', `${PML}.presentation`)
   }
 
   /** the output master of a main master with a scheme */
@@ -337,9 +313,7 @@ export class PptConverter {
       }
     }
     const hidden = !!((rec.kid(RT.SlideShowSlideInfoAtom)?.u16(10) ?? 0) & 4)
-    const attrs = (hidden ? ' show="0"' : '') + (flags & 1 ? '' : ' showMasterSp="0"')
-    this.files.set(part.path, `${XML_HEAD}<p:sld ${NS}${attrs}><p:cSld>${bg}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`)
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slide+xml"/>`)
+    this.pack.add(part.path, pmlSlideXml(shapes, { bg, hidden, attrs: flags & 1 ? '' : ' showMasterSp="0"' }), `${PML}.slide+xml`)
     this.comments(rec, part, n)
 
     // notes
@@ -361,7 +335,7 @@ export class PptConverter {
         part.rel('notesSlide', `../notesSlides/notesSlide${n}.xml`)
       }
     }
-    this.files.set(part.relsPath, part.relsXml())
+    this.pack.files.set(part.relsPath, part.relsXml())
     return { notes }
   }
 
@@ -385,8 +359,7 @@ export class PptConverter {
     if (!out) return
     const path = `ppt/comments/comment${n}.xml`
     part.rel('comments', `../comments/comment${n}.xml`)
-    this.files.set(path, `${XML_HEAD}<p:cmLst ${NS}>${out}</p:cmLst>`)
-    this.overrides.push(`<Override PartName="/${path}" ContentType="${PML}.comments+xml"/>`)
+    this.pack.add(path, `${XML_HEAD}<p:cmLst ${NS}>${out}</p:cmLst>`, `${PML}.comments+xml`)
   }
 
   /** a slide master: background, shapes (placeholders included), text styles, theme; returns the next free id */
@@ -403,15 +376,9 @@ export class PptConverter {
     const styles = this.styles(m)
     const lv = (type: number, count: number) => Array.from({ length: count }, (_, i) => lvlXml(i + 1, styles.pf(type, i), styles.cf(type, i), env)).join('')
     const txStyles = `<p:txStyles><p:titleStyle>${lv(TX.title, 1)}</p:titleStyle><p:bodyStyle>${lv(TX.body, 5)}</p:bodyStyle><p:otherStyle>${lv(styles.has(TX.other) ? TX.other : TX.body, 5)}</p:otherStyle></p:txStyles>`
-    this.files.set(
-      part.path,
-      `${XML_HEAD}<p:sldMaster ${NS}><p:cSld>${bgXml(bg)}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld>${CLR_MAP}<p:sldLayoutIdLst>${ids.join('')}</p:sldLayoutIdLst>${txStyles}</p:sldMaster>`,
-    )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slideMaster+xml"/>`)
+    this.pack.addPart(part, pmlMasterXml({ bg: bgXml(bg), shapes, layoutIds: ids.join(''), txStyles }), `${PML}.slideMaster+xml`, true)
     const font = (type: number) => this.doc.font(styles.cf(type, 0).font) ?? 'Arial'
-    this.files.set(`ppt/theme/theme${om.n}.xml`, themeXml(`Theme ${om.n}`, om.scheme, font(TX.title), font(TX.body)))
-    this.overrides.push(`<Override PartName="/ppt/theme/theme${om.n}.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`)
+    this.pack.add(`ppt/theme/theme${om.n}.xml`, themeXml(`Theme ${om.n}`, om.scheme, font(TX.title), font(TX.body)), THEME_CT)
     return nextId
   }
 
@@ -448,12 +415,7 @@ export class PptConverter {
       name = l.kind === 'blank' ? 'Blank' : l.kind === 'title' ? 'Title Slide' : 'Title and Content'
       type = l.kind
     }
-    this.files.set(
-      part.path,
-      `${XML_HEAD}<p:sldLayout ${NS} type="${type}" preserve="1"${attrs}><p:cSld name="${escAttr(name)}">${bg}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`,
-    )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slideLayout+xml"/>`)
+    this.pack.addPart(part, pmlLayoutXml(shapes, { name, type, bg, attrs }), `${PML}.slideLayout+xml`, true)
   }
 
   private notesMasterXml(): string {

@@ -6,8 +6,9 @@
  * adds. Chart sheets become empty sheets; pictures, charts, conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
+import { OoxmlPack, packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSheetName, smlVmlNotes, type XlsxPackSheet } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
+import { colName } from '../../xlsx/workbook'
 import { codepageDecoder, Parts, R, str8At } from './biff'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
 import { readSheet, type Note, type SheetEnv } from './sheet'
@@ -15,10 +16,6 @@ import { sheetXml, xstr, XML_HEAD, type SheetOut } from './sheet-xml'
 import { BlobSource } from '../../source'
 import { ZipArchive } from '../../zip'
 import { Palette, readFont, readXf, readXfExt, themeColors, XlsxStyles, type Font, type Xf } from './styles'
-
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-const SML = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
 /** built-in defined names (NAME records with fBuiltin) */
 const BUILTIN_NAMES = [
@@ -56,13 +53,7 @@ interface Supbook {
 const uriText = (t: string) => t.replace(/[\s"<>{}|^`]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
 
 /** Excel sheet names: no []:*?/\, at most 31 characters, unique */
-function sheetName(name: string, used: Set<string>): string {
-  const base = name.replace(/[[\]:*?/\\\u0000-\u001f]/g, '_').replace(/^'+|'+$/g, '').slice(0, 31) || 'Sheet'
-  let out = base
-  for (let k = 2; used.has(out.toLowerCase()); k++) out = `${base.slice(0, 31 - ` (${k})`.length)} (${k})`
-  used.add(out.toLowerCase())
-  return out
-}
+const sheetName = (name: string, used: Set<string>) => smlSheetName(name, used, true)
 
 class XlsBook {
   biff: 5 | 8 = 8
@@ -389,67 +380,44 @@ class XlsBook {
       }
     })
 
-    const files = new Map<string, PartData>()
-    const overrides: string[] = []
-    let vml = false
+    const pack = new OoxmlPack()
     // VML shape ids come in blocks of 1024, each block used once in the workbook
     let block = 1
-    outs.forEach((o, k) => {
-      const path = `xl/worksheets/sheet${k + 1}.xml`
-      const rels: string[] = []
+    const packSheets: XlsxPackSheet[] = outs.map((o, k) => {
+      const part = new Part(`xl/worksheets/sheet${k + 1}.xml`)
       o.links.forEach((l) => {
-        if (l.target) rels.push(`<Relationship Id="rId${rels.length + 1}" Type="${REL}/hyperlink" Target="${escAttr(uriText(l.target))}" TargetMode="External"/>`)
+        if (l.target) part.rel('hyperlink', uriText(l.target), true)
       })
       if (o.notes.length) {
-        vml = true
-        const c = rels.length + 1
-        rels.push(`<Relationship Id="rId${c}" Type="${REL}/comments" Target="../comments${k + 1}.xml"/>`)
-        rels.push(`<Relationship Id="rId${c + 1}" Type="${REL}/vmlDrawing" Target="../drawings/vmlDrawing${k + 1}.vml"/>`)
-        o.xml[o.xml.length - 1] = `<legacyDrawing r:id="rId${c + 1}"/></worksheet>`
-        files.set(`xl/comments${k + 1}.xml`, commentsXml(o.notes))
-        files.set(`xl/drawings/vmlDrawing${k + 1}.vml`, vmlXml(o.notes, block))
+        pack.addDefault('vml')
+        part.rel('comments', `../comments${k + 1}.xml`)
+        const vmlRid = part.rel('vmlDrawing', `../drawings/vmlDrawing${k + 1}.vml`)
+        o.xml[o.xml.length - 1] = `<legacyDrawing r:id="${vmlRid}"/></worksheet>`
+        pack.add(`xl/comments${k + 1}.xml`, commentsXml(o.notes), `${SML}.comments+xml`)
+        pack.add(`xl/drawings/vmlDrawing${k + 1}.vml`, smlVmlNotes(o.notes.map((n) => ({ r: n.r, c: n.c, shown: n.show })), block))
         block += Math.ceil((o.notes.length + 1) / 1024)
-        overrides.push(`<Override PartName="/xl/comments${k + 1}.xml" ContentType="${SML}.comments+xml"/>`)
       }
-      if (rels.length) files.set(`xl/worksheets/_rels/sheet${k + 1}.xml.rels`, `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`)
-      files.set(path, o.xml.join(''))
+      return {
+        name: this.sheetNames[k],
+        data: o.xml.join(''),
+        part,
+        state: states[k] === 2 ? 'veryHidden' : states[k] ? 'hidden' : undefined,
+      }
     })
 
-    const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/>`
-    const n = this.sheets.length
-    files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
-        (vml ? '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' : '') +
-        `<Override PartName="/xl/workbook.xml" ContentType="${SML}.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="${SML}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${SML}.sharedStrings+xml"/>` +
-        this.sheets.map((_, k) => `<Override PartName="/xl/worksheets/sheet${k + 1}.xml" ContentType="${SML}.worksheet+xml"/>`).join('') +
-        overrides.join('') +
-        '</Types>',
-    )
-    files.set('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rId1', 'officeDocument', 'xl/workbook.xml')}</Relationships>`)
     const first = Math.min(this.firstTab, active)
-    files.set(
-      'xl/workbook.xml',
-      `${XML_HEAD}<workbook ${NS}>${this.date1904 ? '<workbookPr date1904="1"/>' : ''}` +
-        `<bookViews><workbookView${first > 0 && !states[first] ? ` firstSheet="${first}"` : ''} activeTab="${active}"/></bookViews><sheets>` +
-        this.sheets.map((_, k) => `<sheet name="${escAttr(this.sheetNames[k])}" sheetId="${k + 1}"${states[k] === 2 ? ' state="veryHidden"' : states[k] ? ' state="hidden"' : ''} r:id="rId${k + 1}"/>`).join('') +
-        '</sheets>' +
-        this.definedNames(formulas) +
-        // formulas the file has no results for: Excel computes them on load
-        (outs.some((o) => o.uncached) ? '<calcPr fullCalcOnLoad="1"/>' : '') +
-        '</workbook>',
-    )
-    files.set(
-      'xl/_rels/workbook.xml.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        this.sheets.map((_, k) => rel(`rId${k + 1}`, 'worksheet', `worksheets/sheet${k + 1}.xml`)).join('') +
-        rel(`rId${n + 1}`, 'styles', 'styles.xml') +
-        rel(`rId${n + 2}`, 'sharedStrings', 'sharedStrings.xml') +
-        '</Relationships>',
-    )
-    files.set('xl/styles.xml', styles.xml())
-    files.set('xl/sharedStrings.xml', strings.xml())
-    return writeZip(files, `${SML}.sheet`)
+    return packXlsx({
+      pack,
+      sheets: packSheets,
+      stylesXml: styles.xml(),
+      sharedStringsXml: strings.xml(),
+      activeTab: active,
+      firstSheet: first > 0 && !states[first] ? first : undefined,
+      date1904: this.date1904,
+      definedNames: this.definedNames(formulas),
+      // formulas the file has no results for: Excel computes them on load
+      fullCalcOnLoad: outs.some((o) => o.uncached),
+    })
   }
 
   /** <definedNames>: the workbook's names that an XLSX workbook can hold */
@@ -546,35 +514,11 @@ function commentsXml(notes: Note[]): string {
       `<r><rPr>${bold ? '<b/>' : ''}<sz val="9"/><color indexed="81"/><rFont val="Tahoma"/><family val="2"/></rPr><t xml:space="preserve">${xstr(text)}</t></r>`
     const head = n.author && n.text.startsWith(n.author + ':') ? n.author.length + 1 : 0
     const body = (head ? run(n.text.slice(0, head), true) : '') + (n.text.length > head || !head ? run(n.text.slice(head), false) : '')
-    return `<comment ref="${cellRef(n.r, n.c)}" authorId="${a}"><text>${body}</text></comment>`
+    return `<comment ref="${colName(n.c)}${n.r + 1}" authorId="${a}"><text>${body}</text></comment>`
   })
   return (
     `${XML_HEAD}<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${xstr(a)}</author>`).join('')}</authors>` +
     `<commentList>${list.join('')}</commentList></comments>`
-  )
-}
-
-const cellRef = (r: number, c: number) => {
-  let s = ''
-  for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s
-  return s + (r + 1)
-}
-
-/** xl/drawings/vmlDrawingN.vml: the note boxes (Excel shows a comment from its shape); shape ids from block `block` on */
-function vmlXml(notes: Note[], block: number): string {
-  const shapes = notes.map(
-    (n, i) =>
-      `<v:shape id="_x0000_s${block * 1024 + i + 1}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:${n.show ? 'visible' : 'hidden'}" fillcolor="#ffffe1" o:insetmode="auto">` +
-      '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
-      `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${n.c + 1}, 15, ${n.r}, 2, ${n.c + 3}, 15, ${n.r + 4}, 16</x:Anchor><x:AutoFill>False</x:AutoFill>` +
-      `<x:Row>${n.r}</x:Row><x:Column>${n.c}</x:Column>${n.show ? '<x:Visible/>' : ''}</x:ClientData></v:shape>`,
-  )
-  return (
-    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
-    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${Array.from({ length: Math.ceil((notes.length + 1) / 1024) }, (_, i) => block + i).join(',')}"/></o:shapelayout>` +
-    '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
-    shapes.join('') +
-    '</xml>'
   )
 }
 

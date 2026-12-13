@@ -4,7 +4,7 @@
  */
 import type { FontBook } from '../font/book'
 import { bounds, ellipsePath, multiply, parseColor, parsePath, rectPath, rotate, roundRectPath, scale, transformPath, translate, IDENTITY } from '../draw/path'
-import { jpegInfo, sniffImage } from '../draw/image'
+import { imageLoader, jpegInfo, sniffImage } from '../draw/image'
 import { svgItems } from '../draw/svg-in'
 import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
@@ -55,7 +55,10 @@ export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Prom
 }
 
 class SlideDrawer {
-  private images = new Map<string, Promise<ImageData | null>>()
+  private image = imageLoader(
+    (name) => this.opts.part(name),
+    (msg) => this.warn(msg),
+  )
   private share: SlideShare
   /** tiles of tiled pictures drawn on this slide */
   private tiled = 0
@@ -92,28 +95,6 @@ class SlideDrawer {
         this.warn(`${el.label} is not drawn in a PDF`)
         return []
     }
-  }
-
-  private image(target: string): Promise<ImageData | null> {
-    let p = this.images.get(target)
-    if (!p) {
-      p = Promise.resolve()
-        .then(() => this.opts.part(target))
-        .then(
-        (bytes) => {
-          if (!bytes) return null
-          const kind = sniffImage(bytes)
-          return { bytes, type: kind ? `image/${kind === 'svg' ? 'svg+xml' : kind}` : 'application/octet-stream', key: target }
-        },
-        // a part that cannot be read leaves its picture out, not the slide
-        (e: unknown) => {
-          this.warn(`A picture could not be read: ${reason(e)}`)
-          return null
-        },
-      )
-      this.images.set(target, p)
-    }
-    return p
   }
 
   /**
@@ -447,16 +428,6 @@ class SlideDrawer {
     let m: Matrix = translate(l, top + dy)
     if (vertical) m = multiply(m, t.vert === 'vert270' ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + top + b, vertical }
-  }
-}
-
-/** what went wrong, in words, whatever was thrown (an object with no way to be a string included) */
-function reason(e: unknown): string {
-  if (e instanceof Error) return e.message
-  try {
-    return String(e)
-  } catch {
-    return 'an error'
   }
 }
 

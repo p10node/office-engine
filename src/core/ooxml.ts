@@ -1,0 +1,343 @@
+/**
+ * Shared OOXML builders for all format converters (iWork, ODF, legacy binary/RTF, Visio, plain/CSV/Markdown):
+ * OPC packaging (parts, relationships, content types), WordprocessingML, SpreadsheetML, and PresentationML helpers.
+ */
+import { dict } from './dict'
+import { escAttr, escText } from './raw'
+import { writeZip, type PartData } from './zipwrite'
+
+export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+export const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+export const CT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
+
+export const WML_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
+export const SML_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+export const PML_CT = 'application/vnd.openxmlformats-officedocument.presentationml'
+export const THEME_CT = 'application/vnd.openxmlformats-officedocument.theme+xml'
+
+export const WML_NS =
+  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+
+export const SML_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+export const SML_NS_R = `${SML_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`
+
+export const PML_NS =
+  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+
+export const PML_GRP =
+  '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
+export const PML_CLRMAP =
+  '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
+
+// ---------------------------------------------------------------- OPC packaging
+
+const MIME: Record<string, string> = dict({
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  jpe: 'image/jpeg',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+  ico: 'image/x-icon',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  emf: 'image/x-emf',
+  wmf: 'image/x-wmf',
+  vml: 'application/vnd.openxmlformats-officedocument.vmlDrawing',
+})
+
+/** `<Default>` content types for the given file names or extensions */
+export function mediaTypes(names: Iterable<string>): string {
+  const exts = new Set([...names].map((n) => n.split('.').pop()!.toLowerCase()))
+  return [...exts].map((e) => `<Default Extension="${e}" ContentType="${MIME[e] ?? 'application/octet-stream'}"/>`).join('')
+}
+
+/** a package part and its relationships */
+export class Part {
+  rels: string[] = []
+  private links = new Map<string, string>()
+  constructor(readonly path: string) {}
+
+  /** relationship id of a target (relationship types are the officeDocument ones: image, hyperlink…) */
+  rel(type: string, target: string, external = false): string {
+    const key = `${type} ${target}`
+    let id = this.links.get(key)
+    if (id) return id
+    id = `rId${this.rels.length + 1}`
+    this.links.set(key, id)
+    this.rels.push(`<Relationship Id="${id}" Type="${REL_NS}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+    return id
+  }
+
+  get relsPath(): string {
+    const slash = this.path.lastIndexOf('/')
+    return `${this.path.slice(0, slash)}/_rels/${this.path.slice(slash + 1)}.rels`
+  }
+
+  relsXml(): string {
+    return `${XML_HEAD}<Relationships xmlns="${PKG_REL_NS}">${this.rels.join('')}</Relationships>`
+  }
+}
+
+export function rootRelsXml(target: string, extra = ''): string {
+  return `${XML_HEAD}<Relationships xmlns="${PKG_REL_NS}"><Relationship Id="rId1" Type="${REL_NS}/officeDocument" Target="${target}"/>${extra}</Relationships>`
+}
+
+/** Collects parts, overrides, relationships and media, then writes an OOXML ZIP package. */
+export class OoxmlPack {
+  readonly files = new Map<string, PartData>()
+  private overrides: string[] = []
+  private defaults = new Set<string>()
+
+  /** adds a file, with optional `<Override>` content type and part relationships */
+  add(path: string, data: PartData, contentType?: string, part?: Part): this {
+    this.files.set(path, data)
+    if (contentType) this.overrides.push(`<Override PartName="/${path}" ContentType="${contentType}"/>`)
+    if (part?.rels.length) this.files.set(part.relsPath, part.relsXml())
+    return this
+  }
+
+  /** adds a `Part` and its `.rels` (even when `rels` is empty if `alwaysRels` is set) */
+  addPart(part: Part, data: PartData, contentType: string, alwaysRels = false): this {
+    this.files.set(part.path, data)
+    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${contentType}"/>`)
+    if (alwaysRels || part.rels.length) this.files.set(part.relsPath, part.relsXml())
+    return this
+  }
+
+  /** registers a `<Default>` extension (e.g. `vml`, `png`) */
+  addDefault(ext: string, contentType?: string): this {
+    const e = ext.toLowerCase()
+    this.defaults.add(`<Default Extension="${e}" ContentType="${contentType ?? MIME[e] ?? 'application/octet-stream'}"/>`)
+    return this
+  }
+
+  /** adds a binary media file and registers its extension in `[Content_Types].xml` */
+  addMedia(path: string, bytes: PartData): this {
+    this.files.set(path, bytes)
+    const ext = path.split('.').pop()?.toLowerCase()
+    if (ext) this.addDefault(ext)
+    return this
+  }
+
+  /** finalizes `[Content_Types].xml` and `_rels/.rels`, then writes the ZIP blob */
+  pack(mainTarget: string, mime: string, extraRootRels = ''): Promise<Blob> {
+    this.files.set(
+      '[Content_Types].xml',
+      `${XML_HEAD}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/>${[...this.defaults].join('')}${this.overrides.join('')}</Types>`,
+    )
+    this.files.set('_rels/.rels', rootRelsXml(mainTarget, extraRootRels))
+    return writeZip(this.files, mime)
+  }
+}
+
+// ---------------------------------------------------------------- WordprocessingML helpers
+
+const WML_SEP_PPR = '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+
+/** Word's required separator (-1) and continuationSeparator (0) entries for footnotes / endnotes */
+export function wmlNoteSeparators(kind: 'footnote' | 'endnote'): string {
+  return (
+    `<w:${kind} w:type="separator" w:id="-1"><w:p>${WML_SEP_PPR}<w:r><w:separator/></w:r></w:p></w:${kind}>` +
+    `<w:${kind} w:type="continuationSeparator" w:id="0"><w:p>${WML_SEP_PPR}<w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`
+  )
+}
+
+/** footnotes.xml / endnotes.xml: Word's separators, then the notes */
+export function wmlNotesXml(kind: 'footnote' | 'endnote', notes: string, ns = WML_NS): string {
+  return `${XML_HEAD}<w:${kind}s ${ns}>${wmlNoteSeparators(kind)}${notes}</w:${kind}s>`
+}
+
+/** wraps body XML in `<w:document><w:body>…</w:body></w:document>` */
+export function wmlDocumentXml(body: string, finalSect = '', ns = WML_NS): string {
+  return `${XML_HEAD}<w:document ${ns}><w:body>${body || '<w:p/>'}${finalSect}</w:body></w:document>`
+}
+
+// ---------------------------------------------------------------- SpreadsheetML helpers
+
+/** Excel sheet name: forbidden characters replaced, 31-char limit, case-insensitive deduplication */
+export function smlSheetName(name: string, used: Set<string>, stripControls = false): string {
+  const re = stripControls ? /[[\]:*?/\\\u0000-\u001f]/g : /[[\]:*?/\\]/g
+  const base = name.replace(re, '_').replace(/^'+|'+$/g, '').slice(0, 31).trim() || 'Sheet'
+  let out = base
+  for (let k = 2; used.has(out.toLowerCase()); k++) out = `${base.slice(0, 31 - ` (${k})`.length)} (${k})`
+  used.add(out.toLowerCase())
+  return out
+}
+
+/** Deduplicating builder for XLSX `xl/styles.xml` (fonts, fills, borders, numFmts, cellXfs). */
+export class StyleSheetBuilder {
+  private fontIds = new Map<string, number>()
+  private fillIds = new Map<string, number>()
+  private borderIds = new Map<string, number>()
+  private fmtIds = new Map<string, number>()
+  private xfIds = new Map<string, number>()
+  readonly fontXml: string[] = []
+  readonly fillXml = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']
+  readonly borderXml = ['<border><left/><right/><top/><bottom/><diagonal/></border>']
+  private fmtList: string[] = []
+  readonly xfXml: string[] = []
+
+  private intern(map: Map<string, number>, list: string[], xml: string, offset = 0): number {
+    let id = map.get(xml)
+    if (id === undefined) {
+      id = list.length + offset
+      map.set(xml, id)
+      list.push(xml)
+    }
+    return id
+  }
+
+  addFont(xml: string): number {
+    return this.intern(this.fontIds, this.fontXml, xml)
+  }
+
+  addFill(xml: string): number {
+    return this.intern(this.fillIds, this.fillXml, xml)
+  }
+
+  addSolidFill(rgb: string | undefined): number {
+    if (!rgb) return 0
+    return this.addFill(`<fill><patternFill patternType="solid"><fgColor rgb="FF${rgb}"/><bgColor indexed="64"/></patternFill></fill>`)
+  }
+
+  addBorder(xml: string): number {
+    if (xml === this.borderXml[0]) return 0
+    return this.intern(this.borderIds, this.borderXml, xml)
+  }
+
+  addNumFmt(code: string | undefined): number {
+    if (!code) return 0
+    return this.intern(this.fmtIds, this.fmtList, code, 164)
+  }
+
+  addXf(xml: string): number {
+    return this.intern(this.xfIds, this.xfXml, xml)
+  }
+
+  /** Serializes `xl/styles.xml`. Pass `explicitFormats` when custom format IDs come from an external table (e.g. BIFF). */
+  xml(explicitFormats?: Iterable<[number, string]>): string {
+    const fmts = explicitFormats
+      ? [...explicitFormats].map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
+      : [...this.fmtIds].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
+    return (
+      `${XML_HEAD}<styleSheet ${SML_NS}>` +
+      (fmts.length ? `<numFmts count="${fmts.length}">${fmts.join('')}</numFmts>` : '') +
+      `<fonts count="${this.fontXml.length}">${this.fontXml.join('')}</fonts>` +
+      `<fills count="${this.fillXml.length}">${this.fillXml.join('')}</fills>` +
+      `<borders count="${this.borderXml.length}">${this.borderXml.join('')}</borders>` +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      `<cellXfs count="${this.xfXml.length}">${this.xfXml.join('')}</cellXfs>` +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+    )
+  }
+}
+
+/** xl/sharedStrings.xml from a list of plain strings */
+export function smlSharedStringsXml(strings: Iterable<string>, count: number): string {
+  const sst = [...strings].map((t) => `<si><t xml:space="preserve">${escText(t)}</t></si>`).join('')
+  return `${XML_HEAD}<sst ${SML_NS} count="${count}" uniqueCount="${count}">${sst}</sst>`
+}
+
+export interface XlsxPackSheet {
+  name: string
+  data: PartData
+  part?: Part
+  state?: 'hidden' | 'veryHidden'
+}
+
+/** Writes an XLSX package (workbook, sheets, styles, sharedStrings, and any extra parts already added to `pack`). */
+export function packXlsx(opts: {
+  pack?: OoxmlPack
+  sheets: XlsxPackSheet[]
+  stylesXml: string
+  sharedStringsXml: string
+  activeTab: number
+  firstSheet?: number
+  date1904?: boolean
+  workbookPr?: boolean
+  definedNames?: string
+  fullCalcOnLoad?: boolean
+}): Promise<Blob> {
+  const pack = opts.pack ?? new OoxmlPack()
+  const wb = new Part('xl/workbook.xml')
+  const sheetTags = opts.sheets
+    .map((s, k) => {
+      const path = `xl/worksheets/sheet${k + 1}.xml`
+      pack.add(path, s.data, `${SML_CT}.worksheet+xml`, s.part)
+      const rid = wb.rel('worksheet', `worksheets/sheet${k + 1}.xml`)
+      return `<sheet name="${escAttr(s.name)}" sheetId="${k + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="${rid}"/>`
+    })
+    .join('')
+  wb.rel('styles', 'styles.xml')
+  wb.rel('sharedStrings', 'sharedStrings.xml')
+  pack.add('xl/styles.xml', opts.stylesXml, `${SML_CT}.styles+xml`)
+  pack.add('xl/sharedStrings.xml', opts.sharedStringsXml, `${SML_CT}.sharedStrings+xml`)
+  const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
+  const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
+  const wbXml =
+    `${XML_HEAD}<workbook ${SML_NS_R}>${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
+    `<sheets>${sheetTags}</sheets>${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
+  pack.addPart(wb, wbXml, `${SML_CT}.sheet.main+xml`, true)
+  return pack.pack('xl/workbook.xml', `${SML_CT}.sheet`)
+}
+
+/** xl/drawings/vmlDrawingN.vml: the note boxes (Excel shows a comment from its shape); shape ids from `block` on */
+export function smlVmlNotes(notes: { r: number; c: number; shown?: boolean }[], block: number): string {
+  const blocks = Array.from({ length: Math.ceil((notes.length + 1) / 1024) }, (_, i) => block + i).join(',')
+  const shapes = notes
+    .map(
+      ({ r, c, shown }, i) =>
+        `<v:shape id="_x0000_s${block * 1024 + i + 1}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:${shown ? 'visible' : 'hidden'}" fillcolor="#ffffe1" o:insetmode="auto">` +
+        '<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/>' +
+        '<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>' +
+        `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${c + 1}, 15, ${r}, 2, ${c + 3}, 15, ${r + 4}, 16</x:Anchor><x:AutoFill>False</x:AutoFill>` +
+        `<x:Row>${r}</x:Row><x:Column>${c}</x:Column>${shown ? '<x:Visible/>' : ''}</x:ClientData></v:shape>`,
+    )
+    .join('')
+  return (
+    '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">' +
+    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${blocks}"/></o:shapelayout>` +
+    '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
+    `${shapes}</xml>`
+  )
+}
+
+// ---------------------------------------------------------------- PresentationML helpers
+
+/** `ppt/slides/slideN.xml` */
+export function pmlSlideXml(shapes: string, opts: { bg?: string; name?: string; hidden?: boolean; attrs?: string } = {}): string {
+  const show = opts.hidden ? ' show="0"' : ''
+  const name = opts.name !== undefined ? ` name="${escAttr(opts.name)}"` : ''
+  return `${XML_HEAD}<p:sld ${PML_NS}${show}${opts.attrs ?? ''}><p:cSld${name}>${opts.bg ?? ''}<p:spTree>${PML_GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`
+}
+
+/** `ppt/slideLayouts/slideLayoutN.xml` */
+export function pmlLayoutXml(shapes: string, opts: { name: string; type?: string; bg?: string; attrs?: string }): string {
+  const type = opts.type ? ` type="${opts.type}"` : ''
+  return `${XML_HEAD}<p:sldLayout ${PML_NS}${type} preserve="1"${opts.attrs ?? ''}><p:cSld name="${escAttr(opts.name)}">${opts.bg ?? ''}<p:spTree>${PML_GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`
+}
+
+/** `ppt/slideMasters/slideMasterN.xml` */
+export function pmlMasterXml(opts: { bg: string; shapes?: string; layoutIds: string; txStyles: string }): string {
+  return `${XML_HEAD}<p:sldMaster ${PML_NS}><p:cSld>${opts.bg}<p:spTree>${PML_GRP}${opts.shapes ?? ''}</p:spTree></p:cSld>${PML_CLRMAP}<p:sldLayoutIdLst>${opts.layoutIds}</p:sldLayoutIdLst>${opts.txStyles}</p:sldMaster>`
+}
+
+/** `ppt/presentation.xml` */
+export function pmlPresentationXml(opts: { masterIds: string; sldIds: string; cx: number; cy: number; notesIds?: string; notesCx?: number; notesCy?: number; attrs?: string }): string {
+  return (
+    `${XML_HEAD}<p:presentation ${PML_NS} saveSubsetFonts="1"${opts.attrs ?? ''}><p:sldMasterIdLst>${opts.masterIds}</p:sldMasterIdLst>${opts.notesIds ?? ''}` +
+    `${opts.sldIds ? `<p:sldIdLst>${opts.sldIds}</p:sldIdLst>` : ''}<p:sldSz cx="${opts.cx}" cy="${opts.cy}"/><p:notesSz cx="${opts.notesCx ?? 6858000}" cy="${opts.notesCy ?? 9144000}"/></p:presentation>`
+  )
+}

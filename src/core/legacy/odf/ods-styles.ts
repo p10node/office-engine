@@ -2,13 +2,11 @@
  * OpenDocument cell styles (table-cell / text / paragraph properties and the data style) → the fonts, fills,
  * borders, number formats and cell formats of an XLSX styles.xml, each written once.
  */
+import { StyleSheetBuilder } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { toHex, toPt, type OdfStyles, type StyleProps } from './common'
 import { excelFormat } from './ods-format'
 import { dict } from '../../dict'
-
-const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 
 export interface Font {
   name: string
@@ -56,31 +54,13 @@ export function borderSide(v: string | undefined): Side | undefined {
   }
   if (style === 'none' || style === 'hidden' || width <= 0) return undefined
   const heavy = width >= 1.25
-  let x: string
-  switch (style) {
-    case 'dotted':
-      x = 'dotted'
-      break
-    case 'dashed':
-    case 'fine-dashed':
-    case 'dash':
-      x = heavy ? 'mediumDashed' : 'dashed'
-      break
-    case 'dash-dot':
-    case 'dot-dash':
-      x = heavy ? 'mediumDashDot' : 'dashDot'
-      break
-    case 'dash-dot-dot':
-    case 'dot-dot-dash':
-      x = heavy ? 'mediumDashDotDot' : 'dashDotDot'
-      break
-    case 'double':
-    case 'double-thin':
-      x = 'double'
-      break
-    default:
-      x = width >= 2.25 ? 'thick' : heavy ? 'medium' : 'thin'
-  }
+  const x =
+    style === 'dotted' ? 'dotted'
+    : style === 'double' || style === 'double-thin' ? 'double'
+    : style === 'dashed' || style === 'fine-dashed' || style === 'dash' ? (heavy ? 'mediumDashed' : 'dashed')
+    : style === 'dash-dot' || style === 'dot-dash' ? (heavy ? 'mediumDashDot' : 'dashDot')
+    : style === 'dash-dot-dot' || style === 'dot-dot-dash' ? (heavy ? 'mediumDashDotDot' : 'dashDotDot')
+    : width >= 2.25 ? 'thick' : heavy ? 'medium' : 'thin'
   return { style: x, color }
 }
 
@@ -173,31 +153,11 @@ export function dataStyleOf(styles: OdfStyles, name: string): string | undefined
 }
 
 /** styles.xml: fonts, fills, borders, number formats and cell formats, each written once */
-export class StyleTable {
-  private fonts = new Map<string, number>()
-  private fills = new Map<string, number>()
-  private borders = new Map<string, number>()
-  private formats = new Map<string, number>()
-  private xfs = new Map<string, number>()
-  private fontXml: string[] = []
-  private fillXml = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']
-  private borderXml = ['<border><left/><right/><top/><bottom/><diagonal/></border>']
-  private formatXml: string[] = []
-  private xfXml: string[] = []
-
+export class StyleTable extends StyleSheetBuilder {
   /** the first cell format (and font) is the default one */
   constructor(base: Look) {
+    super()
     this.xf(base)
-  }
-
-  private id(map: Map<string, number>, list: string[], xml: string, offset = 0): number {
-    let id = map.get(xml)
-    if (id === undefined) {
-      id = list.length + offset
-      map.set(xml, id)
-      list.push(xml)
-    }
-    return id
   }
 
   private font(f: Font): number {
@@ -211,35 +171,22 @@ export class StyleTable {
     if (f.color) x += `<color rgb="FF${f.color}"/>`
     // Excel takes font names of up to 31 characters
     x += `<name val="${escAttr(f.name.slice(0, 31))}"/>`
-    return this.id(this.fonts, this.fontXml, `<font>${x}</font>`)
-  }
-
-  private fill(c: string | undefined): number {
-    if (!c) return 0
-    return this.id(this.fills, this.fillXml, `<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`)
+    return this.addFont(`<font>${x}</font>`)
   }
 
   private border(l: Look): number {
     const side = (tag: string, s: Side | undefined) => (s ? `<${tag} style="${s.style}"><color rgb="FF${s.color}"/></${tag}>` : `<${tag}/>`)
     const b = l.borders
     const diag = (l.diagUp ? ' diagonalUp="1"' : '') + (l.diagDown ? ' diagonalDown="1"' : '')
-    const xml = `<border${diag}>${side('left', b[0])}${side('right', b[1])}${side('top', b[2])}${side('bottom', b[3])}${side('diagonal', b[4])}</border>`
-    if (xml === this.borderXml[0]) return 0
-    return this.id(this.borders, this.borderXml, xml)
-  }
-
-  private numFmt(code: string | undefined): number {
-    if (!code) return 0
-    const id = this.id(this.formats, this.formatXml, code, 164)
-    return id
+    return this.addBorder(`<border${diag}>${side('left', b[0])}${side('right', b[1])}${side('top', b[2])}${side('bottom', b[3])}${side('diagonal', b[4])}</border>`)
   }
 
   /** index of the cell format with this look */
   xf(l: Look): number {
     const font = this.font(l.font)
-    const fill = this.fill(l.fill)
+    const fill = this.addSolidFill(l.fill)
     const border = this.border(l)
-    const fmt = this.numFmt(l.numFmt)
+    const fmt = this.addNumFmt(l.numFmt)
     const al =
       (l.h ? ` horizontal="${l.h}"` : '') +
       (l.v ? ` vertical="${l.v}"` : '') +
@@ -247,24 +194,10 @@ export class StyleTable {
       (l.wrap ? ' wrapText="1"' : '') +
       (l.indent ? ` indent="${l.indent}"` : '') +
       (l.shrink ? ' shrinkToFit="1"' : '')
-    const xml =
+    return this.addXf(
       `<xf numFmtId="${fmt}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0"` +
-      `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
-      (al ? ` applyAlignment="1"><alignment${al}/></xf>` : '/>')
-    return this.id(this.xfs, this.xfXml, xml)
-  }
-
-  xml(): string {
-    const formats = [...this.formats].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
-    return (
-      `${XML_HEAD}<styleSheet ${NS}>` +
-      (formats.length ? `<numFmts count="${formats.length}">${formats.join('')}</numFmts>` : '') +
-      `<fonts count="${this.fontXml.length}">${this.fontXml.join('')}</fonts>` +
-      `<fills count="${this.fillXml.length}">${this.fillXml.join('')}</fills>` +
-      `<borders count="${this.borderXml.length}">${this.borderXml.join('')}</borders>` +
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      `<cellXfs count="${this.xfXml.length}">${this.xfXml.join('')}</cellXfs>` +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+        `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
+        (al ? ` applyAlignment="1"><alignment${al}/></xf>` : '/>'),
     )
   }
 }

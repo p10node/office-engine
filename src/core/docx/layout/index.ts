@@ -4,7 +4,7 @@
  * numbers do not depend on the browser that shows it.
  */
 import type { FontBook } from '../../font/book'
-import { sniffImage } from '../../draw/image'
+import { imageLoader } from '../../draw/image'
 import { parseColor, parsePath, rectPath } from '../../draw/path'
 import { geomPath, LINE_GEOMS } from '../../pptx/geometry'
 import { svgItems } from '../../draw/svg-in'
@@ -67,27 +67,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     opts.onWarning?.(text)
   }
   const authors = new Map<string, number>()
-  const images = new Map<string, Promise<ImageData | null>>()
-  const image = (target: string): Promise<ImageData | null> => {
-    let p = images.get(target)
-    if (!p) {
-      p = Promise.resolve()
-        .then(() => opts.part(target))
-        .then(
-          (bytes) => {
-            if (!bytes) return null
-            const kind = sniffImage(bytes)
-            return { bytes, type: kind ? `image/${kind === 'svg' ? 'svg+xml' : kind}` : 'application/octet-stream', key: target }
-          },
-          (e: unknown) => {
-            warn(`A picture could not be read: ${(e as Error)?.message ?? e}`)
-            return null
-          },
-        )
-      images.set(target, p)
-    }
-    return p
-  }
+  const image = imageLoader(opts.part, warn)
   const env: Env = {
     fonts: opts.fonts,
     font: input.meta.font ?? '"Times New Roman", serif',

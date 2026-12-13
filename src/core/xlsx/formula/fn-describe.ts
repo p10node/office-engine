@@ -1,11 +1,9 @@
 /** Descriptive statistics and regression. */
-import { A, flat, lift, nums, visit, type Ev, type FnDef, INF } from './fn'
+import { A, flat, grid, lift, nums, sum, variance, visit, type Ev, type FnDef, INF } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, maxOf, minOf, num, UnionV, type Val } from './values'
+import { ArrayV, bool, maxOf, minOf, num, type Val } from './values'
 
 // ---------------------------------------------------------------- shared helpers
-
-const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
 
 /** mean; the callers have checked for emptiness */
 const avg = (xs: number[]) => sum(xs) / xs.length
@@ -19,18 +17,6 @@ function devSq(xs: number[]): number {
 }
 
 const same = (xs: number[]) => xs.every((x) => x === xs[0])
-
-function variance(xs: number[], sample: boolean): number {
-  const n = xs.length
-  if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  return devSq(xs) / (sample ? n - 1 : n)
-}
-
-/** 2-D data of an array argument. */
-function grid(v: Val, ev: Ev): Value[][] {
-  if (v instanceof UnionV) throw ERR.VALUE
-  return ev.toArray(v)
-}
 
 /** Numbers for the `…A` functions: text in a range counts 0, logicals 1/0, empty cells are skipped. */
 function numsA(args: Val[], ev: Ev): number[] {

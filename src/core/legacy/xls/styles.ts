@@ -1,5 +1,6 @@
 /** BIFF cell formats (FONT, FORMAT, XF, PALETTE records) → the XLSX styles part. */
 import { applyTint, INDEXED } from '../../color'
+import { StyleSheetBuilder } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { dict } from '../../dict'
 
@@ -149,18 +150,9 @@ const PATTERN = [
   'darkTrellis', 'lightHorizontal', 'lightVertical', 'lightDown', 'lightUp', 'lightGrid', 'lightTrellis', 'gray125', 'gray0625',
 ]
 const UNDERLINE: Record<number, string> = { 1: 'single', 2: 'double', 0x21: 'singleAccounting', 0x22: 'doubleAccounting' }
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 
 /** styles.xml from the workbook's fonts, formats and XFs; each font, fill, border and cell format written once */
-export class XlsxStyles {
-  private fontIds = new Map<string, number>()
-  private fontXml: string[] = []
-  private fillIds = new Map<string, number>()
-  private fillXml = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']
-  private borderIds = new Map<string, number>()
-  private borderXml = ['<border><left/><right/><top/><bottom/><diagonal/></border>']
-  private xfIds = new Map<string, number>()
-  private xfXml: string[] = []
+export class XlsxStyles extends StyleSheetBuilder {
   /** BIFF XF index → cellXfs index */
   private map: (number | undefined)[] = []
 
@@ -170,6 +162,7 @@ export class XlsxStyles {
     private formats: Map<number, string>,
     private palette: Palette,
   ) {
+    super()
     this.fontId(0)
     // the default cell format (XF 15 in Excel's files) is cellXfs 0
     const def = xfs.length > 15 && !xfs[15].style ? 15 : Math.max(0, xfs.findIndex((x) => !x.style))
@@ -187,70 +180,43 @@ export class XlsxStyles {
     return rgb ? `<${tag} rgb="FF${rgb}"/>` : ''
   }
 
+  private fontXmlParts(f: Font, colorOverride?: string, rPr = false): string {
+    const flags = (f.weight >= 600 ? '<b/>' : '') + (f.italic ? '<i/>' : '') + (f.strike ? '<strike/>' : '') + (f.outline ? '<outline/>' : '') + (f.shadow ? '<shadow/>' : '')
+    const u = UNDERLINE[f.underline] ? `<u${f.underline === 1 ? '' : ` val="${UNDERLINE[f.underline]}"`}/>` : ''
+    const va = f.script === 1 || f.script === 2 ? `<vertAlign val="${f.script === 1 ? 'superscript' : 'subscript'}"/>` : ''
+    const sz = `<sz val="${+(f.height / 20).toFixed(2) || 10}"/>`
+    const col = colorOverride ? `<color rgb="FF${colorOverride}"/>` : this.color(f.color, 'color')
+    const name = escAttr(f.name.slice(0, 31) || 'Arial')
+    const fam = f.family && f.family <= 5 ? `<family val="${f.family}"/>` : ''
+    const cs = f.charset > 1 ? `<charset val="${f.charset}"/>` : ''
+    return rPr ? `<rFont val="${name}"/>${cs}${fam}${flags}${col}${sz}${u}${va}` : `${flags}${u}${va}${sz}${col}<name val="${name}"/>${fam}${cs}`
+  }
+
   private fontId(i: number, colorOverride?: string): number {
     const f = this.font(i)
     if (!f) {
       if (!this.fontXml.length) this.fontXml.push('<font><sz val="10"/><name val="Arial"/></font>')
       return 0
     }
-    let x = ''
-    if (f.weight >= 600) x += '<b/>'
-    if (f.italic) x += '<i/>'
-    if (f.strike) x += '<strike/>'
-    if (f.outline) x += '<outline/>'
-    if (f.shadow) x += '<shadow/>'
-    if (UNDERLINE[f.underline]) x += `<u${f.underline === 1 ? '' : ` val="${UNDERLINE[f.underline]}"`}/>`
-    if (f.script === 1 || f.script === 2) x += `<vertAlign val="${f.script === 1 ? 'superscript' : 'subscript'}"/>`
-    x += `<sz val="${+(f.height / 20).toFixed(2) || 10}"/>`
-    x += colorOverride ? `<color rgb="FF${colorOverride}"/>` : this.color(f.color, 'color')
-    x += `<name val="${escAttr(f.name.slice(0, 31) || 'Arial')}"/>`
-    if (f.family && f.family <= 5) x += `<family val="${f.family}"/>`
-    if (f.charset > 1) x += `<charset val="${f.charset}"/>`
-    const xml = `<font>${x}</font>`
-    let id = this.fontIds.get(xml)
-    if (id === undefined) {
-      id = this.fontXml.length
-      this.fontIds.set(xml, id)
-      this.fontXml.push(xml)
-    }
-    return id
+    return this.addFont(`<font>${this.fontXmlParts(f, colorOverride)}</font>`)
   }
 
   /** the run properties of rich text in a font */
   runProps(i: number): string {
     const f = this.font(i)
-    if (!f) return ''
-    let x = `<rFont val="${escAttr(f.name.slice(0, 31) || 'Arial')}"/>`
-    if (f.charset > 1) x += `<charset val="${f.charset}"/>`
-    if (f.family && f.family <= 5) x += `<family val="${f.family}"/>`
-    if (f.weight >= 600) x += '<b/>'
-    if (f.italic) x += '<i/>'
-    if (f.strike) x += '<strike/>'
-    if (f.outline) x += '<outline/>'
-    if (f.shadow) x += '<shadow/>'
-    x += this.color(f.color, 'color')
-    x += `<sz val="${+(f.height / 20).toFixed(2) || 10}"/>`
-    if (UNDERLINE[f.underline]) x += `<u${f.underline === 1 ? '' : ` val="${UNDERLINE[f.underline]}"`}/>`
-    if (f.script === 1 || f.script === 2) x += `<vertAlign val="${f.script === 1 ? 'superscript' : 'subscript'}"/>`
-    return `<rPr>${x}</rPr>`
+    return f ? `<rPr>${this.fontXmlParts(f, undefined, true)}</rPr>` : ''
   }
 
   private fillId(xf: Xf): number {
     if (!xf.pattern || xf.pattern >= PATTERN.length) return 0
     const fg = xf.ext?.get(4) ?? this.palette.rgb(xf.fore)
     const bg = xf.ext?.get(5) ?? this.palette.rgb(xf.back)
-    const xml =
+    return this.addFill(
       `<fill><patternFill patternType="${PATTERN[xf.pattern]}">` +
-      (fg ? `<fgColor rgb="FF${fg}"/>` : '<fgColor indexed="64"/>') +
-      (bg ? `<bgColor rgb="FF${bg}"/>` : '<bgColor indexed="65"/>') +
-      '</patternFill></fill>'
-    let id = this.fillIds.get(xml)
-    if (id === undefined) {
-      id = this.fillXml.length
-      this.fillIds.set(xml, id)
-      this.fillXml.push(xml)
-    }
-    return id
+        (fg ? `<fgColor rgb="FF${fg}"/>` : '<fgColor indexed="64"/>') +
+        (bg ? `<bgColor rgb="FF${bg}"/>` : '<bgColor indexed="65"/>') +
+        '</patternFill></fill>',
+    )
   }
 
   private borderId(xf: Xf): number {
@@ -261,18 +227,11 @@ export class XlsxStyles {
       return `<${tag} style="${style}">${rgb ? `<color rgb="FF${rgb}"/>` : '<color auto="1"/>'}</${tag}>`
     }
     const diag = xf.diagonal && LINE[xf.lines[4]] ? xf.diagonal : 0
-    const xml =
+    return this.addBorder(
       `<border${diag & 2 ? ' diagonalUp="1"' : ''}${diag & 1 ? ' diagonalDown="1"' : ''}>` +
-      side('left', 0) + side('right', 1) + side('top', 2) + side('bottom', 3) + (diag ? side('diagonal', 4) : '<diagonal/>') +
-      '</border>'
-    if (xml === this.borderXml[0]) return 0
-    let id = this.borderIds.get(xml)
-    if (id === undefined) {
-      id = this.borderXml.length
-      this.borderIds.set(xml, id)
-      this.borderXml.push(xml)
-    }
-    return id
+        side('left', 0) + side('right', 1) + side('top', 2) + side('bottom', 3) + (diag ? side('diagonal', 4) : '<diagonal/>') +
+        '</border>',
+    )
   }
 
   /** the cellXfs index of a BIFF XF index */
@@ -295,33 +254,18 @@ export class XlsxStyles {
     if (xf.readingOrder === 1 || xf.readingOrder === 2) al += ` readingOrder="${xf.readingOrder}"`
     const prot = (xf.locked ? '' : ' locked="0"') + (xf.hidden ? ' hidden="1"' : '')
     const inner = (al ? `<alignment${al}/>` : '') + (prot ? `<protection${prot}/>` : '')
-    const xml =
+    const id = this.addXf(
       `<xf numFmtId="${fmt}" fontId="${font}" fillId="${fill}" borderId="${border}" xfId="0"` +
-      `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
-      `${al ? ' applyAlignment="1"' : ''}${prot ? ' applyProtection="1"' : ''}` +
-      (inner ? `>${inner}</xf>` : '/>')
-    let id = this.xfIds.get(xml)
-    if (id === undefined) {
-      id = this.xfXml.length
-      this.xfIds.set(xml, id)
-      this.xfXml.push(xml)
-    }
+        `${fmt ? ' applyNumberFormat="1"' : ''}${font ? ' applyFont="1"' : ''}${fill ? ' applyFill="1"' : ''}${border ? ' applyBorder="1"' : ''}` +
+        `${al ? ' applyAlignment="1"' : ''}${prot ? ' applyProtection="1"' : ''}` +
+        (inner ? `>${inner}</xf>` : '/>'),
+    )
     this.map[i] = id
     return id
   }
 
-  xml(): string {
-    const fmts = [...this.formats].filter(([id]) => id > 0 && id < 0x10000)
-    return (
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet ${NS}>` +
-      (fmts.length ? `<numFmts count="${fmts.length}">${fmts.map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`).join('')}</numFmts>` : '') +
-      `<fonts count="${this.fontXml.length}">${this.fontXml.join('')}</fonts>` +
-      `<fills count="${this.fillXml.length}">${this.fillXml.join('')}</fills>` +
-      `<borders count="${this.borderXml.length}">${this.borderXml.join('')}</borders>` +
-      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-      `<cellXfs count="${this.xfXml.length}">${this.xfXml.join('')}</cellXfs>` +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
-    )
+  override xml(): string {
+    return super.xml([...this.formats].filter(([id]) => id > 0 && id < 0x10000))
   }
 }
 

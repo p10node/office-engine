@@ -3,16 +3,14 @@
  * properties, styles, lists, tables, fields, pictures, headers / footers, notes and comments become WordprocessingML.
  */
 import { escAttr } from '../../raw'
-import { Part, XML_HEAD } from '../../iwork/ooxml'
-import { writeZip, type PartData } from '../../zipwrite'
+import { OoxmlPack, Part, WML_CT as WML, wmlDocumentXml, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import type { Cfb } from '../cfb'
-import { IMAGE_TYPES, imageBytes } from './art'
+import { imageBytes } from './art'
 import { DocModel } from './model'
 import { applyChp, DEFAULT_PAP, type Chp } from './props'
 import { lvlXml, NS, pPrXml, rPrXml, sectPrXml } from './wml'
 import { Writer } from './writer'
 
-const WML = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
 const HF_TYPES = ['even', 'default', 'even', 'default', 'first', 'first']
 const FAMILY = ['auto', 'roman', 'swiss', 'modern', 'script', 'decorative', 'auto', 'auto']
 const PITCH = ['default', 'fixed', 'variable', 'default']
@@ -23,17 +21,14 @@ const endPara = (xml: string) => (!xml ? '<w:p/>' : xml.endsWith('</w:tbl>') ? x
 class Packager {
   private doc = new Part('word/document.xml')
   private w: Writer
-  private files = new Map<string, PartData>()
-  private overrides: string[] = []
+  private out = new OoxmlPack()
 
   constructor(private m: DocModel) {
     this.w = new Writer(m, this.doc)
   }
 
   private add(path: string, xml: string, type: string, part?: Part) {
-    this.files.set(path, xml)
-    this.overrides.push(`<Override PartName="/${path}" ContentType="${type}"/>`)
-    if (part?.rels.length) this.files.set(part.relsPath, part.relsXml())
+    this.out.add(path, xml, type, part)
   }
 
   /** writes a story into its own part (its pictures and links are that part's relationships) */
@@ -85,20 +80,18 @@ class Packager {
     })
 
     const body = w.story(0, m.fib.ccpText, 'main', sectPrs)
-    const documentXml = `${XML_HEAD}<w:document ${NS}><w:body>${body || '<w:p/>'}${finalSect}</w:body></w:document>`
+    const documentXml = wmlDocumentXml(body, finalSect, NS)
 
     // notes and comments
-    const sep = (type: string, id: number, el: string) =>
-      `<w:${type} w:type="${el === 'separator' ? 'separator' : 'continuationSeparator'}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${el}/></w:r></w:p></w:${type}>`
     for (const [kind, notes] of [['footnote', m.footnotes], ['endnote', m.endnotes]] as const) {
       if (!notes.length) continue
       const part = new Part(`word/${kind}s.xml`)
-      let xml = sep(kind, -1, 'separator') + sep(kind, 0, 'continuationSeparator')
+      let xml = ''
       notes.forEach((n, k) => {
         const story = this.inPart(part, () => w.story(n.cp0, n.cp1, kind === 'footnote' ? 'ftn' : 'edn'))
         xml += `<w:${kind} w:id="${k + 1}">${endPara(story)}</w:${kind}>`
       })
-      this.add(`word/${kind}s.xml`, `${XML_HEAD}<w:${kind}s ${NS}>${xml}</w:${kind}s>`, `${WML}.${kind}s+xml`, part)
+      this.add(`word/${kind}s.xml`, wmlNotesXml(kind, xml, NS), `${WML}.${kind}s+xml`, part)
       this.doc.rel(`${kind}s`, `${kind}s.xml`)
     }
     if (m.comments.length) {
@@ -125,25 +118,10 @@ class Packager {
     this.doc.rel('fontTable', 'fontTable.xml')
 
     // media
-    const exts = new Set<string>()
-    for (const f of w.pics.media) {
-      this.files.set('word/media/' + f.name, await imageBytes(f.blip))
-      exts.add(f.name.slice(f.name.lastIndexOf('.') + 1))
-    }
-    const defaults = [...exts].map((e) => `<Default Extension="${e}" ContentType="${IMAGE_TYPES[(e === 'jpeg' ? 'jpeg' : e) as keyof typeof IMAGE_TYPES] ?? 'application/octet-stream'}"/>`).join('')
+    for (const f of w.pics.media) this.out.addMedia('word/media/' + f.name, await imageBytes(f.blip))
 
-    this.files.set('word/document.xml', documentXml)
-    this.overrides.unshift(`<Override PartName="/word/document.xml" ContentType="${WML}.document.main+xml"/>`)
-    this.files.set(this.doc.relsPath, this.doc.relsXml())
-    this.files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${defaults}${this.overrides.join('')}</Types>`,
-    )
-    this.files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
-    )
-    return writeZip(this.files, `${WML}.document`)
+    this.out.addPart(this.doc, documentXml, `${WML}.document.main+xml`, true)
+    return this.out.pack('word/document.xml', `${WML}.document`)
   }
 
   private stylesXml(): string {

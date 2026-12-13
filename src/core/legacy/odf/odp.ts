@@ -6,9 +6,8 @@
  * notes slides.
  */
 import { THEME } from '../../convert'
-import { Part, XML_HEAD } from '../../iwork/ooxml'
+import { OoxmlPack, Part, PML_CLRMAP as CLRMAP, PML_CT as PML, PML_GRP as GRP, PML_NS as NS, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
 import { child, children, descendants, textContent, toHex, toPt, type ONode, type OdfPackage } from './common'
 import { Drawer, styleOf, xfrm, type DrawEnv } from './odp-draw'
 import { frameBox, RECT, type Box } from './odp-geom'
@@ -17,14 +16,6 @@ import { emu, fillXml, fontName, isDark, OdpStyles, solid, type Props } from './
 import { bodyPrXml, lvlXml, rPrXml, type TextEnv } from './odp-text'
 import { dict } from '../../dict'
 
-const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
-const NS =
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-const GRP =
-  '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
-const CLRMAP = '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>'
 const MAX_SLIDES = 5000
 const MAX_MASTERS = 200
 
@@ -58,8 +49,7 @@ const isDefaultName = (s: string | undefined) => !s || /^page\d+$/i.test(s)
 export class OdpConverter {
   private styles: OdpStyles
   private media: Media
-  private files = new Map<string, PartData>()
-  private overrides: string[] = []
+  private pack = new OoxmlPack()
   private masters: Master[] = []
   private hidden = new Set<string>()
   private pages: ONode[] = []
@@ -230,13 +220,12 @@ export class OdpConverter {
       .map((n) => `<p:sldLayoutId id="${this.nextLayoutId++}" r:id="${part.rel('slideLayout', `../slideLayouts/slideLayout${n}.xml`)}"/>`)
       .join('')
     part.rel('theme', `../theme/theme${this.writeTheme(m, titleFull, outline1)}.xml`)
-    this.files.set(
-      part.path,
-      `${XML_HEAD}<p:sldMaster ${NS}><p:cSld>${m.bg}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld>${CLRMAP}` +
-        `<p:sldLayoutIdLst>${ids}</p:sldLayoutIdLst><p:txStyles><p:titleStyle>${title}</p:titleStyle><p:bodyStyle>${body}</p:bodyStyle><p:otherStyle>${other}</p:otherStyle></p:txStyles></p:sldMaster>`,
+    this.pack.addPart(
+      part,
+      pmlMasterXml({ bg: m.bg, shapes, layoutIds: ids, txStyles: `<p:txStyles><p:titleStyle>${title}</p:titleStyle><p:bodyStyle>${body}</p:bodyStyle><p:otherStyle>${other}</p:otherStyle></p:txStyles>` }),
+      `${PML}.slideMaster+xml`,
+      true,
     )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slideMaster+xml"/>`)
   }
 
   private nextLayoutId = 0
@@ -264,12 +253,7 @@ export class OdpConverter {
     }
     for (const cls of FOOTERS) if (m.frames.has(cls)) shapes += this.phShape(env, PH[cls], cls, undefined, p)
     const names: Record<LayoutKind, string> = { obj: 'Title and Content', title: 'Title Slide', blank: 'Blank' }
-    this.files.set(
-      part.path,
-      `${XML_HEAD}<p:sldLayout ${NS} type="${kind}" preserve="1"><p:cSld name="${names[kind]}"><p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`,
-    )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slideLayout+xml"/>`)
+    this.pack.addPart(part, pmlLayoutXml(shapes, { name: names[kind], type: kind }), `${PML}.slideLayout+xml`, true)
     return n
   }
 
@@ -291,8 +275,7 @@ export class OdpConverter {
     const minor = font(body)
     if (major) xml = xml.replace('<a:latin typeface="Calibri Light"/>', `<a:latin typeface="${escAttr(major)}"/>`)
     if (minor) xml = xml.replace('<a:minorFont><a:latin typeface="Calibri"/>', `<a:minorFont><a:latin typeface="${escAttr(minor)}"/>`)
-    this.files.set(`ppt/theme/theme${n}.xml`, xml)
-    this.overrides.push(`<Override PartName="/ppt/theme/theme${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>`)
+    this.pack.add(`ppt/theme/theme${n}.xml`, xml, THEME_CT)
     return n
   }
 
@@ -366,12 +349,12 @@ export class OdpConverter {
     }
     if (notes) part.rel('notesSlide', `../notesSlides/notesSlide${k + 1}.xml`)
     this.comments(page, part, k)
-    this.files.set(
-      part.path,
-      `${XML_HEAD}<p:sld ${NS}${hidden ? ' show="0"' : ''}${noMaster ? ' showMasterSp="0"' : ''}><p:cSld${nameAttr}>${bg}<p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`,
+    this.pack.addPart(
+      part,
+      pmlSlideXml(shapes, { bg, name: nameAttr ? page.attrs['draw:name'] : undefined, hidden, attrs: noMaster ? ' showMasterSp="0"' : '' }),
+      `${PML}.slide+xml`,
+      true,
     )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.slide+xml"/>`)
     return { notes }
   }
 
@@ -403,8 +386,7 @@ export class OdpConverter {
     }
     const path = `ppt/comments/comment${k + 1}.xml`
     part.rel('comments', `../comments/comment${k + 1}.xml`)
-    this.files.set(path, `${XML_HEAD}<p:cmLst ${NS}>${list}</p:cmLst>`)
-    this.overrides.push(`<Override PartName="/${path}" ContentType="${PML}.comments+xml"/>`)
+    this.pack.add(path, `${XML_HEAD}<p:cmLst ${NS}>${list}</p:cmLst>`, `${PML}.comments+xml`)
   }
 
   // ---- notes
@@ -414,31 +396,31 @@ export class OdpConverter {
     part.rel('theme', `../theme/theme${theme}.xml`)
     const img = { x: W * 0.15, y: H * 0.08, w: W * 0.7, h: H * 0.36, rot: 0, flipH: false, flipV: false }
     const body = { x: W * 0.1, y: H * 0.48, w: W * 0.8, h: H * 0.42, rot: 0, flipH: false, flipV: false }
-    this.files.set(
-      part.path,
+    this.pack.addPart(
+      part,
       `${XML_HEAD}<p:notesMaster ${NS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}` +
         `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr>` +
         `<p:spPr>${xfrm(img)}${RECT}<a:noFill/><a:ln w="12700"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></p:spPr></p:sp>` +
         `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr>` +
         `<p:spPr>${xfrm(body)}${RECT}</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>` +
         `</p:spTree></p:cSld>${CLRMAP}<p:notesStyle><a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`,
+      `${PML}.notesMaster+xml`,
+      true,
     )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.notesMaster+xml"/>`)
   }
 
   private notesSlide(k: number, part: Part, paras: string): void {
     part.rel('notesMaster', '../notesMasters/notesMaster1.xml')
     part.rel('slide', `../slides/slide${k + 1}.xml`)
-    this.files.set(
-      part.path,
+    this.pack.addPart(
+      part,
       `${XML_HEAD}<p:notes ${NS}><p:cSld><p:spTree>${GRP}` +
         '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>' +
         `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>` +
         '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>',
+      `${PML}.notesSlide+xml`,
+      true,
     )
-    this.files.set(part.relsPath, part.relsXml())
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${PML}.notesSlide+xml"/>`)
   }
 
   // ---- the package
@@ -503,26 +485,11 @@ export class OdpConverter {
     if (this.authors.size) {
       pres.rel('commentAuthors', 'commentAuthors.xml')
       const list = [...this.authors].map(([name, a]) => `<p:cmAuthor id="${a.id}" name="${escAttr(name)}" initials="${escAttr(a.initials)}" lastIdx="${a.count}" clrIdx="${a.id % 8}"/>`).join('')
-      this.files.set('ppt/commentAuthors.xml', `${XML_HEAD}<p:cmAuthorLst ${NS}>${list}</p:cmAuthorLst>`)
-      this.overrides.push(`<Override PartName="/ppt/commentAuthors.xml" ContentType="${PML}.commentAuthors+xml"/>`)
+      this.pack.add('ppt/commentAuthors.xml', `${XML_HEAD}<p:cmAuthorLst ${NS}>${list}</p:cmAuthorLst>`, `${PML}.commentAuthors+xml`)
     }
-    this.files.set(
-      pres.path,
-      `${XML_HEAD}<p:presentation ${NS} saveSubsetFonts="1"><p:sldMasterIdLst>${masterIds}</p:sldMasterIdLst>${notesIds}` +
-        `${sldIds ? `<p:sldIdLst>${sldIds}</p:sldIdLst>` : ''}<p:sldSz cx="${cx}" cy="${cy}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
-    )
-    this.files.set(pres.relsPath, pres.relsXml())
-    this.files.set(
-      '_rels/.rels',
-      `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`,
-    )
-    for (const [name, bytes] of this.media.files) this.files.set(`ppt/media/${name}`, bytes)
-    this.files.set(
-      '[Content_Types].xml',
-      `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        `<Default Extension="xml" ContentType="application/xml"/>${this.media.contentTypes()}<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/>${this.overrides.join('')}</Types>`,
-    )
-    return writeZip(this.files, `${PML}.presentation`)
+    this.pack.addPart(pres, pmlPresentationXml({ masterIds, sldIds, cx, cy, notesIds }), `${PML}.presentation.main+xml`, true)
+    for (const [name, bytes] of this.media.files) this.pack.addMedia(`ppt/media/${name}`, bytes)
+    return this.pack.pack('ppt/presentation.xml', `${PML}.presentation`)
   }
 }
 

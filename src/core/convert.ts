@@ -8,9 +8,9 @@ import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
 import { displayEnd, findMath } from './math/scan'
+import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
-import { writeZip } from './zipwrite'
 
 /** rows as delimited text: a field is quoted when it holds the separator, a quote, a line break or outer spaces */
 export function toCsv(rows: string[][], sep = ','): string {
@@ -18,17 +18,8 @@ export function toCsv(rows: string[][], sep = ','): string {
   return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n'
 }
 
-// kept local: the writers that also define these are worker-side modules
-const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-
-const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const PKG_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
-const CT_RELS = '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
-
-const rootRels = (target: string) =>
-  `${XML}<Relationships xmlns="${PKG_REL}"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="${target}"/></Relationships>`
+const DOCX_MIME = `${WML_CT}.document`
+const XLSX_MIME = `${SML_CT}.sheet`
 
 // ---------------------------------------------------------------- CSV → XLSX
 
@@ -150,40 +141,27 @@ export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma 
     if (len > 9) cols += `<col min="${c + 1}" max="${c + 1}" width="${Math.min(60, len + 2)}" customWidth="1"/>`
   })
   const name = sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Sheet1'
-  const SS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-  const parts = new Map<string, string>([
-    [
-      '[Content_Types].xml',
-      `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${CT_RELS}` +
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
-    ],
-    ['_rels/.rels', rootRels('xl/workbook.xml')],
-    [
-      'xl/workbook.xml',
-      `${XML}<workbook xmlns="${SS}" xmlns:r="${REL}"><bookViews><workbookView/></bookViews><sheets><sheet name="${escAttr(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    ],
-    [
-      'xl/_rels/workbook.xml.rels',
-      `${XML}<Relationships xmlns="${PKG_REL}"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`,
-    ],
-    [
-      'xl/styles.xml',
-      `${XML}<styleSheet xmlns="${SS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>` +
-        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
-        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-        '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
-        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
-    ],
-    [
-      'xl/worksheets/sheet1.xml',
-      `${XML}<worksheet xmlns="${SS}" xmlns:r="${REL}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>` +
-        `${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData></worksheet>`,
-    ],
-  ])
-  return writeZip(parts, XLSX_MIME)
+  const pack = new OoxmlPack()
+  const wb = new Part('xl/workbook.xml')
+  wb.rel('worksheet', 'worksheets/sheet1.xml')
+  wb.rel('styles', 'styles.xml')
+  pack.addPart(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets><sheet name="${escAttr(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`, `${SML_CT}.sheet.main+xml`, true)
+  pack.add(
+    'xl/styles.xml',
+    `${XML}<styleSheet ${SML_NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>` +
+      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+    `${SML_CT}.styles+xml`,
+  )
+  pack.add(
+    'xl/worksheets/sheet1.xml',
+    `${XML}<worksheet ${SML_NS_R}><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData></worksheet>`,
+    `${SML_CT}.worksheet+xml`,
+  )
+  return pack.pack('xl/workbook.xml', XLSX_MIME)
 }
 
 // ---------------------------------------------------------------- text / Markdown → DOCX
@@ -814,31 +792,18 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
     links.map((u, k) => `<Relationship Id="rIdL${k + 1}" Type="${REL}/hyperlink" Target="${escAttr(u)}" TargetMode="External"/>`).join('') +
     media.map((m, k) => `<Relationship Id="rIdM${k + 1}" Type="${REL}/image" Target="media/${m.name}"/>`).join('') +
     '</Relationships>'
-  const parts = new Map<string, string | Uint8Array>([
-    [
-      '[Content_Types].xml',
-      `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${CT_RELS}` +
-        [...new Set(media.map((m) => m.name.slice(m.name.lastIndexOf('.') + 1)))].map((e) => `<Default Extension="${e}" ContentType="${PICTURE_TYPES[e]}"/>`).join('') +
-        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
-        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
-        '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>',
-    ],
-    ['_rels/.rels', rootRels('word/document.xml')],
-    ['word/_rels/document.xml.rels', rels],
-    ['word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${math}><w:body>${body}${sect}</w:body></w:document>`],
-    ['word/styles.xml', styles],
-    ['word/numbering.xml', numberingXml(nums)],
-    ...media.map((m) => [`word/media/${m.name}`, m.data] as [string, string | Uint8Array]),
-  ])
-  return writeZip(parts, DOCX_MIME)
+  const pack = new OoxmlPack()
+  pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${math}><w:body>${body}${sect}</w:body></w:document>`, `${WML_CT}.document.main+xml`)
+  pack.add('word/_rels/document.xml.rels', rels)
+  pack.add('word/styles.xml', styles, `${WML_CT}.styles+xml`)
+  pack.add('word/numbering.xml', numberingXml(nums), `${WML_CT}.numbering+xml`)
+  for (const m of media) pack.addMedia(`word/media/${m.name}`, m.data)
+  return pack.pack('word/document.xml', DOCX_MIME)
 }
 
 // ---------------------------------------------------------------- blank presentation
 
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
-const NS_P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
-const PNS = `xmlns:a="${NS_A}" xmlns:r="${REL}" xmlns:p="${NS_P}"`
-const GRP = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>'
 
 /** placeholder shape; `xfrm` [x, y, w, h] in EMU (omitted: inherited), `body` extra txBody content */
 function ph(id: number, name: string, type: string | null, idx: number | null, xfrm?: number[], body = '<a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p>'): string {
@@ -874,60 +839,50 @@ const lvl = (n: number, sz: number, bullet: boolean) =>
 export function blankPptx(): Promise<Blob> {
   const W = 12192000
   const H = 6858000
-  const master =
-    `${XML}<p:sldMaster ${PNS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}` +
-    ph(2, 'Title Placeholder 1', 'title', null, [838200, 365125, 10515600, 1325563], '<a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p>') +
-    ph(3, 'Text Placeholder 2', 'body', 1, [838200, 1825625, 10515600, 4351338]) +
-    '</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
-    '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/><p:sldLayoutId id="2147483650" r:id="rId2"/><p:sldLayoutId id="2147483651" r:id="rId3"/></p:sldLayoutIdLst>' +
-    '<p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:buNone/><a:defRPr sz="4400" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>' +
-    `<p:bodyStyle>${lvl(1, 2800, true)}${lvl(2, 2400, true)}${lvl(3, 2000, true)}${lvl(4, 1800, true)}${lvl(5, 1800, true)}</p:bodyStyle>` +
-    `<p:otherStyle>${lvl(1, 1800, false)}</p:otherStyle></p:txStyles></p:sldMaster>`
-  const layout = (type: string, name: string, shapes: string) =>
-    `${XML}<p:sldLayout ${PNS} type="${type}" preserve="1"><p:cSld name="${name}"><p:spTree>${GRP}${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`
-  const center = (sz: number, anchor: string) => `<a:bodyPr anchor="${anchor}"/><a:lstStyle><a:lvl1pPr algn="ctr"><a:buNone/><a:defRPr sz="${sz}"/></a:lvl1pPr></a:lstStyle><a:p><a:endParaRPr lang="en-US"/></a:p>`
-  const titleLayout = layout(
-    'title',
-    'Title Slide',
-    ph(2, 'Title 1', 'ctrTitle', null, [1524000, 1122363, 9144000, 2387600], center(6000, 'b')) + ph(3, 'Subtitle 2', 'subTitle', 1, [1524000, 3602038, 9144000, 1655762], center(2400, 't')),
+  const pack = new OoxmlPack()
+  const master = new Part('ppt/slideMasters/slideMaster1.xml')
+  const layoutIds = [1, 2, 3].map((n) => `<p:sldLayoutId id="${2147483648 + n}" r:id="${master.rel('slideLayout', `../slideLayouts/slideLayout${n}.xml`)}"/>`).join('')
+  master.rel('theme', '../theme/theme1.xml')
+  pack.addPart(
+    master,
+    pmlMasterXml({
+      bg: '<p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>',
+      shapes:
+        ph(2, 'Title Placeholder 1', 'title', null, [838200, 365125, 10515600, 1325563], '<a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p>') +
+        ph(3, 'Text Placeholder 2', 'body', 1, [838200, 1825625, 10515600, 4351338]),
+      layoutIds,
+      txStyles:
+        '<p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:buNone/><a:defRPr sz="4400" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>' +
+        `<p:bodyStyle>${lvl(1, 2800, true)}${lvl(2, 2400, true)}${lvl(3, 2000, true)}${lvl(4, 1800, true)}${lvl(5, 1800, true)}</p:bodyStyle>` +
+        `<p:otherStyle>${lvl(1, 1800, false)}</p:otherStyle></p:txStyles>`,
+    }),
+    `${PML_CT}.slideMaster+xml`,
+    true,
   )
-  const slide =
-    `${XML}<p:sld ${PNS}><p:cSld><p:spTree>${GRP}` +
-    ph(2, 'Title 1', 'ctrTitle', null) +
-    ph(3, 'Subtitle 2', 'subTitle', 1) +
-    '</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'
-  const rel = (id: number, type: string, target: string) => `<Relationship Id="rId${id}" Type="${REL}/${type}" Target="${target}"/>`
-  const rels = (...r: string[]) => `${XML}<Relationships xmlns="${PKG_REL}">${r.join('')}</Relationships>`
-  const PML = 'application/vnd.openxmlformats-officedocument.presentationml'
-  const parts = new Map<string, string>([
-    [
-      '[Content_Types].xml',
-      `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">${CT_RELS}` +
-        `<Override PartName="/ppt/presentation.xml" ContentType="${PML}.presentation.main+xml"/>` +
-        `<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="${PML}.slideMaster+xml"/>` +
-        [1, 2, 3].map((n) => `<Override PartName="/ppt/slideLayouts/slideLayout${n}.xml" ContentType="${PML}.slideLayout+xml"/>`).join('') +
-        `<Override PartName="/ppt/slides/slide1.xml" ContentType="${PML}.slide+xml"/>` +
-        '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>',
-    ],
-    ['_rels/.rels', rootRels('ppt/presentation.xml')],
-    [
-      'ppt/presentation.xml',
-      `${XML}<p:presentation ${PNS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>` +
-        `<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst><p:sldSz cx="${W}" cy="${H}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`,
-    ],
-    ['ppt/_rels/presentation.xml.rels', rels(rel(1, 'slideMaster', 'slideMasters/slideMaster1.xml'), rel(2, 'slide', 'slides/slide1.xml'), rel(3, 'theme', 'theme/theme1.xml'))],
-    ['ppt/slideMasters/slideMaster1.xml', master],
-    [
-      'ppt/slideMasters/_rels/slideMaster1.xml.rels',
-      rels(rel(1, 'slideLayout', '../slideLayouts/slideLayout1.xml'), rel(2, 'slideLayout', '../slideLayouts/slideLayout2.xml'), rel(3, 'slideLayout', '../slideLayouts/slideLayout3.xml'), rel(4, 'theme', '../theme/theme1.xml')),
-    ],
-    ['ppt/slideLayouts/slideLayout1.xml', titleLayout],
-    ['ppt/slideLayouts/slideLayout2.xml', layout('obj', 'Title and Content', ph(2, 'Title 1', 'title', null) + ph(3, 'Content Placeholder 2', null, 1))],
-    ['ppt/slideLayouts/slideLayout3.xml', layout('blank', 'Blank', '')],
-    ...[1, 2, 3].map((n) => [`ppt/slideLayouts/_rels/slideLayout${n}.xml.rels`, rels(rel(1, 'slideMaster', '../slideMasters/slideMaster1.xml'))] as [string, string]),
-    ['ppt/slides/slide1.xml', slide],
-    ['ppt/slides/_rels/slide1.xml.rels', rels(rel(1, 'slideLayout', '../slideLayouts/slideLayout1.xml'))],
-    ['ppt/theme/theme1.xml', THEME],
-  ])
-  return writeZip(parts, 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+  const center = (sz: number, anchor: string) => `<a:bodyPr anchor="${anchor}"/><a:lstStyle><a:lvl1pPr algn="ctr"><a:buNone/><a:defRPr sz="${sz}"/></a:lvl1pPr></a:lstStyle><a:p><a:endParaRPr lang="en-US"/></a:p>`
+  const layouts: [string, string, string][] = [
+    ['title', 'Title Slide', ph(2, 'Title 1', 'ctrTitle', null, [1524000, 1122363, 9144000, 2387600], center(6000, 'b')) + ph(3, 'Subtitle 2', 'subTitle', 1, [1524000, 3602038, 9144000, 1655762], center(2400, 't'))],
+    ['obj', 'Title and Content', ph(2, 'Title 1', 'title', null) + ph(3, 'Content Placeholder 2', null, 1)],
+    ['blank', 'Blank', ''],
+  ]
+  layouts.forEach(([type, name, shapes], i) => {
+    const lp = new Part(`ppt/slideLayouts/slideLayout${i + 1}.xml`)
+    lp.rel('slideMaster', '../slideMasters/slideMaster1.xml')
+    pack.addPart(lp, pmlLayoutXml(shapes, { type, name }), `${PML_CT}.slideLayout+xml`, true)
+  })
+  const slide = new Part('ppt/slides/slide1.xml')
+  slide.rel('slideLayout', '../slideLayouts/slideLayout1.xml')
+  pack.addPart(slide, pmlSlideXml(ph(2, 'Title 1', 'ctrTitle', null) + ph(3, 'Subtitle 2', 'subTitle', 1)), `${PML_CT}.slide+xml`, true)
+  pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
+  const pres = new Part('ppt/presentation.xml')
+  const mRid = pres.rel('slideMaster', 'slideMasters/slideMaster1.xml')
+  const sRid = pres.rel('slide', 'slides/slide1.xml')
+  pres.rel('theme', 'theme/theme1.xml')
+  pack.addPart(
+    pres,
+    pmlPresentationXml({ masterIds: `<p:sldMasterId id="2147483648" r:id="${mRid}"/>`, sldIds: `<p:sldId id="256" r:id="${sRid}"/>`, cx: W, cy: H }),
+    `${PML_CT}.presentation.main+xml`,
+    true,
+  )
+  return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
 }

@@ -270,28 +270,19 @@ const newTc = (): Tc => ({ hm: 0, vm: 0, va: 0, vertical: false, brc: [], pad: [
 
 /** bytes of a sprm's operand (variable operands include their size field) */
 function operandLen(op: number, b: Bytes, p: number): number {
-  switch (op >> 13) {
-    case 0:
-    case 1:
-      return 1
-    case 2:
-    case 4:
-    case 5:
-      return 2
-    case 3:
-      return 4
-    case 7:
-      return 3
-    default:
-      if (op === 0xd608 || op === 0xd606) return 1 + Math.max(1, b.u16(p))
-      if (op === 0xc615) {
-        const cb = b.u8(p)
-        if (cb !== 255) return 1 + cb
-        const del = b.u8(p + 1)
-        return 1 + 2 + 4 * del + 3 * b.u8(p + 2 + 4 * del)
-      }
-      return 1 + b.u8(p)
+  const spra = op >> 13
+  if (spra <= 1) return 1
+  if (spra === 2 || spra === 4 || spra === 5) return 2
+  if (spra === 3) return 4
+  if (spra === 7) return 3
+  if (op === 0xd608 || op === 0xd606) return 1 + Math.max(1, b.u16(p))
+  if (op === 0xc615) {
+    const cb = b.u8(p)
+    if (cb !== 255) return 1 + cb
+    const del = b.u8(p + 1)
+    return 3 + 4 * del + 3 * b.u8(p + 2 + 4 * del)
   }
+  return 1 + b.u8(p)
 }
 
 /** Calls `fn` for each sprm of a grpprl (opcode, the bytes, the operand's offset). Stops at a truncated one. */
@@ -326,26 +317,53 @@ export interface ChpContext {
   charStyle(istd: number): Partial<Chp> | undefined
 }
 
+type OpKind = 'b' | 't' | 'u8' | 'u16' | 'i16' | 'u32' | 'i32' | 'brc80' | 'brc' | 'cv' | 'shd80' | 'shd'
+type OpTable<T> = Record<number, [keyof T, OpKind]>
+
+const READ_OP: Record<OpKind, (b: Bytes, p: number, base?: unknown) => unknown> = {
+  b: (b, p) => !!b.u8(p),
+  t: (b, p, base) => toggle(b.u8(p), !!base),
+  u8: (b, p) => b.u8(p),
+  u16: (b, p) => b.u16(p),
+  i16: (b, p) => b.i16(p),
+  u32: (b, p) => b.u32(p),
+  i32: (b, p) => b.i32(p),
+  brc80: (b, p) => brc80(b, p),
+  brc: (b, p) => brc(b, p + 1),
+  cv: (b, p) => cv(b, p),
+  shd80: (b, p) => shd80(b.u16(p)),
+  shd: (b, p) => shd(b, p + 1),
+}
+
+function applySimple<T>(obj: T, op: number, b: Bytes, p: number, tbl: OpTable<T>, base?: T): boolean {
+  const e = tbl[op]
+  if (!e) return false
+  ;(obj as Record<string, unknown>)[e[0] as string] = READ_OP[e[1]](b, p, base?.[e[0]])
+  return true
+}
+
+const CHP_OPS: OpTable<Chp> = {
+  0x0800: ['rmDel', 'b'], 0x0801: ['rmIns', 'b'], 0x0802: ['fldVanish', 'b'], 0x6a03: ['pic', 'u32'], 0x4804: ['ibst', 'u16'],
+  0x6805: ['dttm', 'u32'], 0x0806: ['data', 'b'], 0x080a: ['ole2', 'b'], 0x2a0c: ['hl', 'u8'], 0x0811: ['webHidden', 't'],
+  0x0818: ['specVanish', 'b'], 0x2a34: ['kcd', 'u8'], 0x0835: ['b', 't'], 0x0836: ['i', 't'], 0x0837: ['strike', 't'],
+  0x0838: ['outline', 't'], 0x0839: ['shadow', 't'], 0x083a: ['smallCaps', 't'], 0x083b: ['caps', 't'], 0x083c: ['vanish', 't'],
+  0x2a3e: ['kul', 'u8'], 0x8840: ['space', 'i16'], 0x4845: ['pos', 'i16'], 0x2a48: ['iss', 'u8'], 0x484b: ['kern', 'u16'],
+  0x4a4f: ['f0', 'u16'], 0x4a50: ['f1', 'u16'], 0x4a51: ['f2', 'u16'], 0x4852: ['scale', 'u16'], 0x2a53: ['dstrike', 't'],
+  0x0854: ['imprint', 't'], 0x0855: ['spec', 'b'], 0x0856: ['obj', 'b'], 0x0858: ['emboss', 't'], 0x085a: ['rtl', 'b'],
+  0x085c: ['bCs', 't'], 0x085d: ['iCs', 't'], 0x4a5e: ['fBi', 'u16'], 0x4863: ['ibstDel', 'u16'], 0x6864: ['dttmDel', 'u32'],
+  0x6865: ['brc', 'brc80'], 0x4866: ['shd', 'shd80'], 0x6870: ['color', 'cv'], 0xca71: ['shd', 'shd'], 0xca72: ['brc', 'brc'],
+  0x0875: ['noProof', 't'], 0x6877: ['cvUl', 'cv'],
+}
+
 /**
  * Applies the character sprms of a grpprl. `c` may be partial (a style's own properties); `style` holds the values
  * toggles flip (the styles' properties).
  */
 export function applyChp(c: Chp, g: Uint8Array, style: Chp, ctx?: ChpContext): void {
   eachSprm(g, (op, b, p) => {
-    if (sgc(op) !== 2) return
+    if (sgc(op) !== 2 || applySimple(c, op, b, p, CHP_OPS, style)) return
     switch (op) {
-      case 0x0800: c.rmDel = !!b.u8(p); break
-      case 0x0801: c.rmIns = !!b.u8(p); break
-      case 0x0802: c.fldVanish = !!b.u8(p); break
-      case 0x6a03: c.pic = b.u32(p); break
-      case 0x4804: c.ibst = b.u16(p); break
-      case 0x6805: c.dttm = b.u32(p); break
-      case 0x0806: c.data = !!b.u8(p); break
       case 0x6a09: c.symFtc = b.u16(p); c.sym = b.u16(p + 2); break
-      case 0x080a: c.ole2 = !!b.u8(p); break
-      case 0x2a0c: c.hl = b.u8(p); break
-      case 0x0811: c.webHidden = toggle(b.u8(p), style.webHidden); break
-      case 0x0818: c.specVanish = !!b.u8(p); break
       case 0x4a30: {
         const istd = b.u16(p)
         c.istd = istd
@@ -364,47 +382,11 @@ export function applyChp(c: Chp, g: Uint8Array, style: Chp, ctx?: ChpContext): v
           style = ctx.para
         }
         break
-      case 0x2a34: c.kcd = b.u8(p); break
-      case 0x0835: c.b = toggle(b.u8(p), style.b); break
-      case 0x0836: c.i = toggle(b.u8(p), style.i); break
-      case 0x0837: c.strike = toggle(b.u8(p), style.strike); break
-      case 0x0838: c.outline = toggle(b.u8(p), style.outline); break
-      case 0x0839: c.shadow = toggle(b.u8(p), style.shadow); break
-      case 0x083a: c.smallCaps = toggle(b.u8(p), style.smallCaps); break
-      case 0x083b: c.caps = toggle(b.u8(p), style.caps); break
-      case 0x083c: c.vanish = toggle(b.u8(p), style.vanish); break
-      case 0x2a3e: c.kul = b.u8(p); break
-      case 0x8840: c.space = b.i16(p); break
       case 0x2a42: c.color = ico(b.u8(p)); break
       case 0x4a43: c.hps = Math.max(2, b.u16(p)); break
       case 0x2a44: c.hps = Math.max(2, (c.hps ?? 20) + (((b.u8(p) << 24) >> 24) * 2)); break
-      case 0x4845: c.pos = b.i16(p); break
-      case 0x2a48: c.iss = b.u8(p); break
-      case 0x484b: c.kern = b.u16(p); break
-      case 0x4a4f: c.f0 = b.u16(p); break
-      case 0x4a50: c.f1 = b.u16(p); break
-      case 0x4a51: c.f2 = b.u16(p); break
       case 0x4a3d: c.f0 = c.f2 = b.u16(p); break
-      case 0x4852: c.scale = b.u16(p); break
-      case 0x2a53: c.dstrike = toggle(b.u8(p), style.dstrike); break
-      case 0x0854: c.imprint = toggle(b.u8(p), style.imprint); break
-      case 0x0855: c.spec = !!b.u8(p); break
-      case 0x0856: c.obj = !!b.u8(p); break
-      case 0x0858: c.emboss = toggle(b.u8(p), style.emboss); break
-      case 0x085a: c.rtl = !!b.u8(p); break
-      case 0x085c: c.bCs = toggle(b.u8(p), style.bCs); break
-      case 0x085d: c.iCs = toggle(b.u8(p), style.iCs); break
-      case 0x4a5e: c.fBi = b.u16(p); break
       case 0x4a61: c.hpsBi = Math.max(2, b.u16(p)); break
-      case 0x4863: c.ibstDel = b.u16(p); break
-      case 0x6864: c.dttmDel = b.u32(p); break
-      case 0x6865: c.brc = brc80(b, p); break
-      case 0x4866: c.shd = shd80(b.u16(p)); break
-      case 0x6870: c.color = cv(b, p); break
-      case 0xca71: c.shd = shd(b, p + 1); break
-      case 0xca72: c.brc = brc(b, p + 1); break
-      case 0x0875: c.noProof = toggle(b.u8(p), style.noProof); break
-      case 0x6877: c.cvUl = cv(b, p); break
     }
   })
 }
@@ -434,31 +416,33 @@ function chgTabs(tabs: Tab[], b: Bytes, p: number, close: boolean): Tab[] {
   return [...out, ...add].sort((x, y) => x.pos - y.pos)
 }
 
+const PAP_OPS: OpTable<Pap> = {
+  0x4600: ['istd', 'u16'], 0x2403: ['jc', 'u8'], 0x2461: ['jc', 'u8'], 0x2405: ['keep', 'b'], 0x2406: ['keepNext', 'b'],
+  0x2407: ['pbb', 'b'], 0x460b: ['ilfo', 'i16'], 0x240c: ['noLnn', 'b'], 0x840e: ['right', 'i16'], 0x845d: ['right', 'i16'],
+  0x840f: ['left', 'i16'], 0x845e: ['left', 'i16'], 0x8411: ['first', 'i16'], 0x8460: ['first', 'i16'],
+  0xa413: ['before', 'u16'], 0xa414: ['after', 'u16'], 0x2416: ['inTable', 'b'], 0x8418: ['xAbs', 'i16'], 0x8419: ['yAbs', 'i16'],
+  0x841a: ['wAbs', 'i16'], 0x442b: ['hAbs', 'u16'], 0x2423: ['wr', 'u8'], 0x842f: ['fromX', 'i16'], 0x842e: ['fromY', 'i16'],
+  0x2417: ['ttp', 'b'], 0x6424: ['bTop', 'brc80'], 0x6425: ['bLeft', 'brc80'], 0x6426: ['bBottom', 'brc80'],
+  0x6427: ['bRight', 'brc80'], 0x6428: ['bBetween', 'brc80'], 0x6629: ['bBar', 'brc80'], 0x242a: ['noHyph', 'b'],
+  0x442d: ['shd', 'shd80'], 0x2431: ['widow', 'b'], 0x2640: ['outLvl', 'u8'], 0x2441: ['bidi', 'b'], 0x6649: ['itap', 'i32'],
+  0x244b: ['innerCell', 'b'], 0x244c: ['innerTtp', 'b'], 0xc64d: ['shd', 'shd'], 0xc64e: ['bTop', 'brc'],
+  0xc64f: ['bLeft', 'brc'], 0xc650: ['bBottom', 'brc'], 0xc651: ['bRight', 'brc'], 0xc652: ['bBetween', 'brc'],
+  0xc653: ['bBar', 'brc'], 0x245b: ['beforeAuto', 'b'], 0x245c: ['afterAuto', 'b'], 0x246d: ['ctxSp', 'b'], 0x2470: ['mirror', 'b'],
+}
+
 /** Applies the paragraph sprms of a grpprl. */
 export function applyPap(a: Pap, g: Uint8Array): void {
   eachSprm(g, (op, b, p) => {
-    if (sgc(op) !== 1) return
+    if (sgc(op) !== 1 || applySimple(a, op, b, p, PAP_OPS)) return
     switch (op) {
-      case 0x4600: a.istd = b.u16(p); break
       case 0x2602: a.ilvl = Math.max(0, Math.min(8, a.ilvl + ((b.u8(p) << 24) >> 24))); break
-      case 0x2403:
-      case 0x2461: a.jc = b.u8(p); break
-      case 0x2405: a.keep = !!b.u8(p); break
-      case 0x2406: a.keepNext = !!b.u8(p); break
-      case 0x2407: a.pbb = !!b.u8(p); break
       case 0x260a: a.ilvl = Math.min(8, b.u8(p)); break
-      case 0x460b: a.ilfo = b.i16(p); break
-      case 0x240c: a.noLnn = !!b.u8(p); break
       case 0xc60d: a.tabs = chgTabs(a.tabs, b, p, false); break
       case 0xc615: a.tabs = chgTabs(a.tabs, b, p, true); break
-      case 0x840e:
-      case 0x845d: a.right = b.i16(p); break
-      case 0x840f:
-      case 0x845e: a.left = b.i16(p); break
       case 0x4610:
-      case 0x465f: a.left = Math.max(0, a.left + b.i16(p)); break
-      case 0x8411:
-      case 0x8460: a.first = b.i16(p); break
+      case 0x465f:
+        a.left = Math.max(0, a.left + b.i16(p))
+        break
       case 0x6412: {
         const v = b.i16(p)
         a.lineMult = !!b.i16(p + 2)
@@ -470,44 +454,8 @@ export function applyPap(a: Pap, g: Uint8Array): void {
         }
         break
       }
-      case 0xa413: a.before = b.u16(p); break
-      case 0xa414: a.after = b.u16(p); break
-      case 0x2416: a.inTable = !!b.u8(p); break
       case 0x261b: a.pc = b.u8(p) | 0x100; break
-      case 0x8418: a.xAbs = b.i16(p); break
-      case 0x8419: a.yAbs = b.i16(p); break
-      case 0x841a: a.wAbs = b.i16(p); break
-      case 0x442b: a.hAbs = b.u16(p); break
-      case 0x2423: a.wr = b.u8(p); break
-      case 0x842f: a.fromX = b.i16(p); break
-      case 0x842e: a.fromY = b.i16(p); break
-      case 0x2417: a.ttp = !!b.u8(p); break
-      case 0x6424: a.bTop = brc80(b, p); break
-      case 0x6425: a.bLeft = brc80(b, p); break
-      case 0x6426: a.bBottom = brc80(b, p); break
-      case 0x6427: a.bRight = brc80(b, p); break
-      case 0x6428: a.bBetween = brc80(b, p); break
-      case 0x6629: a.bBar = brc80(b, p); break
-      case 0x242a: a.noHyph = !!b.u8(p); break
-      case 0x442d: a.shd = shd80(b.u16(p)); break
-      case 0x2431: a.widow = !!b.u8(p); break
-      case 0x2640: a.outLvl = b.u8(p); break
-      case 0x2441: a.bidi = !!b.u8(p); break
-      case 0x6649: a.itap = b.i32(p); break
       case 0x664a: a.itap = Math.max(0, a.itap + b.i32(p)); break
-      case 0x244b: a.innerCell = !!b.u8(p); break
-      case 0x244c: a.innerTtp = !!b.u8(p); break
-      case 0xc64d: a.shd = shd(b, p + 1); break
-      case 0xc64e: a.bTop = brc(b, p + 1); break
-      case 0xc64f: a.bLeft = brc(b, p + 1); break
-      case 0xc650: a.bBottom = brc(b, p + 1); break
-      case 0xc651: a.bRight = brc(b, p + 1); break
-      case 0xc652: a.bBetween = brc(b, p + 1); break
-      case 0xc653: a.bBar = brc(b, p + 1); break
-      case 0x245b: a.beforeAuto = !!b.u8(p); break
-      case 0x245c: a.afterAuto = !!b.u8(p); break
-      case 0x246d: a.ctxSp = !!b.u8(p); break
-      case 0x2470: a.mirror = !!b.u8(p); break
     }
   })
 }
@@ -691,58 +639,26 @@ export function applyTap(t: Tap, g: Uint8Array): void {
 
 // ---------------------------------------------------------------- section sprms
 
+const SEP_OPS: OpTable<Sep> = {
+  0x3005: ['evenly', 'b'], 0x3009: ['bkc', 'u8'], 0x300a: ['titlePg', 'b'], 0x300e: ['nfcPgn', 'u8'], 0x3011: ['pgnRestart', 'b'],
+  0x3013: ['lnc', 'u8'], 0x5015: ['lnnMod', 'u16'], 0x9016: ['dxaLnn', 'i16'], 0xb017: ['hdrTop', 'u16'], 0xb018: ['hdrBottom', 'u16'],
+  0x3019: ['lBetween', 'b'], 0x301a: ['vjc', 'u8'], 0x501b: ['lnnMin', 'u16'], 0x501c: ['pgnStart', 'u16'], 0x7044: ['pgnStart', 'u32'],
+  0xb01f: ['w', 'u16'], 0xb020: ['h', 'u16'], 0xb021: ['left', 'u16'], 0xb022: ['right', 'u16'], 0x9023: ['top', 'i16'],
+  0x9024: ['bottom', 'i16'], 0xb025: ['gutter', 'u16'], 0x3228: ['bidi', 'b'], 0x322a: ['rtlGutter', 'b'], 0x522f: ['pgbProp', 'u16'],
+}
+
 /** Applies the section sprms of a SEPX grpprl. */
 export function applySep(s: Sep, g: Uint8Array): void {
   eachSprm(g, (op, b, p) => {
-    if (sgc(op) !== 4) return
-    switch (op) {
-      case 0xf203: {
-        const k = b.u8(p)
-        s.colW.set(k, { ...s.colW.get(k), w: b.u16(p + 1) })
-        break
-      }
-      case 0xf204: {
-        const k = b.u8(p)
-        s.colW.set(k, { ...s.colW.get(k), sp: b.u16(p + 1) })
-        break
-      }
-      case 0x3005: s.evenly = !!b.u8(p); break
-      case 0x3009: s.bkc = b.u8(p); break
-      case 0x300a: s.titlePg = !!b.u8(p); break
-      case 0x500b: s.cols = Math.max(1, Math.min(45, b.u16(p) + 1)); break
-      case 0x900c: s.colSpace = Math.max(0, b.i16(p)); break
-      case 0x300e: s.nfcPgn = b.u8(p); break
-      case 0x3011: s.pgnRestart = !!b.u8(p); break
-      case 0x3013: s.lnc = b.u8(p); break
-      case 0x5015: s.lnnMod = b.u16(p); break
-      case 0x9016: s.dxaLnn = b.i16(p); break
-      case 0xb017: s.hdrTop = b.u16(p); break
-      case 0xb018: s.hdrBottom = b.u16(p); break
-      case 0x3019: s.lBetween = !!b.u8(p); break
-      case 0x301a: s.vjc = b.u8(p); break
-      case 0x501b: s.lnnMin = b.u16(p); break
-      case 0x501c: s.pgnStart = b.u16(p); break
-      case 0x7044: s.pgnStart = b.u32(p); break
-      case 0x301d: s.landscape = b.u8(p) === 2; break
-      case 0xb01f: s.w = b.u16(p); break
-      case 0xb020: s.h = b.u16(p); break
-      case 0xb021: s.left = b.u16(p); break
-      case 0xb022: s.right = b.u16(p); break
-      case 0x9023: s.top = b.i16(p); break
-      case 0x9024: s.bottom = b.i16(p); break
-      case 0xb025: s.gutter = b.u16(p); break
-      case 0x3228: s.bidi = !!b.u8(p); break
-      case 0x322a: s.rtlGutter = !!b.u8(p); break
-      case 0x702b:
-      case 0x702c:
-      case 0x702d:
-      case 0x702e: s.pgBrc[op - 0x702b] = brc80(b, p); break
-      case 0xd234:
-      case 0xd235:
-      case 0xd236:
-      case 0xd237: s.pgBrc[op - 0xd234] = brc(b, p + 1); break
-      case 0x522f: s.pgbProp = b.u16(p); break
-    }
+    if (sgc(op) !== 4 || applySimple(s, op, b, p, SEP_OPS)) return
+    if (op === 0xf203 || op === 0xf204) {
+      const k = b.u8(p)
+      s.colW.set(k, { ...s.colW.get(k), [op === 0xf203 ? 'w' : 'sp']: b.u16(p + 1) })
+    } else if (op === 0x500b) s.cols = Math.max(1, Math.min(45, b.u16(p) + 1))
+    else if (op === 0x900c) s.colSpace = Math.max(0, b.i16(p))
+    else if (op === 0x301d) s.landscape = b.u8(p) === 2
+    else if (op >= 0x702b && op <= 0x702e) s.pgBrc[op - 0x702b] = brc80(b, p)
+    else if (op >= 0xd234 && op <= 0xd237) s.pgBrc[op - 0xd234] = brc(b, p + 1)
   })
 }
 

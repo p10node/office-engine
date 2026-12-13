@@ -1,4 +1,5 @@
 /** The page setup, view settings and comment shapes of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
+import { dict } from '../../dict'
 import { escText } from '../../raw'
 import { child, children, textContent, toPt, type OdfStyles, type ONode } from './common'
 
@@ -31,37 +32,16 @@ export function viewSettings(root: ONode | undefined) {
   return { tables, global }
 }
 
+const HF_CODE: Record<string, string> = dict({
+  'text:page-number': '&P', 'text:page-count': '&N', 'text:sheet-name': '&A', 'text:title': '&F', 'text:file-name': '&F',
+  'text:date': '&D', 'text:time': '&T', 'text:tab': ' ', 'text:line-break': '\n',
+})
+
 /** header / footer text with Excel's codes (&P page, &N pages, &A sheet, &F file, &D date, &T time) */
 function hfText(n: ONode): string {
-  const walk = (x: ONode | string): string => {
-    if (typeof x === 'string') return x.replace(/&/g, '&&')
-    switch (x.name) {
-      case 'text:page-number':
-        return '&P'
-      case 'text:page-count':
-        return '&N'
-      case 'text:sheet-name':
-        return '&A'
-      case 'text:title':
-      case 'text:file-name':
-        return '&F'
-      case 'text:date':
-        return '&D'
-      case 'text:time':
-        return '&T'
-      case 'text:s':
-        return ' '.repeat(Math.min(rep(x.attrs['text:c']), 100))
-      case 'text:tab':
-        return ' '
-      case 'text:line-break':
-        return '\n'
-    }
-    return x.kids.map(walk).join('')
-  }
-  return children(n)
-    .filter((p) => p.name === 'text:p' || p.name === 'text:h')
-    .map(walk)
-    .join('\n')
+  const walk = (x: ONode | string): string =>
+    typeof x === 'string' ? x.replace(/&/g, '&&') : x.name === 'text:s' ? ' '.repeat(Math.min(rep(x.attrs['text:c']), 100)) : HF_CODE[x.name] ?? x.kids.map(walk).join('')
+  return children(n).filter((p) => p.name === 'text:p' || p.name === 'text:h').map(walk).join('\n')
 }
 
 function headerFooter(n: ONode | undefined): string {
@@ -160,25 +140,5 @@ export function pageSetup(st: OdfStyles, master: string | undefined): { xml: str
 }
 
 /** the VML shapes Excel shows notes with */
-export function vmlNotes(notes: { r: number; c: number; shown: boolean }[], block: number): string {
-  const blocks = Array.from({ length: Math.ceil((notes.length + 1) / 1024) }, (_, i) => block + i).join(',')
-  const shapes = notes
-    .map(({ r, c, shown }, i) => {
-      const id = block * 1024 + i + 1
-      return (
-        `<v:shape id="_x0000_s${id}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:${shown ? 'visible' : 'hidden'}" fillcolor="#ffffe1" o:insetmode="auto">` +
-        `<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/>` +
-        `<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>` +
-        `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${c + 1}, 15, ${r}, 2, ${c + 3}, 15, ${r + 4}, 16</x:Anchor>` +
-        `<x:AutoFill>False</x:AutoFill><x:Row>${r}</x:Row><x:Column>${c}</x:Column>${shown ? '<x:Visible/>' : ''}</x:ClientData></v:shape>`
-      )
-    })
-    .join('')
-  return (
-    `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
-    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${blocks}"/></o:shapelayout>` +
-    `<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>` +
-    `${shapes}</xml>`
-  )
-}
+export { smlVmlNotes as vmlNotes } from '../../ooxml'
 
