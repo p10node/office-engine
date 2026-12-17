@@ -251,6 +251,8 @@ export interface GenState {
    * model): the main stream draws what it drew before.
    */
   more?: Rng
+  /** the wider families are on (`FuzzOptions.wide`) */
+  wide?: boolean
 }
 
 export interface Sentinel {
@@ -360,8 +362,36 @@ const WORDS = ['red', 'green', 'blue', 'x', 'y', 'z', 'q1', 'q2']
 /** the worksheet parts: sheet index → saved path (the sheets are never added, removed or moved) */
 const sheetPath = (i: number) => `xl/worksheets/sheet${i + 1}.xml`
 
+/** an action of the wider families of a workbook (`FuzzOptions.wide`), drawn from their own stream */
+function xlsxWide(r: Rng, g: GenState): Action {
+  const fam = (['sheetAdd', 'sheetDup', 'sheetMove', 'sheetDel', 'reply', 'reply', 'fill', 'clear', 'replace', 'gridlines'] as const)[r.int(10)]
+  const sheet = r.int(2)
+  const n = ++g.uid
+  switch (fam) {
+    case 'sheetAdd':
+      return { fam, name: `New${n}`, after: r.int(4) - 1 }
+    case 'sheetDup':
+    case 'sheetDel':
+      return { fam, pick: r.int(8) }
+    case 'sheetMove':
+      return { fam, from: r.int(8), to: r.int(8) }
+    case 'reply':
+      // (to a thread that may be there or not, by an id two replicas may take at once; resolving its thread at times)
+      return { fam, cid: `cm${r.int(4)}`, rid: `rp${r.int(3)}`, text: r.chance(0.2) ? null : `reply ${n} by ${g.who}`, done: r.chance(0.3) }
+    case 'fill':
+      return { fam, sheet, range: area(r, 4, 2), dir: r.pick(['down', 'right'] as const), series: r.chance(0.4) }
+    case 'clear':
+      return { fam, sheet, range: area(r, 2, 2) }
+    case 'replace':
+      return { fam, sheet, query: r.pick(['a', 'e', '1', 'x']), by: r.pick(['', 'o', 'zz', '7']) }
+    case 'gridlines':
+      return { fam, sheet, show: r.chance(0.5) }
+  }
+}
+
 function xlsxGen(rng: Rng, g: GenState): Action | null {
   const who = g.who
+  if (g.wide && (g.more ??= new Rng(g.seed * 9973 + 17)).chance(0.14)) return xlsxWide(g.more, g)
   const sheet = rng.int(2)
   // weights: [family name, weight]
   const fams: [string, number][] = [
@@ -562,7 +592,8 @@ async function xlsxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       await c.call('xlsx.redo')
       return 'redo'
     case 'comment': {
-      const path = sheetPath(s)
+      // (the part of the sheet that is at that place now: `sheetPath(s)` while the list of sheets is as the file has it)
+      const path = meta()[s].path
       const cm: DocComment | null =
         a.text === null
           ? null
@@ -570,6 +601,51 @@ async function xlsxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       await c.call('comments.set', a.cid as string, cm)
       return `comment ${a.cid} ${cm ? JSON.stringify(cm.text) : 'delete'} @${cellName(a.r as number, a.c as number)}`
     }
+    case 'sheetAdd': {
+      await c.call('xlsx.bookOp', { op: 'add', name: a.name as string, ...((a.after as number) >= 0 ? { after: Math.min(a.after as number, meta().length - 1) } : {}) })
+      return `sheet added: ${a.name}`
+    }
+    case 'sheetDup': {
+      const i = (a.pick as number) % meta().length
+      const name = meta()[i].name
+      // (a copy of a copy has a name past the 31 characters a sheet may have: refused, as it is for a user)
+      await c.call('xlsx.bookOp', { op: 'duplicate', index: i }).catch((e: Error) => e.message)
+      return `sheet copied: ${name}`
+    }
+    case 'sheetMove': {
+      const n = meta().length
+      await c.call('xlsx.bookOp', { op: 'move', from: (a.from as number) % n, to: (a.to as number) % n })
+      return `sheet moved ${(a.from as number) % n} -> ${(a.to as number) % n}`
+    }
+    case 'sheetDel': {
+      // (the other families act on the first two sheets: two stay)
+      if (meta().length <= 2) return 'sheetDel: two sheets only'
+      const i = (a.pick as number) % meta().length
+      const name = meta()[i].name
+      await c.call('xlsx.bookOp', { op: 'delete', index: i })
+      return `sheet deleted: ${name}`
+    }
+    case 'reply': {
+      const cm: DocComment | null =
+        a.text === null ? null : { id: a.rid as string, parent: a.cid as string, author: { name: `u${rep.who}` }, time: '2026-01-02T00:00:00.000Z', text: a.text as string, ...(a.done ? { done: true } : {}) }
+      await c.call('comments.set', a.rid as string, cm)
+      return `reply ${a.rid} to ${a.cid} ${cm ? JSON.stringify(cm.text) : 'delete'}`
+    }
+    case 'fill': {
+      const g = a.range as Range
+      const src: Range = a.dir === 'down' ? { ...g, r1: g.r0 } : { ...g, c1: g.c0 }
+      await op({ op: 'fill', range: g, dir: a.dir as 'down', ...(a.series ? { mode: 'series' as const, src } : {}) }).catch((e: Error) => e.message)
+      return `fill ${meta()[s].name} ${JSON.stringify(g)} ${a.dir}${a.series ? ' series' : ''}`
+    }
+    case 'clear':
+      await op({ op: 'clear', range: a.range as Range })
+      return `clear ${meta()[s].name} ${JSON.stringify(a.range)}`
+    case 'replace':
+      await c.call('xlsx.replace', s, a.query as string, a.by as string)
+      return `replace ${JSON.stringify(a.query)} by ${JSON.stringify(a.by)} (${meta()[s].name})`
+    case 'gridlines':
+      await op({ op: 'gridlines', show: a.show as boolean })
+      return `gridlines ${a.show} (${meta()[s].name})`
     case 'sentLayout': {
       const k = a.kind as string
       const id = a.sid as number
@@ -593,6 +669,8 @@ const refRow = (ref: string) => Number(/\d+/.exec(ref)![0]) - 1
 
 async function xlsxLoss(ctx: Ctx, rep: Replica, g: GenLog): Promise<string[]> {
   const out: string[] = []
+  // (the sentinels are counted by the place of their sheet in the list: not after a sheet was added, copied, moved or deleted)
+  if (g.slideStructure) return out
   const ok = g.sentinels.filter((s) => !s.undoneAfter)
   const sheetXml = [await xmlOf(rep.client, sheetPath(0)), await xmlOf(rep.client, sheetPath(1))]
   // a sentinel whose author undid something afterwards may or may not be there (the undo may have taken it back): only the
@@ -654,7 +732,7 @@ const xlsxDriver: Driver = {
   run: xlsxRun,
   normalize: (part, text) => normalizeCommon(part, text),
   loss: xlsxLoss,
-  structural: (a) => ['insRows', 'delRows', 'insCols', 'delCols', 'rename'].includes(a.fam),
+  structural: (a) => ['insRows', 'delRows', 'insCols', 'delCols', 'rename', 'sheetAdd', 'sheetDup', 'sheetMove', 'sheetDel'].includes(a.fam),
   describe: (a) => JSON.stringify(a),
 }
 
@@ -664,7 +742,34 @@ async function pBase(): Promise<Blob> {
   return Bun.file(`${import.meta.dir}/../playground/public/samples/sample.pptx`) as unknown as Blob
 }
 
+/** tiny PNG pictures (one pixel each, of another colour): few, so that two replicas come to send the same one */
+const PICTURES = ['iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==']
+
+/** an action of the wider families of a presentation (`FuzzOptions.wide`), drawn from their own stream */
+function pptxWide(r: Rng, g: GenState): Action {
+  const fam = (['picture', 'picture', 'slideDup', 'slideHide', 'cellText', 'cellText', 'order', 'background', 'reply', 'reply'] as const)[r.int(10)]
+  const slide = r.int(3)
+  const n = ++g.uid
+  switch (fam) {
+    case 'picture':
+      return { fam, slide, pic: r.int(PICTURES.length), x: r.int(800), y: r.int(400) }
+    case 'slideDup':
+      return { fam, index: r.int(6) }
+    case 'slideHide':
+      return { fam, index: r.int(6), hidden: r.chance(0.6) }
+    case 'cellText':
+      return { fam, pick: r.int(1000), row: r.int(4), col: r.int(4), text: `c${n}`, bold: r.chance(0.4) }
+    case 'order':
+      return { fam, slide, pick: r.int(1000), to: r.pick(['front', 'back', 'forward', 'backward'] as const) }
+    case 'background':
+      return { fam, slide, color: r.chance(0.2) ? null : r.pick(COLORS) }
+    case 'reply':
+      return { fam, cid: `cm${r.int(4)}`, rid: `rp${r.int(3)}`, text: r.chance(0.2) ? null : `reply ${n}` }
+  }
+}
+
 function pptxGen(rng: Rng, g: GenState): Action | null {
+  if (g.wide && (g.more ??= new Rng(g.seed * 9973 + 17)).chance(0.16)) return pptxWide(g.more, g)
   const fams: [string, number][] = [
     ['text', 14],
     ['move', 8],
@@ -905,6 +1010,47 @@ async function pptxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       await c.call('pptx.slides', { op: 'delete', index: i })
       return `slide delete ${i}`
     }
+    case 'picture': {
+      const bytes = Uint8Array.from(atob(PICTURES[a.pic as number]), (ch) => ch.charCodeAt(0))
+      const rid = await c.call('pptx.image', slide, bytes.buffer.slice(0) as ArrayBuffer, 'png')
+      await c.call('pptx.shapes', slide, [{ op: 'insert', kind: 'image', box: { x: a.x as number, y: a.y as number, w: 40, h: 40 }, rid }])
+      return `slide ${slide} picture ${a.pic}`
+    }
+    case 'slideDup': {
+      const i = (a.index as number) % count()
+      await c.call('pptx.slides', { op: 'duplicate', index: i })
+      return `slide copied: ${i}`
+    }
+    case 'slideHide': {
+      const i = (a.index as number) % count()
+      await c.call('pptx.slides', { op: 'hide', index: i, hidden: a.hidden as boolean })
+      return `slide ${i} hidden=${a.hidden}`
+    }
+    case 'cellText': {
+      // the first table of the deck, wherever its slide is now
+      for (let i = 0; i < count(); i++) {
+        const t = (await c.call('pptx.slide', i)).els.find((e) => e.t === 'table' && e.sid !== undefined)
+        if (!t || t.t !== 'table' || t.sid === undefined) continue
+        const [row, col] = [(a.row as number) % t.rows.length, (a.col as number) % (t.rows[0]?.cells.length || 1)]
+        await c.call('pptx.setText', i, t.sid, [{ runs: [{ text: a.text as string, ...(a.bold ? { set: { b: true } } : {}) }] }], [row, col])
+        return `slide ${i} table cell ${row},${col} = ${a.text}`
+      }
+      return 'cellText: no table'
+    }
+    case 'order': {
+      const e = await pickEl()
+      if (!e) return `order: no shape on slide ${slide}`
+      await c.call('pptx.shapes', slide, [{ op: 'order', top: e.top, to: a.to as 'front' }])
+      return `slide ${slide} shape ${e.top} ${a.to}`
+    }
+    case 'background':
+      await c.call('pptx.shapes', slide, [{ op: 'bg', color: a.color as string | null }])
+      return `slide ${slide} background ${a.color}`
+    case 'reply': {
+      const cm: DocComment | null = a.text === null ? null : { id: a.rid as string, parent: a.cid as string, author: { name: `u${rep.who}` }, time: '2026-01-02T00:00:00.000Z', text: a.text as string }
+      await c.call('comments.set', a.rid as string, cm)
+      return `reply ${a.rid} to ${a.cid} ${cm ? JSON.stringify(cm.text) : 'delete'}`
+    }
     case 'undo':
       await c.call('pptx.undo', false)
       return 'undo'
@@ -947,7 +1093,7 @@ const pptxDriver: Driver = {
   run: pptxRun,
   normalize: (part, text) => normalizeCommon(part, text),
   loss: pptxLoss,
-  structural: (a) => ['slideAdd', 'slideMove', 'slideDelete'].includes(a.fam),
+  structural: (a) => ['slideAdd', 'slideMove', 'slideDelete', 'slideDup', 'slideHide'].includes(a.fam),
   describe: (a) => JSON.stringify(a),
 }
 
@@ -979,6 +1125,14 @@ export interface FuzzOptions {
   /** replicas save now and then along the way (drawn from a stream of their own, as the snapshots are) */
   saves?: boolean
   /**
+   * The families added after seeds were pinned (a run with them is another run): the list of sheets (a sheet added,
+   * copied, moved, deleted), replies to comments, fills, cleared cells, replaced text and gridlines in a workbook;
+   * pictures, slides copied and hidden, the text of table cells, shapes put in front, backgrounds and replies in a
+   * presentation. The checks of what was lost do not follow a sheet or a slide that was copied or moved, and are left
+   * out of such a run.
+   */
+  wide?: boolean
+  /**
    * Another file of the driver's to start from. XLSX `excel`: the workbook with its numbers written as Excel writes
    * them, which is not how this engine does: what one replica writes again and another leaves as the file has it
    * shows in the bytes.
@@ -1007,6 +1161,8 @@ export interface Failure {
   known: KnownBug[]
   /** the file the run started from, when it is not the driver's usual one (`FuzzOptions.base`) */
   base?: string
+  /** the wider families were on (`FuzzOptions.wide`) */
+  wide?: boolean
 }
 
 const tick = () => new Promise<void>((r) => setImmediate(r))
@@ -1298,6 +1454,8 @@ function track(g: GenState, who: number, a: Action) {
   g.n[who]++
   // (sentinels that may be gone by right: a slide deleted with one on it; changes rejected, a DOCX sentinel typed as one)
   if (a.fam === 'slideDelete' || (a.fam === 'review' && !a.accept)) g.slideStructure = true
+  // (and those the checks do not follow: a sheet or a slide added, copied, moved or deleted; cells cleared, filled or replaced)
+  if (['sheetAdd', 'sheetDup', 'sheetMove', 'sheetDel', 'slideDup', 'fill', 'clear', 'replace'].includes(a.fam)) g.slideStructure = true
   if (a.fam === 'sentShape') g.sentMade[who]++
 }
 
@@ -1348,6 +1506,7 @@ export async function runSeed(format: Format, seed: number, opts: FuzzOptions = 
   const nClients = opts.clients ?? 2 + (seed % 3 === 2 ? 1 : 0)
   const ops = opts.ops ?? 30
   const { d, base, ctx, g } = await setup(format, nClients, known, seed, opts.base)
+  g.wide = !!opts.wide
   const restore = captureErrors(ctx)
   const events: Ev[] = []
   const trace: string[] = []
@@ -1414,9 +1573,10 @@ export async function runSeed(format: Format, seed: number, opts: FuzzOptions = 
     opts.onTrace?.(trace)
     const f = finish(seed, format, nClients, checked, trace, events, known, ctx.hub, opts.base)
     if (f && ctx.errors.length) f.also.push(...ctx.errors.slice(0, 3).map((e) => `console.error: ${e}`))
+    if (f && opts.wide) f.wide = true
     return f
   } catch (e) {
-    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [], ...(opts.base ? { base: opts.base } : {}) }
+    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [], ...(opts.base ? { base: opts.base } : {}), ...(opts.wide ? { wide: true } : {}) }
   } finally {
     restore()
     teardown(ctx)
@@ -1488,6 +1648,7 @@ export async function shrink(f: Failure, budget = 120): Promise<Failure> {
   const still = async (evs: Ev[]) => {
     if (runs++ >= budget) return null
     const r = await runTrace(f.format, evs, f.clients, f.seed, undefined, new Set(f.known), f.base)
+    if (r && f.wide) r.wide = true
     return r && r.kind === f.kind ? r : null
   }
   let n = 2
@@ -1521,7 +1682,7 @@ export function formatFailure(f: Failure): string {
   lines.push(`  trace (${f.events.length} events):`, ...f.trace.map((l) => '    ' + l))
   if (process.env.FUZZ_HUBLOG && f.hubLog.length) lines.push('  hub log:', ...f.hubLog.map((l) => '    ' + l))
   const snaps = (f.events.some((e) => e.k === 'snap') ? 'FUZZ_SNAPS=1 ' : '') + (f.events.some((e) => e.k === 'save') ? 'FUZZ_SAVES=1 ' : '')
-  const base = f.base ? `FUZZ_BASE=${f.base} ` : ''
+  const base = (f.base ? `FUZZ_BASE=${f.base} ` : '') + (f.wide ? 'FUZZ_WIDE=1 ' : '')
   lines.push(f.format === 'docx' ? `  rerun: ${snaps}FUZZ_SEED=${f.seed} bun test test/collab-fuzz-docx.test.ts` : `  rerun: ${snaps}${base}FUZZ_FORMAT=${f.format} FUZZ_SEED=${f.seed} bun test test/collab-fuzz-xlsx-pptx.test.ts`)
   return lines.join('\n')
 }

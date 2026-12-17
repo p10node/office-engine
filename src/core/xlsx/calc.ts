@@ -691,6 +691,7 @@ export class Calc {
           if (visiting.has(id)) {
             v = new FormulaError('#REF!')
             circular = true
+            this.circle(id, visiting)
           } else {
             if (pending.has(id)) this.compute(id, pending, visiting)
             v = this.value(s, r, c)
@@ -720,6 +721,27 @@ export class Calc {
    */
   private noted(d: SheetData, key: number) {
     if (this.track) d.revalued.add(key)
+  }
+
+  /**
+   * The formulas of this pass found on a circular reference: each ends as #REF!, whichever of them was computed
+   * first. A formula being computed that is read again reads as #REF! for that moment; what the others on the circle
+   * end with then depended on where the circle was entered (of `C3 = COUNTA(C1:D3)` and `D3 = B3*C3`, the first
+   * computed was a count and the other an error, or the other way round), which is the order the formulas came to the
+   * sheet in: another one in a copy that typed them than in one that read them from a file.
+   */
+  private circular = new Set<Id>()
+
+  /**
+   * `id`, being computed, is read again: every formula entered since reads the next one (it is being computed because
+   * the one before read it), and the last one reads `id`. All of them are on the circle. A formula that reads itself
+   * and no other on the way (`=COUNT(2:2)` in row 2) is none: what it makes of itself, an error for that moment,
+   * depends on nothing but itself.
+   */
+  private circle(id: Id, visiting: Set<Id>) {
+    const on: Id[] = []
+    for (const v of visiting) if (on.length || v === id) on.push(v)
+    if (on.length > 1) for (const v of on) this.circular.add(v)
   }
 
   /** see `CellProvider.block`: kept from the second time a block is asked for, while nothing is stored in its columns */
@@ -780,7 +802,10 @@ export class Calc {
         // a cell an array formula fills has its value once that formula is computed
         if (this.filledBy.size) id = this.filledBy.get(id) ?? id
         // circular reference: an error, not the cell's previous value (which would make results depend on history)
-        if (visiting.has(id)) return new FormulaError('#REF!')
+        if (visiting.has(id)) {
+          this.circle(id, visiting)
+          return new FormulaError('#REF!')
+        }
         if (pending.has(id)) this.compute(id, pending, visiting)
         return this.value(s, r, c)
       },
@@ -884,6 +909,11 @@ export class Calc {
       this.depth--
       this.cur = prev
       visiting.delete(id)
+    }
+    // on a circular reference: an error, whatever it made of the others' (see `circular`)
+    if (this.circular.has(id)) {
+      v = new FormulaError('#REF!')
+      filled = rg ? Array.from({ length: rg.r1 - rg.r0 + 1 }, () => Array<Value>(rg.c1 - rg.c0 + 1).fill(v!)) : undefined
     }
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
     // engine computed in its place (#NAME?) would be saved over it, and read by what does not compute for itself.
@@ -1066,6 +1096,7 @@ export class Calc {
     this.track = track
     // (what was kept of the last pass is of the cells as they were then)
     this.forget()
+    this.circular.clear()
     try {
       for (const id of queue) {
         if (!pending.has(id)) continue

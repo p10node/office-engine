@@ -268,8 +268,7 @@ export async function addSlideImage(pres: PptxPresentation, index: number, bytes
 export async function addImagePart(pres: PptxPresentation, bytes: Uint8Array, ext: string): Promise<string> {
   ext = ext.toLowerCase().replace('jpeg', 'jpg')
   if (!IMG_TYPES[ext]) throw new Error(`Unsupported image type .${ext}`)
-  const path = pres.pkg.contentName('ppt/media', 'image', bytes, ext)
-  pres.pkg.setPart(path, bytes)
+  const path = pres.pkg.putContent('ppt/media', 'image', bytes, ext)
   await pres.pkg.ensureDefaultType(ext, IMG_TYPES[ext])
   return path
 }
@@ -743,6 +742,11 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       const rn = parseRaw(rels)
       const rroot = rootEl(rn)!
       rroot.c = rroot.c.filter((c) => !(isNode(c) && (/notesSlide$/.test(getAttr(c, 'Type') ?? '') || isCommentRel(getAttr(c, 'Type') ?? ''))))
+      // A picture the slide points at and does not show is not the copy's. In a room the bytes of a picture come
+      // before its shape (an operation each), and the copy that sends them has the relationship while the others do
+      // not yet: a slide copied meanwhile is copied from what it shows, the same everywhere.
+      const shown = (id: string) => xml.includes(`"${id}"`) || xml.includes(`'${id}'`)
+      rroot.c = rroot.c.filter((c) => !(isNode(c) && getAttr(c, 'Type') === IMAGE_REL && getAttr(c, 'TargetMode') !== 'External' && !shown(getAttr(c, 'Id') ?? '')))
       // what only one slide can hold is copied with it: two slides pointing at one chart edit one chart, and PowerPoint repairs the file
       // (pictures, layouts and the slides a link jumps to stay shared)
       const made = new Map<string, string>()

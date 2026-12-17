@@ -42,7 +42,7 @@ import type { SlideModel } from '../pptx/types'
 import { workbookPages, type SheetDrawOptions } from '../xlsx/draw'
 
 const WRITES = new Set<string>([
-  'comments.set',
+  'comments.set', 'collab.comment',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
@@ -233,12 +233,13 @@ export class Engine {
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
       case 'comments.list':
         return this.comments().list()
-      case 'comments.set': {
+      case 'comments.set':
+      case 'collab.comment': {
         const id = args[0] as string
         const c = args[1] === null ? null : checkedComment(args[1])
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
-        return this.comments().put(id, c)
+        return method === 'collab.comment' ? this.comments().apply(id, c) : this.comments().put(id, c)
       }
       case 'save':
         return this.save()

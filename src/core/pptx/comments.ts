@@ -63,8 +63,16 @@ export class PptxComments extends CommentStore<PptxOrig> {
   authorsPath?: string
   /** the slide's size (px): a thread points inside it */
   size = { w: Infinity, h: Infinity }
-  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
+  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`, `CommentStore.whole`)
   protected override ranked = false
+  protected override whole = true
+  /** the slides of the presentation, as it lists them now (a thread is on one of them) */
+  slides?: () => { path: string }[]
+
+  protected override placed(c: DocComment): boolean {
+    const at = c.at
+    return !!at && 'slide' in at && (!this.slides || this.slides().some((s) => s.path === at.slide))
+  }
 
   /** a point of the slide as the file holds one: in EMU, inside the slide */
   point(x: number, y: number): { x: number; y: number } {

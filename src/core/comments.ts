@@ -210,6 +210,16 @@ export function fileText(s: string): string {
 /** ISO time without milliseconds (what Office writes) */
 export const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
 
+/** what setting a comment did */
+export interface CommentChange {
+  /** the comment as it was (null: there was none) */
+  prev: DocComment | null
+  /** the replies that went with a thread that was deleted */
+  gone: DocComment[]
+  /** false when nothing changed: the format has no place for the comment, or there was none to delete */
+  changed: boolean
+}
+
 /**
  * The comments of a document as the worker keeps them. Formats keep what they need to write a comment back as it was
  * read (`orig`) and mark what changed.
@@ -263,16 +273,59 @@ export class CommentStore<Orig = unknown> {
    * it back (`key`, `canon`), within what the format allows (`place`). Returns what it was.
    */
   put(id: string, c: DocComment | null): DocComment | null {
+    return this.apply(id, c).prev
+  }
+
+  /**
+   * `put`, saying what it did: what the comment was, the replies that went with it (`whole`: a thread deleted takes
+   * them along), and whether anything changed. For who takes the change back, to put it all back.
+   */
+  apply(id: string, c: DocComment | null): CommentChange {
     const k = this.key(id)
+    const was = this.map.get(k) ?? null
     const next = c ? this.place(this.canon({ ...c, id: k })) : null
     // (what the format has no place for: nothing changes)
-    if (next === undefined) return this.map.get(k) ?? null
-    return this.set(k, next)
+    if (next === undefined) return { prev: was, gone: [], changed: false }
+    const gone: DocComment[] = []
+    if (this.whole) {
+      if (next ? !this.fits(next) : !was) return { prev: was, gone, changed: false }
+      if (!next && !was!.parent) {
+        for (const x of [...this.map.values()]) {
+          if (x.parent !== k) continue
+          gone.push(x)
+          this.set(x.id, null)
+        }
+      }
+    }
+    return { prev: this.set(k, next), gone, changed: true }
   }
 
   /** `c` where the format has a place for it (itself; another comment made of it; undefined: nowhere) */
   protected place(c: DocComment): DocComment | undefined {
     return c
+  }
+
+  /**
+   * Whether the store keeps only what a file of the document holds: threads on a place the document has (`placed`),
+   * and replies with their thread. So is it for a format whose copies do not all open the same file (see `ranked`: a
+   * copy that joins a room opens the document as it was saved then). What a file does not give back (a reply whose
+   * thread is gone, a thread on a sheet that is gone) would be held by the copies that were there and not by one that
+   * joined since, and show on those only, the day its thread is set again or a sheet takes the name of the one gone.
+   */
+  protected whole = false
+
+  /** whether the document has the place thread `c` is on (asked where threads are kept `whole`) */
+  protected placed(_c: DocComment): boolean {
+    return true
+  }
+
+  /** whether `c` keeps the threads whole: a thread on a place there is; a reply to a thread there is, that has no replies of its own */
+  private fits(c: DocComment): boolean {
+    if (!c.parent) return this.placed(c)
+    const root = this.map.get(c.parent)
+    if (!root || root.parent || root.id === c.id) return false
+    for (const x of this.map.values()) if (x.parent === c.id) return false
+    return true
   }
 
   /** whether `c` is the comment as read (not changed since) */

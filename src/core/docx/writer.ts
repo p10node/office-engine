@@ -1292,8 +1292,7 @@ const IMG_TYPES: Record<string, string> = dict({ png: 'image/png', jpg: 'image/j
 export async function addImage(doc: DocxDocument, bytes: Uint8Array, ext: string): Promise<{ rid: string; path: string }> {
   ext = ext.toLowerCase().replace('jpeg', 'jpg')
   if (!IMG_TYPES[ext]) throw new Error(`Unsupported image type .${ext}`)
-  const path = doc.pkg.contentName('word/media', 'image', bytes, ext)
-  doc.pkg.setPart(path, bytes)
+  const path = doc.pkg.putContent('word/media', 'image', bytes, ext)
   await doc.pkg.ensureDefaultType(ext, IMG_TYPES[ext])
   const rid = await doc.pkg.addRel(doc.mainPath, IMAGE_REL, path)
   doc.rels = await doc.pkg.rels(doc.mainPath)

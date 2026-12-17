@@ -14,8 +14,11 @@
  *
  * - 1: XLSX and PPTX operations carry their content (a slide's text as paragraphs, what an undo takes back), comments
  *   are kept as the file gives them back
+ * - 2: a workbook and a presentation keep their comment threads whole (a thread deleted takes its replies with it; a
+ *   reply to a thread that is not there, a thread on a sheet or a slide that is not there, is not kept); a copy of a
+ *   slide points at the pictures it shows, no other
  */
-export const OPS_REV = 1
+export const OPS_REV = 2
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

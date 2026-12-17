@@ -625,7 +625,7 @@ export class XlsxEditor {
   /** while collaborating: what is told of the save marks set (see `MarkTracker`) */
   log?: MarkTracker
   private tracker?: MarkTracker
-  /** the save marks of the workbook that are flags: `formulaTouched`, `bookChanged` */
+  /** the save marks of the workbook that are flags: `formulaTouched`, `bookChanged`, `recalcDue` */
   private bookMarks = new MarkFlags(this)
   /** a formula was typed, taken away or moved: the calculation chain goes (Excel makes it again) */
   private get formulaTouched() {
@@ -640,6 +640,16 @@ export class XlsxEditor {
   }
   private set bookChanged(v: boolean) {
     this.bookMarks.set(2, v)
+  }
+  /**
+   * A sheet that was to be written again is gone: the workbook still says to calculate it when opened
+   * (`fullCalcOnLoad`), as the file saved while the sheet was there says, which a copy that joined a room since opened.
+   */
+  private get recalcDue() {
+    return this.bookMarks.has(4)
+  }
+  private set recalcDue(v: boolean) {
+    this.bookMarks.set(4, v)
   }
 
   constructor(private wb: XlsxWorkbook) {}
@@ -1221,14 +1231,15 @@ export class XlsxEditor {
       let row = ownRow(d, r)
       let k = row ? colAt(row, c) : 0
       const exists = !!row && k < row.length && row[k] === c
-      if (to[i] < 0) {
-        // (the cell was made to hold the format: it goes, unless something was typed into it since)
-        if (exists && row![k + 1] === T_EMPTY) {
+      if (exists) {
+        // An empty cell left with no format is no cell: one that was made to hold the format (`-1`), and one whose
+        // value somebody cleared since (a file does not give such a cell back: a copy that read the saved file holds
+        // none, and what it does next to that cell is not what a copy that kept it does).
+        if (to[i] <= 0 && row![k + 1] === T_EMPTY && !d.formulas.has(key)) {
           row!.splice(k, 4)
           if (!row!.length) d.rows[r] = undefined
-        } else if (exists) row![k + 3] = 0
-      } else if (exists) row![k + 3] = to[i]
-      else {
+        } else row![k + 3] = Math.max(0, to[i])
+      } else if (to[i] > 0) {
         if (!row) d.rows[r] = row = []
         k = colAt(row, c)
         row.splice(k, 0, c, T_EMPTY, '', to[i])
@@ -1293,14 +1304,19 @@ export class XlsxEditor {
     const ch = this.undoStack.pop()
     if (!ch) return null
     this.redoStack.push(ch)
-    return this.step(ch, 'prev')
+    const res = this.step(ch, 'prev')
+    // (threads put back where they were, on a cell another thread may have taken since: one thread a cell)
+    if (ch.cm) this.wb.comments.join()
+    return res
   }
 
   redo(): XlsxEditResult | null {
     const ch = this.redoStack.pop()
     if (!ch) return null
     this.undoStack.push(ch)
-    return this.step(ch, 'next')
+    const res = this.step(ch, 'next')
+    if (ch.cm) this.wb.comments.join()
+    return res
   }
 
   // ---------------------------------------------------------------- collaboration
@@ -1347,7 +1363,8 @@ export class XlsxEditor {
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
       // (a format given to the cell since stays)
-      const next: Entry | null = to && cur && left && cur[2] !== left[2] ? [to[0], to[1], cur[2]] : !to && cur && left && cur[2] !== left[2] ? [T_EMPTY, '', cur[2]] : to
+      // (an empty cell with no format is no cell)
+      const next: Entry | null = to && cur && left && cur[2] !== left[2] ? [to[0], to[1], cur[2]] : !to && cur && left && cur[2] !== left[2] ? (cur[2] ? [T_EMPTY, '', cur[2]] : null) : to
       cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF: which === 'prev' ? c.prevF : c.nextF, nextD: which === 'prev' ? c.prevD : c.nextD })
     }
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
@@ -1413,7 +1430,12 @@ export class XlsxEditor {
         } else held.add(k)
       }
     }
-    return list.filter(([id]) => moving.has(id))
+    // (a reply goes back with its thread: where the thread stays out, so do its replies, as a file would have none)
+    const root = (id: string) => {
+      const c = moving.has(id) ? moving.get(id) : this.wb.comments.get(id)
+      return !!c && !c.parent
+    }
+    return list.filter(([id, c]) => moving.has(id) && (!c?.parent || root(c.parent)))
   }
 
   /**
@@ -2687,6 +2709,8 @@ export class XlsxEditor {
         // the sheet, with what only it held up (its drawings and charts, pictures, tables, comments, threaded comments, pivot tables) and the relationship to it
         await pkg.removeParts([s.path])
         await dropUnusedPivotCaches(pkg, this.wb.mainPath, root)
+        const gone = this.wb.sheetsData.get(op.index)
+        if (gone && needsWrite(gone)) this.recalcDue = true
         this.wb.sheetsData.delete(op.index)
         remap(sheets.map((_, i) => i).filter((i) => i !== op.index))
         // what read the sheet reads #REF! from now on, as Excel has it: a reference to a sheet the workbook does not have is not a formula it opens
@@ -2779,7 +2803,7 @@ export class XlsxEditor {
       const info = this.wb.sheets[index]
       pkg.setPart(info.path, () => this.rewrite(info.path, d))
     }
-    if (any) {
+    if (any || this.recalcDue) {
       // stale cached values / calc chain: let Excel recalculate on open
       const wbNodes = parseRaw(await pkg.text(this.wb.mainPath))
       const root = rootEl(wbNodes)!
@@ -3010,6 +3034,20 @@ function relist(root: RNode, listed: RNode[]) {
       setAttr(c, 'localSheetId', String(i))
       return true
     })
+    // The names one name has, one a sheet (the filters, the print areas), stand in the order of their sheets, as Excel
+    // lists them: where a name written later is put in (`filterNames`), so the list is the same whether a name was
+    // written before the sheets changed places or after.
+    const runs = new Map<string, number[]>()
+    dn.c.forEach((c, i) => {
+      if (!isNode(c) || getAttr(c, 'localSheetId') === undefined) return
+      const name = (getAttr(c, 'name') ?? '').toLowerCase()
+      runs.set(name, [...(runs.get(name) ?? []), i])
+    })
+    for (const at of runs.values()) {
+      if (at.length < 2) continue
+      const sorted = at.map((i) => dn.c[i] as RNode).sort((a, b) => Number(getAttr(a, 'localSheetId')) - Number(getAttr(b, 'localSheetId')))
+      at.forEach((i, k) => (dn.c[i] = sorted[k]))
+    }
     if (!kidsOf(dn).length) root.c.splice(root.c.indexOf(dn), 1)
   }
   const shown = (i: number) => {
@@ -3137,7 +3175,9 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
     case T_DATE:
       return `<${P}c r="${ref}"${s} t="d">${dt}<${P}v>${escText(String(v))}</${P}v></${P}c>`
     default:
-      return `<${P}c r="${ref}"${s}/>`
+      // (an empty cell that says nothing, no format and nothing kept of the file's, is not written: read again it
+      // would be no cell)
+      return s ? `<${P}c r="${ref}"${s}/>` : ''
   }
 }
 
@@ -3370,6 +3410,25 @@ class RowPatcher {
     private sheetName: string,
   ) {}
 
+  /** the cells the array formulas of the sheet fill (their own cell included), found once */
+  private filled?: Set<number>
+
+  /**
+   * Whether the cell at `key` is written with the value computed here: it was computed again (`revalued`) and holds a
+   * formula, or what an array formula fills, now. A cell computed while it held a formula that is no longer there
+   * (one typed here and taken back, to put a collaborator's edit before it, which computed it meanwhile) is the cell
+   * the file has: its bytes stay.
+   */
+  private computed(key: number): boolean {
+    if (!this.d.revalued.has(key)) return false
+    if (this.d.formulas.has(key)) return true
+    if (!this.filled) {
+      this.filled = new Set()
+      for (const rg of this.d.arrays.values()) for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) this.filled.add(r * MAX_COL + c)
+    }
+    return this.filled.has(key)
+  }
+
   /** the columns of the cells row `r` has in the model */
   private modelCols(r: number): number[] {
     const row = this.d.rows[r]
@@ -3486,7 +3545,10 @@ class RowPatcher {
             view.c = view.c.filter((c) => !named(c))
             if (pane) view.c.splice(Math.min(at, view.c.length), 0, pane)
           }
-          setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
+          // (said first, wherever the file says it: where a view made here has it, below. A copy that wrote the view
+          // anew and one that read it from a file written since then spell it alike.)
+          setAttr(view, 'showGridLines', undefined)
+          if (!d.gridLines) view.a = ` showGridLines="0"${/^\s/.test(view.a) || !view.a ? '' : ' '}${view.a}`
           view.self = view.c.length === 0
           // views that say nothing any more (the pane that was frozen here is not, the grid lines show) are not
           // written, as they are not for a sheet that never had any: the sheet is what it shows, whichever file it
@@ -3495,7 +3557,9 @@ class RowPatcher {
           h = h.replace(m[0], now === `<${P}sheetViews><${P}sheetView workbookViewId="0"/></${P}sheetViews>` ? '' : now)
         }
       } else if (pane || !d.gridLines) {
-        const block = `<${P}sheetViews><${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0">${pane}</${P}sheetView></${P}sheetViews>`
+        // (written as a view read again from the file is: an empty one closes itself)
+        const open = `<${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0"`
+        const block = `<${P}sheetViews>${pane ? `${open}>${pane}</${P}sheetView>` : `${open}/>`}</${P}sheetViews>`
         const at = h.search(new RegExp(`<${P}(sheetFormatPr|cols)\\b`))
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
@@ -3746,8 +3810,8 @@ class RowPatcher {
           f.c = [escText(this.fix.get(key)!)]
           f.self = false
         }
-        if (this.d.revalued.has(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
-      } else if (this.d.revalued.has(key)) {
+        if (this.computed(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
+      } else if (this.computed(key)) {
         // a cell an array formula fills that the file did not have
         const xml = cellXml(this.d, r, c, P, this.wb)
         if (xml) inserts.push({ c, node: xml })
