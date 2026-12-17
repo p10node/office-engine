@@ -6,7 +6,7 @@ import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
 import { closeFormula, formulaContext, isFormula, rangeText, type FormulaContext } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
-import { argSlot, functionInfo, suggestFunctions, type FnInfo } from '../../core/xlsx/formula/catalog'
+import { argSlot, commonFunctions, functionInfo, suggestFunctions, type FnInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
@@ -26,6 +26,7 @@ import { useLocale } from '../common/locale'
 import { numberText } from '../../core/number-input'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
+import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { fitNumber, fontPx, forgetWidths } from './fit'
@@ -881,7 +882,7 @@ interface EditState {
   sync: number
   /** reference inserted by pointing: span in `value` + pointed block */
   point?: { s: number; e: number; sheet: number; ar: number; ac: number; fr: number; fc: number }
-  /** autocomplete dismissed (Escape) for the word starting here */
+  /** autocomplete dismissed (Escape) for the word starting here (0, where no word starts: the functions offered as the formula begins) */
   noSuggest?: number
 }
 
@@ -953,7 +954,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const editRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLDivElement>(null)
   const fxRef = useRef<HTMLTextAreaElement>(null)
-  const [sugIdx, setSugIdx] = useState(0)
+  /** the function the keys are on in the list offered, for the text it was offered for (`key`) */
+  const [sugAt, setSugAt] = useState<{ key: string; idx: number } | null>(null)
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
   /** paint format: style index copied from the active cell, applied to the next selection */
   const [painter, setPainter] = useState<number | null>(null)
@@ -1720,7 +1722,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     closed.current = e
     setEdit(null)
     const value = closeFormula(e.value)
-    if (value !== e.initial) lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c })
+    if (value !== e.initial) {
+      noteFunctions(value)
+      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c })
+    }
     if (e.sheet !== sheet) return backTo(e, move)
     if (move) moveBy(move[0], move[1], false)
     focusGrid()
@@ -1766,6 +1771,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         cells.push({ r, c, input })
       }
     }
+    noteFunctions(value)
     lastRun.current = write(e, cells, R)
     if (e.sheet !== sheet) return backTo(e)
     focusGrid()
@@ -1848,11 +1854,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const word = fctx?.word && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
+  // a formula that begins ("=" and nothing after it yet): the functions the reader enters most are offered
+  const begun = !!edit && !!fctx && edit.noSuggest !== 0 && edit.caret === edit.caretEnd && edit.caret > 0 && !edit.value.slice(1).trim()
   // (TRUE and FALSE are values as they stand: no function is offered for them, Enter enters "=A1=TRUE")
-  const sugg: FnInfo[] = word && !/^(true|false)$/i.test(word.text) ? suggestFunctions(word.text, 8) : []
+  const sugg: FnInfo[] = begun ? commonFunctions(recentFunctions(), 8) : word && !/^(true|false)$/i.test(word.text) ? suggestFunctions(word.text, 8) : []
   const hint = !sugg.length && fctx?.call ? functionInfo(fctx.call.name) : undefined
-  const sugKey = word ? `${word.s}:${word.text}` : ''
-  useEffect(() => setSugIdx(0), [sugKey])
+  const sugKey = begun ? '=' : word ? `${word.s}:${word.text}` : ''
+  // The function the keys are on: the first one of a name being typed. Of the functions offered as a formula begins,
+  // none (-1) until Alt+Down goes into the list: the arrows still point at cells there, and Enter enters what is typed.
+  const sugIdx = sugAt?.key === sugKey ? Math.min(sugAt.idx, sugg.length - 1) : begun ? -1 : 0
+  const setSugIdx = (idx: number) => setSugAt({ key: sugKey, idx })
+  useEffect(() => setSugAt(null), [sugKey])
 
   const inputEl = (): HTMLTextAreaElement | null => (inCell ? editRef.current : fxRef.current)
 
@@ -1923,7 +1935,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const accept = (f: FnInfo) => {
-    const w = word
+    // (a formula that begins has no word yet: the name goes in at the caret)
+    const w = word ?? (begun && edit ? { s: edit.caret, e: edit.caret, call: false } : undefined)
     if (!w) return
     setEdit((p) => {
       if (!p) return p
@@ -2946,20 +2959,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return
     }
     if (sugg.length) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (sugIdx < 0) {
+        // the functions offered as a formula begins: Alt+Down goes into the list (as it opens a cell's list of values);
+        // until then the arrows, Tab and Enter are the cell's
+        if (e.key === 'ArrowDown' && e.altKey && !mod) {
+          e.preventDefault()
+          setSugIdx(0)
+          return
+        }
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const n = sugg.length
-        setSugIdx((i) => (Math.min(i, n - 1) + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+        setSugIdx((sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
         return
-      }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.altKey && !e.shiftKey && !mod)) {
+      } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.altKey && !e.shiftKey && !mod)) {
         e.preventDefault()
-        accept(sugg[Math.min(sugIdx, sugg.length - 1)])
+        accept(sugg[sugIdx])
         return
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        const at = word?.s
+        const at = begun ? 0 : word?.s
         setEdit((p) => (p ? { ...p, noSuggest: at } : p))
         return
       }
@@ -3022,11 +3042,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   if (edit && (sugg.length || hint)) {
     const slot = hint && fctx?.call ? argSlot(hint, fctx.call.arg) : -1
     assist = sugg.length ? (
-      <div className="de-fassist" role="listbox" onMouseDown={(e) => e.preventDefault()}>
+      <div
+        className={'de-fassist' + (begun ? ' de-fbegin' : '') + (sugIdx < 0 ? ' de-fidle' : '')}
+        role="listbox"
+        // the field keeps the keyboard, and the list is not the cells under it: a click picks a function, it does not point at a cell or end the edit
+        onMouseDown={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+        }}
+      >
         {sugg.map((f, i) => {
-          const on = i === Math.min(sugIdx, sugg.length - 1)
+          const on = i === sugIdx
           return (
-            <div key={f.name} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} onMouseEnter={() => setSugIdx(i)} onClick={() => accept(f)}>
+            // (while the keys are not in the list, the pointer over it does not take them there: Enter still enters the cell)
+            <div key={f.name} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
               <span className="de-fsug-name">{f.name}</span>
               <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>
               {on && <div className="de-fsug-desc">{f.desc}</div>}

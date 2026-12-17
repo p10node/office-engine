@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { closeFormula, formulaContext, rangeText } from '../src/core/xlsx/formula/assist'
-import { argSlot, functionCatalog, functionInfo, suggestFunctions } from '../src/core/xlsx/formula/catalog'
+import { closeFormula, formulaContext, formulaFunctions, rangeText } from '../src/core/xlsx/formula/assist'
+import { argSlot, commonFunctions, functionCatalog, functionInfo, suggestFunctions } from '../src/core/xlsx/formula/catalog'
 import { supportedFunctions } from '../src/core/xlsx/formula'
 
 const ctx = (t: string, caret = t.length) => formulaContext(t, caret)
@@ -18,6 +18,16 @@ describe('formula catalog', () => {
     expect(suggestFunctions('')).toEqual([])
     expect(suggestFunctions('zz')).toEqual([])
   })
+  test('functions offered when a formula begins', () => {
+    const names = (recent?: string[], limit?: number) => commonFunctions(recent, limit).map((f) => f.name)
+    expect(names()).toEqual(['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'SUMIF'])
+    // the ones entered last come first, each once; a name the catalog does not have is left out
+    expect(names(['xlookup', 'MAX', 'MYFUNC', 'XLOOKUP'])).toEqual(['XLOOKUP', 'MAX', 'SUM', 'AVERAGE', 'COUNT', 'MIN', 'IF', 'VLOOKUP'])
+    expect(names(['TODAY', 'NOW', 'PI'], 2)).toEqual(['TODAY', 'NOW'])
+    // as many as asked for, whatever was entered: the common ones fill the list
+    expect(names(['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'SUMIF'].reverse())).toHaveLength(8)
+    expect(names([], 12)).toHaveLength(12)
+  })
   test('argument slots', () => {
     const sum = functionInfo('sum')!
     expect([0, 1, 2, 5].map((i) => argSlot(sum, i))).toEqual([0, 1, 1, 1])
@@ -26,6 +36,23 @@ describe('formula catalog', () => {
     const vl = functionInfo('VLOOKUP')!
     expect(argSlot(vl, 3)).toBe(3)
     expect(argSlot(vl, 4)).toBe(-1)
+  })
+})
+
+describe('functions of a formula', () => {
+  test('each once, upper case, in the order written', () => {
+    expect(formulaFunctions('=if(SUM(A1:A3)>0,max(B1,Sum(C1:C2)),0)')).toEqual(['IF', 'SUM', 'MAX'])
+    expect(formulaFunctions('=A1+B2*3')).toEqual([])
+    expect(formulaFunctions('=_xlfn.XLOOKUP(A1,B:B,C:C)')).toEqual(['XLOOKUP'])
+    // a name is not a call, a text is not a formula
+    expect(formulaFunctions('=sum+Total')).toEqual([])
+    expect(formulaFunctions('SUM(A1)')).toEqual([])
+    expect(formulaFunctions('="SUM(A1)"&T(A1)')).toEqual(['T'])
+  })
+  test('a formula that cannot be read to its end: as far as it can', () => {
+    expect(formulaFunctions('=IF(A1,"open')).toEqual(['IF'])
+    expect(formulaFunctions('=SUM(A1)+?+MAX(B1)')).toEqual(['SUM'])
+    expect(formulaFunctions('=')).toEqual([])
   })
 })
 

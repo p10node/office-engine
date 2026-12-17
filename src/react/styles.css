@@ -1188,8 +1188,10 @@
   text-align: left;
   white-space: normal;
 }
+/* offered before anything is asked for, over cells that may be clicked next: no wider than the names and short signatures need */
+.de-fbegin { max-width: 300px; }
 .de-fsug { padding: 3px 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.de-fsug.on { background: var(--de-hover-soft); }
+.de-fsug.on, .de-fidle .de-fsug:hover { background: var(--de-hover-soft); }
 .de-fsug-name { font-weight: 600; }
 .de-fsug-args { margin-left: 2px; color: var(--de-muted); }
 .de-fsug-desc { margin-top: 2px; color: var(--de-muted); font-size: 11.5px; white-space: normal; }

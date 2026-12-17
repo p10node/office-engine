@@ -107,6 +107,17 @@ export function formulaContext(text: string, caret: number): FormulaContext {
   return out
 }
 
+/** Names of the functions formula `text` calls: upper case, each once, in the order written (as far as the text can be read). */
+export function formulaFunctions(text: string): string[] {
+  const out: string[] = []
+  if (!isFormula(text)) return out
+  for (const t of scan(text.slice(1)).toks) {
+    const name = t.t === 'func' ? t.v.toUpperCase() : ''
+    if (name && !out.includes(name)) out.push(name)
+  }
+  return out
+}
+
 /** Reference text for a selected block (`A1`, `A1:B3`, `A:A`, `1:1`), sheet-qualified when `sheet` is given. */
 export function rangeText(r0: number, c0: number, r1: number, c1: number, sheet?: string): string {
   const pre = sheet !== undefined ? quoteSheet(sheet) + '!' : ''

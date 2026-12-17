@@ -187,6 +187,26 @@ export function suggestFunctions(prefix: string, limit = 10): FnInfo[] {
     .slice(0, limit)
 }
 
+/**
+ * The functions most formulas are made of, the most used first: the five of the functions menu, then the condition,
+ * the lookups and the conditional totals.
+ */
+const COMMON = ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN', 'IF', 'VLOOKUP', 'SUMIF', 'COUNTIF', 'IFERROR', 'XLOOKUP', 'ROUND']
+
+/**
+ * What to offer when a formula begins, before a letter of a name is typed: the functions entered last (`recent`, the
+ * most recent first), then the common ones. Names the catalog does not have are left out.
+ */
+export function commonFunctions(recent: readonly string[] = [], limit = 8): FnInfo[] {
+  const out: FnInfo[] = []
+  for (const name of [...recent, ...COMMON]) {
+    if (out.length >= limit) break
+    const f = functionInfo(name)
+    if (f && !out.includes(f)) out.push(f)
+  }
+  return out
+}
+
 /** Index of the signature argument to highlight for the `arg`-th (0-based) argument being typed. */
 export function argSlot(f: FnInfo, arg: number): number {
   if (arg < f.args.length) return arg
