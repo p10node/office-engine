@@ -237,7 +237,7 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       return list.length ? `<${tag} count="${list.length}" manualBreakCount="${list.length}">${list.map((id) => `<brk id="${id}" max="${max}" man="1"/>`).join('')}</${tag}>` : ''
     }
     parts.push(brk('rowBreaks', rowBreaks, 16383) + brk('colBreaks', colBreaks, 1048575))
-    // the last part: the workbook writer puts the comments' drawing before it
+    // the last part: the workbook writer puts the drawings before it
     parts.push('</worksheet>')
     return parts
   }

@@ -47,6 +47,7 @@ export const R = {
   RSTRING: 0x00d6,
   XF: 0x00e0,
   MERGECELLS: 0x00e5,
+  MSODRAWING: 0x00ec,
   SST: 0x00fc,
   LABELSST: 0x00fd,
   SUPBOOK: 0x01ae,

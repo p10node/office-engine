@@ -178,7 +178,7 @@ export class XlsxStyles {
   }
 
   /** a BIFF font index (index 4 is never used: 5 and above count from 4) */
-  private font(i: number): Font | undefined {
+  font(i: number): Font | undefined {
     return this.fonts[i >= 4 ? i - 1 : i] ?? this.fonts[0]
   }
 

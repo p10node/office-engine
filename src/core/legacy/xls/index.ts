@@ -3,12 +3,16 @@
  * (BIFF5, the "Book" stream: 8-bit strings in the workbook's code page) too. Cells keep their values, formats and
  * formulas (decoded to formula text, with the cached results), and sheets their layout, view, page setup,
  * hyperlinks and comments. Colors are the palette's, or the full colors (theme colors with tints) that Excel 2007+
- * adds. Chart sheets become empty sheets; pictures, charts, conditional formats and data validation are left out.
+ * adds. Column and bar charts on a sheet become DrawingML charts. Chart sheets become empty sheets; pictures, other
+ * charts, conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
 import { escAttr } from '../../raw'
 import { writeZip, type PartData } from '../../zipwrite'
+import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
 import { codepageDecoder, Parts, R, str8At } from './biff'
+import { chartXml, type ChartEnv } from './chart'
+import { drawingXml, type Anchor } from './drawing'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
 import { readSheet, type Note, type SheetEnv } from './sheet'
 import { sheetXml, xstr, XML_HEAD, type SheetOut } from './sheet-xml'
@@ -370,10 +374,27 @@ class XlsBook {
         // no AutoFilter
       }
     }
+    const chartEnv: ChartEnv = {
+      formulas,
+      palette: this.palette,
+      font: (i) => styles.font(i),
+      format: (id) => this.formats.get(id) ?? BUILTIN_FORMATS[id],
+    }
+    /** the sheets with charts: their drawing part and chart parts */
+    const drawings = new Map<number, { xml: string; charts: string[] }>()
     const outs: SheetOut[] = this.sheets.map((s, k) => {
       const at = starts[k]
       if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/></worksheet>`], links: [], notes: [], selected: false }
       const model = readSheet(env, this.data, at)
+      const charts: string[] = []
+      const anchors: Anchor[] = []
+      for (const c of model.charts) {
+        const xml = chartXml(chartEnv, this.data, c.pos, k)
+        if (!xml) continue
+        charts.push(xml)
+        anchors.push(c.anchor)
+      }
+      if (charts.length) drawings.set(k, { xml: drawingXml(model, anchors), charts })
       return sheetXml(env, model, k, { autoFilter: model.autoFilter ? filters.get(k) : undefined })
     })
 
@@ -394,23 +415,42 @@ class XlsBook {
     let vml = false
     // VML shape ids come in blocks of 1024, each block used once in the workbook
     let block = 1
+    let chartCount = 0
     outs.forEach((o, k) => {
       const path = `xl/worksheets/sheet${k + 1}.xml`
       const rels: string[] = []
       o.links.forEach((l) => {
         if (l.target) rels.push(`<Relationship Id="rId${rels.length + 1}" Type="${REL}/hyperlink" Target="${escAttr(uriText(l.target))}" TargetMode="External"/>`)
       })
+      // the drawing comes before the comments' one
+      let tail = ''
+      const drawing = drawings.get(k)
+      if (drawing) {
+        const part = `drawings/drawing${k + 1}.xml`
+        rels.push(`<Relationship Id="rId${rels.length + 1}" Type="${REL}/drawing" Target="../${part}"/>`)
+        tail += `<drawing r:id="rId${rels.length}"/>`
+        files.set(`xl/${part}`, drawing.xml)
+        overrides.push(`<Override PartName="/xl/${part}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`)
+        const chartRels = drawing.charts.map((xml, i) => {
+          const chart = `charts/chart${++chartCount}.xml`
+          files.set(`xl/${chart}`, xml)
+          overrides.push(`<Override PartName="/xl/${chart}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`)
+          return `<Relationship Id="rId${i + 1}" Type="${REL}/chart" Target="../${chart}"/>`
+        })
+        files.set(`xl/drawings/_rels/drawing${k + 1}.xml.rels`, `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${chartRels.join('')}</Relationships>`)
+      }
       if (o.notes.length) {
         vml = true
         const c = rels.length + 1
         rels.push(`<Relationship Id="rId${c}" Type="${REL}/comments" Target="../comments${k + 1}.xml"/>`)
         rels.push(`<Relationship Id="rId${c + 1}" Type="${REL}/vmlDrawing" Target="../drawings/vmlDrawing${k + 1}.vml"/>`)
-        o.xml[o.xml.length - 1] = `<legacyDrawing r:id="rId${c + 1}"/></worksheet>`
+        tail += `<legacyDrawing r:id="rId${c + 1}"/>`
         files.set(`xl/comments${k + 1}.xml`, commentsXml(o.notes))
         files.set(`xl/drawings/vmlDrawing${k + 1}.vml`, vmlXml(o.notes, block))
         block += Math.ceil((o.notes.length + 1) / 1024)
         overrides.push(`<Override PartName="/xl/comments${k + 1}.xml" ContentType="${SML}.comments+xml"/>`)
       }
+      if (tail) o.xml[o.xml.length - 1] = `${tail}</worksheet>`
       if (rels.length) files.set(`xl/worksheets/_rels/sheet${k + 1}.xml.rels`, `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels.join('')}</Relationships>`)
       files.set(path, o.xml.join(''))
     })

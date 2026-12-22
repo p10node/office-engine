@@ -4,6 +4,7 @@
  */
 import { colName } from '../../xlsx/workbook'
 import { ERRORS, Parts, R, rkValue, str8At } from './biff'
+import { readAnchor, type Anchor, type SheetChart } from './drawing'
 import type { FormulaEnv } from './formula'
 import type { Palette, XlsxStyles } from './styles'
 
@@ -131,6 +132,8 @@ export interface SheetModel {
   colBreaks: number[]
   /** AutoFilter buttons are shown (the range is the sheet's _FilterDatabase name) */
   autoFilter: boolean
+  /** embedded charts (BIFF8) */
+  charts: SheetChart[]
 }
 
 const names: string[] = []
@@ -264,6 +267,7 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
     rowBreaks: [],
     colBreaks: [],
     autoFilter: false,
+    charts: [],
   }
   const { cr, cc, cx, ck, cv, rows, cols, merges, shared, arrays, links, notes } = m
   let lastKey = -1
@@ -280,6 +284,9 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
   }
   const texts = new Map<number, string>()
   let lastObj = -1
+  /** the place of the shape last read, and of the chart whose substream comes next */
+  let anchor: Anchor | undefined
+  let chartAt: Anchor | undefined
   let pendingString: FormulaCell | undefined
   let lastFormulaKey = -1
 
@@ -317,6 +324,8 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
     if (pos > end) pos = end
     const n = pos - o
     if (type === R.BOF) {
+      if (depth === 1 && chartAt) m.charts.push({ anchor: chartAt, pos: o - 4 })
+      chartAt = undefined
       depth++
       continue
     }
@@ -324,7 +333,7 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
       if (--depth <= 0) break
       continue
     }
-    // embedded charts
+    // embedded charts: read on their own (chart.ts)
     if (depth > 1) continue
     switch (type) {
       case R.LABELSST:
@@ -588,10 +597,19 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
           links[links.length - 1].tooltip = t
         }
         break
-      case R.OBJ:
-        // ftCmo: object type 0x19 is a comment
-        lastObj = n >= 8 && dv.getUint16(o, true) === 0x15 && dv.getUint16(o + 4, true) === 0x19 ? dv.getUint16(o + 6, true) : -1
+      // past 8 KB of drawing records, Excel writes the shapes that follow in CONTINUE records
+      case R.MSODRAWING:
+      case R.CONTINUE:
+        if (b8) anchor = readAnchor(joined(data.subarray(o, pos)))
         break
+      case R.OBJ: {
+        // ftCmo: object type 0x19 is a comment, 5 a chart
+        const kind = n >= 8 && dv.getUint16(o, true) === 0x15 ? dv.getUint16(o + 4, true) : -1
+        lastObj = kind === 0x19 ? dv.getUint16(o + 6, true) : -1
+        chartAt = kind === 5 ? anchor : undefined
+        anchor = undefined
+        break
+      }
       case R.TXO: {
         const more = continues()
         if (lastObj >= 0 && n >= 14) {
