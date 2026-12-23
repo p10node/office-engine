@@ -22,10 +22,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 type Copy = { client: DocumentClient; collab: Collab }
 
-async function join(format: Format, hub: CollabHub, name: string, src: Blob, base = 0): Promise<Copy> {
+async function join(format: Format, hub: CollabHub, name: string, src: Blob, base = 0, latency = 1): Promise<Copy> {
   const client = await DocumentClient.open(src, { worker: false })
   await prepareOf(format, client)
-  const collab = startCollab(client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name }, base })
+  const collab = startCollab(client, { transport: new MemoryTransport(hub, () => latency), room: 'r', user: { name }, base })
   for (let i = 0; i < 300 && collab.status !== 'live' && collab.status !== 'error'; i++) await sleep(5)
   expect(collab.status).toBe('live')
   return { client, collab }
@@ -133,6 +133,83 @@ describe('pptx: a copy that joined from a snapshot', () => {
     await settle([a, b, j])
     const pic = ((await j.client.call('pptx.slide', 0)) as SlideModel).els.find((e) => e.t === 'pic')
     expect(pic).toBeDefined()
+    await same([a, b, j])
+  })
+
+  test('adds a picture the room already has without storing it a second time', async () => {
+    const { hub, file, a, b } = await room()
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+    const put = async (c: Copy, slide: number) => {
+      const rid = await c.client.call('pptx.image', slide, png.buffer.slice(0), 'png')
+      await c.client.call('pptx.shapes', slide, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }])
+    }
+    await put(a, 0)
+    await settle([a, b])
+    const s = await snapshot('pptx', hub, file)
+    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
+    // the newcomer's file has the picture as a part of its own: the same one, sent again, is that part
+    await put(j, 2)
+    await settle([a, b, j])
+    expect(Object.keys(await parts(j)).filter((n) => n.startsWith('ppt/media/image-')).length).toBe(1)
+    await same([a, b, j])
+  })
+
+  test('a slide copied while a picture is on its way to it: the copy is the slide as the room has it, in every copy', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('pptx', hub, 'Ann', file)
+    // (Bob's line is slow: his picture reaches the hub after Ann's copy of the slide)
+    const b = await join('pptx', hub, 'Bob', file, 0, 40)
+    const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+    // the bytes, then the shape: Bob's copy has the slide pointing at the picture before the others do
+    const put = (async () => {
+      const rid = await b.client.call('pptx.image', 0, png.buffer.slice(0), 'png')
+      await b.client.call('pptx.shapes', 0, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }])
+    })()
+    await sleep(10)
+    await a.client.call('pptx.slides', { op: 'duplicate', index: 0 })
+    await put
+    await settle([a, b])
+    expect(hub.rooms.get('r')!.log[0].user).toBe('Ann')
+    await same([a, b])
+    // the copy was made before the picture: it has none, and points at none
+    const copy = a.client.info.pptx!.slides[1].path
+    const rels = (await parts(b))[copy.replace(/([^/]+)$/, '_rels/$1.rels')]
+    expect(rels).not.toContain('/image')
+  })
+
+  test('a thread deleted while somebody answers it goes with the answer, whichever of the two the hub took first', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('pptx', hub, 'Ann', file)
+    // (Bob's line is slow: what he does reaches the hub after what Ann does meanwhile)
+    const b = await join('pptx', hub, 'Bob', file, 0, 40)
+    const slide = a.client.info.pptx!.slides[0].path
+    const root: DocComment = { id: '{B0B0B0B0-B0B0-4B0B-8B0B-B0B0B0B0B0B0}', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'a thread', at: { slide, x: 40, y: 40 } }
+    const reply: DocComment = { id: '{B1B1B1B1-B1B1-4B1B-8B1B-B1B1B1B1B1B1}', parent: root.id, author: { name: 'Bob' }, time: '2026-12-01T10:05:00Z', text: 'an answer' }
+    const ids = async (c: Copy) => (await c.client.direct('comments.list')).map((x) => x.id).sort()
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    const answered = b.client.call('comments.set', reply.id, reply)
+    await a.client.call('comments.set', root.id, null)
+    await answered
+    await settle([a, b])
+    expect(hub.rooms.get('r')!.log.map((x) => x.user)).toEqual(['Ann', 'Ann', 'Bob'])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    const deleted = b.client.call('comments.set', root.id, null)
+    await a.client.call('comments.set', reply.id, reply)
+    await deleted
+    await settle([a, b])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await same([a, b])
+    // the thread set again has no answer left from before, in the copies that were there and in one that joins now
+    const s = await snapshot('pptx', hub, file)
+    const j = await join('pptx', hub, 'Joe', s.file, s.snap.seq)
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b, j])
+    expect([await ids(a), await ids(b), await ids(j)]).toEqual([[root.id], [root.id], [root.id]])
     await same([a, b, j])
   })
 
@@ -297,6 +374,157 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const xml = Buffer.from(await (await ZipArchive.open(new BlobSource(await j.client.call('save')))).bytes('xl/worksheets/sheet1.xml')).toString()
     expect(xml).toContain('<filterColumn colId="3"><customFilters><customFilter operator="greaterThan" val="0"/></customFilters></filterColumn>')
     expect(xml).not.toContain('<filters')
+  })
+
+  test('writes the drawing of a sheet\'s notes as the others do after the sheets changed places', async () => {
+    const { hub, file, a, b } = await room()
+    const sheet = a.client.info.xlsx!.sheets[0].path
+    const cm: DocComment = { id: '{F0F0F0F0-F0F0-4F0F-8F0F-F0F0F0F0F0F0}', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'note', at: { sheet, r: 2, c: 1 } }
+    await a.client.call('comments.set', cm.id, cm)
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    // the second sheet goes first, then a sheet is added before both: the sheet with the note is third in the list
+    await b.client.call('xlsx.bookOp', { op: 'move', from: 1, to: 0 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    await j.client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
+    await a.client.call('xlsx.bookOp', { op: 'move', from: 2, to: 0 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    // (numbered by the sheet's part, sheet1.xml, wherever the sheet stands)
+    expect((await parts(a))['xl/drawings/vmlDrawing1.vml']).toContain('<o:idmap v:ext="edit" data="1"/>')
+    // a note on the copy of the other sheet, by the newcomer: its part is the third, its block too
+    const copy = j.client.info.xlsx!.sheets.find((x) => / \(2\)$/.test(x.name))!
+    const more: DocComment = { ...cm, id: '{F1F1F1F1-F1F1-4F1F-8F1F-F1F1F1F1F1F1}', at: { sheet: copy.path, r: 0, c: 0 } }
+    await j.client.call('comments.set', more.id, more)
+    await settle([a, b, j])
+    await same([a, b, j])
+    expect((await parts(b))['xl/drawings/vmlDrawing3.vml']).toContain('<o:idmap v:ext="edit" data="3"/>')
+  })
+
+  test('lists the filters of two sheets in the order of their sheets, after the sheets changed places too', async () => {
+    const { hub, file, a, b } = await room()
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 8, c1: 2 } })
+    await b.client.call('xlsx.sheetOp', 1, { op: 'filter', range: { r0: 0, c0: 0, r1: 3, c1: 1 } })
+    await settle([a, b])
+    // (its file names the two filters; the others write them when they save)
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await b.client.call('xlsx.bookOp', { op: 'move', from: 0, to: 1 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    const names = [...(await parts(j))['xl/workbook.xml'].matchAll(/<definedName name="_xlnm\._FilterDatabase" localSheetId="(\d)"[^>]*>([^<!]+)!/g)].map((m) => [m[1], m[2]])
+    expect(names).toEqual([['0', 'Lists'], ['1', 'Sales']])
+  })
+
+  test('writes the view of a sheet whose grid lines were hidden as the others do: a view made for it, a view it had', async () => {
+    const { hub, file, a, b } = await room()
+    // the second sheet has no view in the file: one is made for it, and read from the snapshot by the newcomer
+    await a.client.call('xlsx.sheetOp', 1, { op: 'gridlines', show: false })
+    await b.client.call('xlsx.sheetOp', 0, { op: 'freeze', rows: 1, cols: 1 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    // columns put in: the sheet is written again, by the newcomer from the view its file has
+    await b.client.call('xlsx.sheetOp', 1, { op: 'insertCols', at: 1, n: 1 })
+    // grid lines hidden on a sheet whose view the newcomer's file has with a pane, and the others' file not at all
+    await j.client.call('xlsx.sheetOp', 0, { op: 'gridlines', show: false })
+    await settle([a, b, j])
+    await same([a, b, j])
+    const file2 = await parts(a)
+    expect(file2['xl/worksheets/sheet2.xml']).toContain('<sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews>')
+    expect(file2['xl/worksheets/sheet1.xml']).toMatch(/<sheetView showGridLines="0" workbookViewId="0"><pane /)
+  })
+
+  test('a sheet that was edited, then deleted: the workbook still asks to be calculated when opened, as the file saved in between does', async () => {
+    const { hub, file, a, b } = await room()
+    await a.client.call('xlsx.set', 0, [{ r: 20, c: 0, input: '7' }])
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await j.client.call('xlsx.bookOp', { op: 'delete', index: 0 })
+    await settle([a, b, j])
+    await same([a, b, j])
+    expect((await parts(a))['xl/workbook.xml']).toContain('fullCalcOnLoad="1"')
+  })
+
+  test('a sheet copied while a formula typed here is taken back: the copy has the cell as the file has it', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('xlsx', hub, 'Ann', file)
+    const c = await join('xlsx', hub, 'Cy', file)
+    // (Bob's line is slow: what he types reaches the hub after the others' edits, which reach him one at a time)
+    const b = await join('xlsx', hub, 'Bob', file, 0, 40)
+    // Bob types into the first sheet a formula that reads the second; meanwhile Ann changes a cell of the second, and
+    // Cy copies the first. Bob's copy computes his formula again with Ann's edit, then takes the formula back to put
+    // Cy's copy of the sheet before it: the cell that is copied is the text the file has, spelled as the file has it.
+    const typed = b.client.call('xlsx.set', 0, [{ r: 6, c: 4, input: "=SUM('Lists'!A1:B4)+E6" }])
+    await a.client.call('xlsx.set', 1, [{ r: 0, c: 1, input: 'y14' }])
+    await c.client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
+    await typed
+    await settle([a, b, c])
+    // (Bob's is the last the hub took, and he had seen neither of the others')
+    expect(hub.rooms.get('r')!.log.map((x) => x.user)).toEqual(['Ann', 'Cy', 'Bob'])
+    expect(hub.rooms.get('r')!.log[2].base).toBe(0)
+    await same([a, b, c])
+    expect((await parts(b))['xl/worksheets/sheet3.xml']).toContain('<c r="E7" t="inlineStr"><is><t>f</t></is></c>')
+  })
+
+  test('a reply set before its thread is not kept: the thread set later has none, for a copy that joined in between too', async () => {
+    const { hub, file, a, b } = await room()
+    const sheet = a.client.info.xlsx!.sheets[0].path
+    const root: DocComment = { id: '{E0E0E0E0-E0E0-4E0E-8E0E-E0E0E0E0E0E0}', author: { name: 'Bob' }, time: '2026-12-01T10:05:00Z', text: 'a thread', at: { sheet, r: 3, c: 1 } }
+    const reply: DocComment = { id: '{E1E1E1E1-E1E1-4E1E-8E1E-E1E1E1E1E1E1}', parent: root.id, author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'an answer to nothing' }
+    await a.client.call('comments.set', reply.id, reply)
+    await settle([a, b])
+    expect(await b.client.direct('comments.list')).toEqual([])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await b.client.call('comments.set', root.id, root)
+    await settle([a, b, j])
+    for (const c of [a, b, j]) expect((await c.client.direct('comments.list')).map((x) => x.id)).toEqual([root.id])
+    await same([a, b, j])
+  })
+
+  test('a thread deleted while somebody answers it goes with the answer, whichever of the two the hub took first', async () => {
+    const hub = new CollabHub()
+    const file = await upload()
+    const a = await join('xlsx', hub, 'Ann', file)
+    // (Bob's line is slow: what he does reaches the hub after what Ann does meanwhile)
+    const b = await join('xlsx', hub, 'Bob', file, 0, 40)
+    const sheet = a.client.info.xlsx!.sheets[0].path
+    const root: DocComment = { id: '{E2E2E2E2-E2E2-4E2E-8E2E-E2E2E2E2E2E2}', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'a thread', at: { sheet, r: 3, c: 1 } }
+    const reply: DocComment = { id: '{E3E3E3E3-E3E3-4E3E-8E3E-E3E3E3E3E3E3}', parent: root.id, author: { name: 'Bob' }, time: '2026-12-01T10:05:00Z', text: 'an answer' }
+    const ids = async (c: Copy) => (await c.client.direct('comments.list')).map((x) => x.id).sort()
+    const log = () => hub.rooms.get('r')!.log.map((x) => x.user)
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    // Bob answers, Ann deletes the thread first: the answer has no thread, and is not kept
+    const answered = b.client.call('comments.set', reply.id, reply)
+    await a.client.call('comments.set', root.id, null)
+    await answered
+    await settle([a, b])
+    expect(log()).toEqual(['Ann', 'Ann', 'Bob'])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await same([a, b])
+    // Bob deletes the thread, Ann answers it first: Bob's copy puts the thread back, takes the answer, deletes both
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b])
+    const deleted = b.client.call('comments.set', root.id, null)
+    await a.client.call('comments.set', reply.id, reply)
+    await deleted
+    await settle([a, b])
+    expect(log().slice(3)).toEqual(['Ann', 'Ann', 'Bob'])
+    expect([await ids(a), await ids(b)]).toEqual([[], []])
+    await same([a, b])
+    // the thread set again has no answer left from before, in the copies that were there and in one that joins now
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await a.client.call('comments.set', root.id, root)
+    await settle([a, b, j])
+    expect([await ids(a), await ids(b), await ids(j)]).toEqual([[root.id], [root.id], [root.id]])
+    await same([a, b, j])
   })
 
   test('two edits made at once to two cells one formula reads: every copy writes the formula the same, one that joins later too', async () => {

@@ -56,8 +56,39 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   personsPath?: string
   /** sheet path → its comment parts as the file has them (a save writes into a copy of the package: nothing of it is kept here) */
   readonly parts = new Map<string, { threaded?: string; legacy?: string; vml?: string; vmlRid?: string }>()
-  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
+  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`, `CommentStore.whole`)
   protected override ranked = false
+  protected override whole = true
+  /** the sheets of the workbook, as it lists them now (a thread is on a cell of one of them) */
+  sheets?: { path: string }[]
+
+  protected override placed(c: DocComment): boolean {
+    const at = c.at
+    return !!at && 'sheet' in at && (!this.sheets || this.sheets.some((s) => s.path === at.sheet))
+  }
+
+  /**
+   * One thread per cell, as a file gives the comments back: of two threads on one cell the first (by time, then by id,
+   * the order they are written in) is the thread, and the other answers it, with its replies. For what puts threads
+   * back where they were without asking whether the cell is still free (an undo of rows deleted, here alone).
+   */
+  join(): void {
+    const first = new Map<string, string>()
+    for (const t of this.threads()) {
+      const a = t.root.at
+      if (!a || !('sheet' in a)) continue
+      const k = `${a.sheet}\n${a.r}\n${a.c}`
+      const to = first.get(k)
+      if (to === undefined) {
+        first.set(k, t.root.id)
+        continue
+      }
+      for (const c of [t.root, ...t.replies]) {
+        const { at: _at, done: _done, ...rest } = c
+        this.set(c.id, { ...rest, parent: to })
+      }
+    }
+  }
 
   /** a comment is written under a GUID: its own, or the one made from its id (the same every time) */
   override key(id: string): string {
@@ -227,6 +258,13 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
       store.map.set(id, { ...rest, parent: to })
     }
   }
+  // a reply whose thread the file does not have is never shown nor written back: not kept (see `CommentStore.whole`)
+  for (const [id, c] of [...store.map]) {
+    if (!c.parent || (store.map.has(c.parent) && !store.map.get(c.parent)!.parent)) continue
+    store.map.delete(id)
+    store.orig.delete(id)
+  }
+  store.sheets = sheets
   return store
 }
 
@@ -239,6 +277,21 @@ const guidOf = (id: string) => (guidRe.test(id) ? id : guidFrom('xlsx comment\n'
 
 /** the number in the name of a sheet's part (`xl/worksheets/sheet3.xml`: 3) */
 const sheetNo = (path: string) => /(\d+)\.[^./]+$/.exec(path)?.[1]
+
+/**
+ * The block of shape ids the notes of sheet `sheet` are numbered in (`o:idmap`, a block is 1024 ids): the number of
+ * the sheet's part, which stays the sheet's while the workbook is edited. Its place in the list of sheets does not: a
+ * sheet moved, or one added before it, gave its drawing another block in the copy that wrote it again, and left it
+ * in one that kept the drawing its file had. Only a part named as sheets are (`xl/worksheets/sheet3.xml`: no two of
+ * them have one number) takes its number; any other takes a block made from its whole name, above those.
+ */
+function blockOf(sheet: string): number {
+  const n = Number(/^\/?xl\/worksheets\/sheet(\d+)\.xml$/i.exec(sheet)?.[1])
+  if (Number.isInteger(n) && n > 0 && n < 30_000) return n
+  let h = 0
+  for (const ch of sheet.toLowerCase()) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0
+  return 30_000 + (h % 30_000)
+}
 
 /**
  * The name of a comment part made for sheet `sheet`: numbered as the sheet's part is (`xl/comments3.xml` for
@@ -456,9 +509,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     if (o) changed.add(o.sheet)
   }
   for (const [sheet, list] of bySheet) if (list.some((t) => [t.root, ...t.replies].some((c) => store.touched.has(c.id)))) changed.add(sheet)
-  let block = 0
   for (const s of sheets) {
-    block++
+    const block = blockOf(s.path)
     if (!changed.has(s.path)) {
       // (left as the file has it: the persons its comments name stay in the list)
       for (const t of bySheet.get(s.path) ?? []) for (const c of [t.root, ...t.replies]) if (store.orig.get(c.id)?.people) for (const u of [c.author, ...(c.mentions ?? [])]) personOf(c, u)

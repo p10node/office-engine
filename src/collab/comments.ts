@@ -18,20 +18,30 @@ export interface CommentOp {
 
 export const isCommentOp = (op: unknown): op is CommentOp => !!op && typeof op === 'object' && (op as { t?: unknown }).t === 'comment'
 
+/** what taking a comment op back puts back: the comment as it was, the replies that went with a thread it deleted; `none`: it changed nothing */
 interface CommentUndo {
   cid: string
   prev: DocComment | null
+  gone?: DocComment[]
+  none?: true
 }
 
 const isCommentUndo = (u: unknown): u is CommentUndo => !!u && typeof u === 'object' && 'cid' in u && 'prev' in u
 
 export async function applyComment(client: DocumentClient, op: CommentOp): Promise<ApplyResult> {
-  const prev = await client.direct('comments.set', op.cid, op.c)
-  return { undo: { cid: op.cid, prev } satisfies CommentUndo, result: prev }
+  const did = await client.direct('collab.comment', op.cid, op.c)
+  // (what nothing came of is not taken back either: setting the comment as it is would mark it changed, here only)
+  const undo: CommentUndo = { cid: op.cid, prev: did.prev, ...(did.gone.length ? { gone: did.gone } : {}), ...(did.changed ? {} : { none: true }) }
+  return { undo, result: did.prev }
 }
 
 /** reverts a comment op (its undo token); false when `undo` is not one */
 export function revertComment(client: DocumentClient, undo: unknown): Promise<void> | false {
   if (!isCommentUndo(undo)) return false
-  return client.direct('comments.set', undo.cid, undo.prev).then(() => undefined)
+  if (undo.none) return Promise.resolve()
+  return (async () => {
+    await client.direct('comments.set', undo.cid, undo.prev)
+    // (after their thread: a reply is kept with it)
+    for (const r of undo.gone ?? []) await client.direct('comments.set', r.id, r)
+  })()
 }

@@ -926,6 +926,7 @@ export class XlsxWorkbook {
       console.warn('[office-engine] comments not read:', e.message)
       return new XlsxComments()
     })
+    wb.comments.sheets = sheets
     return wb
   }
 

@@ -77,9 +77,10 @@ export function transformP(op: POp, prior: POp): POp | null {
 /** whether remote ops interact with pending local ones (→ rebase) */
 export function conflictsP(pending: POp[], remote: POp[]): boolean {
   if (remote.some((o) => o.t === 'slides' || o.t === 'revert') || pending.some((o) => o.t === 'revert')) return true
-  // the same comment set on both sides: the one sequenced first is applied first everywhere
-  const cids = new Set(pending.flatMap((o) => (o.t === 'comment' ? [o.cid] : [])))
-  if (remote.some((o) => o.t === 'comment' && cids.has(o.cid))) return true
+  // Comments set on both sides: the one sequenced first is applied first everywhere. Not only the same comment set
+  // twice: a thread goes with its replies and a reply is kept with its thread (`CommentStore.whole`), so a thread
+  // deleted on one side and answered on the other is one thing or the other by the order they are applied in.
+  if (pending.some((o) => o.t === 'comment') && remote.some((o) => o.t === 'comment')) return true
   const mine = new Set(pending.flatMap((o) => ('slide' in o && o.t !== 'image' ? [o.slide] : [])))
   return remote.some((o) => 'slide' in o && o.t !== 'image' && mine.has(o.slide))
 }

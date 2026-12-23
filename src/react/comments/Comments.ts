@@ -320,11 +320,13 @@ export class CommentsCtl {
   async remove(id: string): Promise<boolean> {
     const c = this.list.get(id)
     if (!c) return false
-    // the event needs the thread as it was
+    // the event needs the thread as it was (in a workbook or a presentation its replies go with it)
     const quote = this.quoteOf(c.parent ?? id)
+    const thread = c.parent ? (this.list.get(c.parent) ?? c) : c
+    const participants = this.participants(c.parent ?? id, id)
     if (!(await this.write(id, null))) return false
     try {
-      this.opts.onEvent?.({ type: 'delete', comment: c, thread: c.parent ? (this.list.get(c.parent) ?? c) : c, mentioned: [], participants: this.participants(c.parent ?? id, id), quote })
+      this.opts.onEvent?.({ type: 'delete', comment: c, thread, mentioned: [], participants, quote })
     } catch (e) {
       console.error('[office-engine] comment event handler failed', e)
     }

@@ -1,5 +1,5 @@
 import type { DocKind } from '../opc'
-import type { DocComment } from '../comments'
+import type { CommentChange, DocComment } from '../comments'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
@@ -141,7 +141,12 @@ export interface Methods {
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
-  /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
+  /**
+   * Sets comment `id` (null deletes it); returns what it was. In a workbook or a presentation a thread is kept whole:
+   * a thread deleted takes its replies with it, and a reply to a thread that is not there, or a thread on a sheet or
+   * a slide that is not there, is not kept (nothing changes). In a document a root's replies are left out of the
+   * file with it.
+   */
   'comments.set'(id: string, c: DocComment | null): DocComment | null
   /** builds the edited file */
   save(): Blob
@@ -248,6 +253,8 @@ export interface Methods {
    * applied the same operations, whatever order it got them in (null: a kind without one). See `Adapter.digest`.
    */
   'collab.digest'(): string | null
+  /** collaboration: `comments.set`, saying what it did (the replies that went with a thread, whether anything changed), for who takes it back */
+  'collab.comment'(id: string, c: DocComment | null): CommentChange
 }
 
 export interface Events {

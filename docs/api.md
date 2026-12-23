@@ -608,6 +608,8 @@ await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), 
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
+// in a workbook or a presentation a thread is kept whole: deleting it (`null`) deletes its replies, and a reply to a thread that is
+// not there, or a thread on a sheet or a slide that is not there, is not kept (nothing changes; the call returns what the comment was)
 const blob = await doc.call('save')        // edited file
 await doc.call('plain.source')             // text of a Markdown / HTML / diagram / source file (null for other files)
 await doc.call('plain.original')           // a source file's bytes as opened (null for other files)

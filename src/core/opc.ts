@@ -605,11 +605,31 @@ export class OpcPackage {
    */
   contentName(dir: string, base: string, bytes: Uint8Array, ext: string): string {
     const h = hash128Bytes(bytes)
+    let crc: number | undefined
     for (let k = 0; ; k++) {
       const p = `${dir}/${base}-${hexOf(k ? hash128(`${hexOf(h, 32)}#${k}`) : h, 16)}.${ext}`
+      if (!this.has(p)) return p
       const had = this.changed(p)
-      if (!this.has(p) || (had instanceof Uint8Array && sameBytes(had, bytes))) return p
+      if (had !== undefined) {
+        if (had instanceof Uint8Array && sameBytes(had, bytes)) return p
+        continue
+      }
+      // A part of the file: the same picture when its size and CRC-32 say so (with the 64 bits of its name; nothing is
+      // read). Told from the parts changed here only, a picture the file had already was stored again under the next
+      // name by a copy that opened the saved file, and once by a copy that had added it itself.
+      const e = this.zip.get(p)
+      if (e && e.size === bytes.length && e.crc >>> 0 === (crc ??= crc32(bytes)) >>> 0) return p
     }
+  }
+
+  /**
+   * The part that holds `bytes`, under the name made from them (`contentName`): written, unless the package has it
+   * already. Returns its path.
+   */
+  putContent(dir: string, base: string, bytes: Uint8Array, ext: string): string {
+    const p = this.contentName(dir, base, bytes, ext)
+    if (!this.has(p)) this.setPart(p, bytes)
+    return p
   }
 
   /** Free part name like `word/media/image7.png`. */

@@ -365,6 +365,7 @@ export class PptxPresentation {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
+    pres.comments.slides = () => pres.meta.slides
     return pres
   }
 

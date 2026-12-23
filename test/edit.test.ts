@@ -203,6 +203,35 @@ describe('pptx: a shape inserted on a slide left without one', () => {
   })
 })
 
+describe('a picture the file already holds, added again', () => {
+  const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+  const media = async (file: Blob, dir: string) => (await ZipArchive.open(new BlobSource(file))).list().map((e) => e.name).filter((n) => n.startsWith(dir) && n.includes('image-'))
+
+  test('pptx: is the one part, also in a copy that opened the saved file', async () => {
+    const first = new Engine(() => {})
+    await first.open(new Blob([await Bun.file(S('sample.pptx')).arrayBuffer()]), {})
+    const rid = await first.call('pptx.image', [0, png.buffer.slice(0), 'png'])
+    await first.call('pptx.shapes', [0, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid }]])
+    const saved = (await first.call('save', [])) as Blob
+    const one = await media(saved, 'ppt/media/')
+    expect(one.length).toBe(1)
+    // the file read again, the same picture put on another slide: stored once, and named by both slides
+    const again = new Engine(() => {})
+    await again.open(saved, {})
+    const rid2 = await again.call('pptx.image', [1, png.buffer.slice(0), 'png'])
+    await again.call('pptx.shapes', [1, [{ op: 'insert', kind: 'image', box: { x: 20, y: 20, w: 40, h: 40 }, rid: rid2 }]])
+    const out = (await again.call('save', [])) as Blob
+    expect(await media(out, 'ppt/media/')).toEqual(one)
+    const zip = await ZipArchive.open(new BlobSource(out))
+    for (const rels of ['ppt/slides/_rels/slide1.xml.rels', 'ppt/slides/_rels/slide2.xml.rels']) expect(await zip.text(rels)).toContain(one[0].slice('ppt/'.length))
+    // (another picture is another part)
+    const other = png.slice()
+    other[other.length - 20] ^= 1
+    await again.call('pptx.image', [1, other.buffer.slice(0), 'png'])
+    expect((await media((await again.call('save', [])) as Blob, 'ppt/media/')).length).toBe(2)
+  })
+})
+
 describe('pptx: a slide added under the part name of one that was deleted', () => {
   test('has texts of its own: nothing kept of the deleted slide is theirs', async () => {
     const engine = new Engine(() => {})
