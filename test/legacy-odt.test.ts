@@ -394,6 +394,34 @@ describe('OpenDocument text → DOCX', () => {
     expect(paras.find((p) => textOf(p) === 'C')!.ps).toMatchObject({ indL: 36, indFirst: -18 })
   })
 
+  test('lists: levels that show no number count, and one the style does not have is numbered', async () => {
+    const level = (n: number, fmt: string) => `<text:list-level-style-number text:level="${n}" style:num-format="${fmt}"${fmt && ' style:num-suffix="."'}/>`
+    const auto = `<text:list-style style:name="E">${level(1, '1')}${level(2, 'a')}${level(3, '')}${level(4, '1')}</text:list-style><text:list-style style:name="T">${level(1, '1')}${level(2, 'a')}</text:list-style>`
+    const item = (...x: string[]) => `<text:list-item>${x.map((t) => (t.startsWith('<') ? t : `<text:p>${t}</text:p>`)).join('')}</text:list-item>`
+    const list = (...x: string[]) => `<text:list>${x.join('')}</text:list>`
+    const markers = async (style: string, ...x: string[]) => (await open(await odt({ auto, body: `<text:list text:style-name="${style}">${x.join('')}</text:list>` }))).paras.map((p) => `${p.marker?.text ?? ''}${textOf(p)}`)
+    // (the numbers LibreOffice shows)
+    const skipped = [item('A', list(item(list(item('X'), item('Y'))), item('B'), item('C'))), item('D')]
+    expect(await markers('E', ...skipped)).toEqual(['1.A', 'X', 'Y', 'b.B', 'c.C', '2.D'])
+    expect(await markers('T', ...skipped)).toEqual(['1.A', '1.X', '2.Y', 'b.B', 'c.C', '2.D'])
+    // (and only there: the next list of that level starts as any other)
+    expect(await markers('E', ...skipped, item('E', list(item('F'))))).toEqual(['1.A', 'X', 'Y', 'b.B', 'c.C', '2.D', '3.E', 'a.F'])
+    // a list that goes on from one without a number of its own
+    const goesOn = await odt({ auto, body: `<text:list text:style-name="E" xml:id="l1">${item(list(item(list(item('X')))))}</text:list><text:p>-</text:p><text:list text:style-name="E" text:continue-list="l1">${item('A')}</text:list>` })
+    expect((await open(goesOn)).paras.map((p) => `${p.marker?.text ?? ''}${textOf(p)}`)).toEqual(['X', '-', '2.A'])
+    // all that go on from one list count on together, also when that one only has a header
+    const part = (attrs: string, ...x: string[]) => `<text:list text:style-name="T"${attrs}>${x.join('')}</text:list><text:p>-</text:p>`
+    const parts = await odt({ auto, body: part(' xml:id="l1"', '<text:list-header><text:p>H</text:p></text:list-header>') + part(' text:continue-list="l1"', item('A')) + part('', item('N')) + part(' text:continue-list="l1"', item('B')) })
+    expect((await open(parts)).paras.map((p) => `${p.marker?.text ?? ''}${textOf(p)}`).filter((t) => t !== '-')).toEqual(['H', '1.A', '1.N', '2.B'])
+    // (and when it goes on from the last list; numbered paragraphs are not that)
+    const single = (t: string) => `<text:numbered-paragraph text:list-id="n" text:style-name="T"><text:p>${t}</text:p></text:numbered-paragraph>`
+    const last = await odt({ auto, body: part('', item('A')) + part(' xml:id="l2" text:continue-numbering="true"', '<text:list-header><text:p>H</text:p></text:list-header>') + part(' text:continue-list="l2"', item('B')) + single('X') + single('Y') + part(' text:continue-numbering="true"', item('C')) })
+    expect((await open(last)).paras.map((p) => `${p.marker?.text ?? ''}${textOf(p)}`).filter((t) => t !== '-')).toEqual(['1.A', 'H', '2.B', '1.X', '2.Y', '3.C'])
+    // the levels below one without a number begin again after it
+    const under = (t: string, ...x: string[]) => item(t, list(...x.map((y) => item(y))))
+    expect(await markers('E', item('A', list(item('B', list(under('X', 'U', 'V'), under('Y', 'W'))))))).toEqual(['1.A', 'a.B', 'X', '1.U', '2.V', 'Y', '1.W'])
+  })
+
   test('tables: columns, spans, covered cells, header rows, cell formatting, nested tables', async () => {
     const auto =
       style('T', 'table', '<style:table-properties style:width="6in" table:align="center"/>') +

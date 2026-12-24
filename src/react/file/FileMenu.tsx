@@ -52,6 +52,8 @@ export interface FileActionsOptions {
   save: () => Promise<void>
   /** the document in its own format */
   downloadOriginal: () => Promise<void>
+  /** an OpenDocument file saved in its own format: downloads it as the Word document */
+  office?: () => Promise<void>
   /** a picture file (SVG): downloads are the Word document, PDF and the picture itself */
   picture?: { label: string; ext: string; download: () => Promise<void> }
   /** a mail message's attachments: each is saved from the menu */
@@ -104,7 +106,8 @@ export function useFileActions(o: FileActionsOptions): FileActions {
   section(fileItems)
   if (o.canDownload && kind) {
     section([
-      { value: 'original', label: t.kind[kind], icon: kind === 'pdf' ? 'pdf' : 'save', hint: o.ext || EXT[kind], head: t.file.downloadAs },
+      { value: 'original', label: o.office ? t.converted.odt : t.kind[kind], icon: kind === 'pdf' ? 'pdf' : 'save', hint: o.ext || EXT[kind], head: t.file.downloadAs },
+      ...(o.office ? [{ value: 'office', label: t.kind[kind], icon: 'save', hint: EXT[kind] } as const] : []),
       // (a PDF file is its own PDF, and is not laid out as a web page: its text is what there is to export)
       ...(kind === 'pdf' ? [] : [{ value: 'pdf', label: t.file.pdf, icon: 'pdf', hint: '.pdf' } as const]),
       ...(o.picture
@@ -164,6 +167,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     }
     if (!c.kind || !c.canDownload) return
     if (action === 'original') return c.downloadOriginal()
+    if (action === 'office') return c.office?.()
     if (action === 'picture') return c.picture?.download()
     if (action.startsWith('attachment:')) return c.attachments?.[Number(action.slice(11))]?.download()
     if (!ops) throw new Error(t.common.stillLoading)

@@ -252,7 +252,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
   opts.signal?.addEventListener('abort', stop, { once: true })
   try {
     const name = opts.name ?? (typeof File !== 'undefined' && input instanceof File ? input.name : undefined)
-    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), maxUnpacked: opts.maxUnpacked ?? GB })
+    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), nativeOdf: false, maxUnpacked: opts.maxUnpacked ?? GB })
     aborted(opts.signal)
     // (the viewer shows a PDF as it is, through pdf.js: nothing here reads its pages)
     if (info.kind === 'pdf') throw pdfInput()

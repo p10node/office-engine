@@ -342,7 +342,8 @@ export type SpecRun =
   | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark }
   | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string; cm?: string[]; tc?: TrackMark }
   | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string; cm?: string[] }
-  | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; set?: RunSet; cm?: string[] }
+  /** `src`: the field of the file it is, for the mark a converter left on it (see `legacy/odf/odt-record.ts`) */
+  | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; src?: SrcRef; set?: RunSet; cm?: string[] }
   /** a TeX formula with no source run (pasted): written as a new equation */
   | { obj: 'math'; math: TexMath; cm?: string[]; tc?: TrackMark }
   /** a symbol character with no source run (pasted from another document): written as a new w:sym */

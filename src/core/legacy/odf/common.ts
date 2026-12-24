@@ -42,12 +42,45 @@ const CANON: Record<string, string> = dict({
 
 const ATTR = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
 
+/** where an element is in its XML: its start tag [s, open), its content [open, close) and its end tag [close, e); a self-closing one has none of the last two */
+export interface Span {
+  s: number
+  open: number
+  close: number
+  e: number
+}
+
+/** The text an XML document was parsed from, and where its elements are in it: what is not changed is written back from there. */
+export class SourceMap {
+  readonly spans = new Map<ONode, Span>()
+  /**
+   * Why pieces of this text cannot be put next to ones written here (undefined: they can): namespace prefixes other than
+   * the usual ODF ones, declarations that change on the way, elements that do not close as they open.
+   */
+  odd?: string
+  constructor(readonly xml: string) {}
+
+  /** an element as written */
+  slice(n: ONode): string | undefined {
+    const p = this.spans.get(n)
+    return p && this.xml.slice(p.s, p.e)
+  }
+
+  /** the start tag of an element as written (never self-closing) */
+  tag(n: ONode): string | undefined {
+    const p = this.spans.get(n)
+    return p && this.xml.slice(p.s, p.open).replace(/\s*\/>$/, '>')
+  }
+}
+
+const CANON_PREFIX = new Set(Object.values(CANON))
+
 /**
  * Parses XML into ONodes (the root element); namespace prefixes are made the canonical ODF ones. One pass straight
  * to the tree (a large spreadsheet's content.xml is 100 MB and more); a namespace scope is copied only by the
- * elements that declare one.
+ * elements that declare one. `map` (made of the same text) takes where the elements are.
  */
-export function parseOdfXml(xml: string): ONode {
+export function parseOdfXml(xml: string, map?: SourceMap): ONode {
   const base = new Map<string, string>()
   const stack: { node: ONode; scope: Map<string, string> }[] = []
   let scope = base
@@ -83,13 +116,25 @@ export function parseOdfXml(xml: string): ONode {
         end = xml.indexOf(']]>', lt) + 3
         if (top) top.node.kids.push(xml.slice(lt + 9, end > 2 ? end - 3 : n))
       } else if (c === 63) end = xml.indexOf('?>', lt) + 2
-      else end = xml.indexOf('>', lt) + 1
+      else {
+        end = xml.indexOf('>', lt) + 1
+        if (map && xml.slice(lt, end).includes('[')) map.odd ??= 'it has a document type of its own'
+      }
       i = end <= 2 ? n : end
       continue
     }
     if (c === 47) {
       const gt = xml.indexOf('>', lt)
-      stack.pop()
+      const closed = stack.pop()
+      if (map) {
+        const p = closed && map.spans.get(closed.node)
+        if (p) {
+          p.close = lt
+          p.e = gt < 0 ? n : gt + 1
+        }
+        const name = xml.slice(lt + 2, gt < 0 ? n : gt).trim()
+        if (!p || !xml.startsWith(name, p.s + 1) || /[^\s>]/.test(xml[p.s + 1 + name.length])) map.odd ??= 'its XML is damaged'
+      }
       scope = stack.length ? stack[stack.length - 1].scope : base
       i = gt < 0 ? n : gt + 1
       continue
@@ -119,12 +164,16 @@ export function parseOdfXml(xml: string): ONode {
         const v = decodeEntities(m[2] ?? m[3] ?? '')
         if (m[1].startsWith('xmlns:')) {
           if (own === scope) own = new Map(scope)
-          own.set(m[1].slice(6), v)
+          const prefix = m[1].slice(6)
+          own.set(prefix, v)
+          // (a prefix that means the same everywhere in the file, the usual one for an ODF namespace)
+          if (map && ((CANON[v] ?? prefix) !== prefix || (CANON_PREFIX.has(prefix) && !CANON[v]))) map.odd ??= 'it names the namespaces in its own way'
         } else pairs.push([m[1], v])
       }
     }
     scope = own
     const node: ONode = { name: fix(qname), attrs: {}, kids: [] }
+    map?.spans.set(node, { s: lt, open: gt + 1, close: gt + 1, e: gt + 1 })
     for (const [k, v] of pairs) node.attrs[fix(k)] = v
     if (top) top.node.kids.push(node)
     else root ??= node
@@ -134,6 +183,7 @@ export function parseOdfXml(xml: string): ONode {
     i = gt + 1
   }
   if (!root) throw new Error('Empty XML document')
+  if (map && stack.length) map.odd ??= 'its XML is damaged'
   return root
 }
 
@@ -317,8 +367,14 @@ export class OdfPackage {
 
   readonly styles: OdfStyles
 
-  /** Reads a package (ZIP) or a flat XML document (where content, styles, settings and meta are one document). */
-  static async open(src: ZipArchive | string): Promise<OdfPackage> {
+  /** the text of content.xml and styles.xml with their elements' places in it (a package opened to be saved, see `open`) */
+  source?: { content: SourceMap; styles?: SourceMap }
+
+  /**
+   * Reads a package (ZIP) or a flat XML document (where content, styles, settings and meta are one document).
+   * `mapped`: a package that is written back keeps where its elements are (`source`).
+   */
+  static async open(src: ZipArchive | string, mapped = false): Promise<OdfPackage> {
     if (typeof src === 'string') {
       const root = parseOdfXml(src)
       return new OdfPackage(root, root, child(root, 'office:settings') ? root : undefined, root, null)
@@ -334,10 +390,19 @@ export class OdfPackage {
         }
       }
     }
-    const read = async (p: string) => (src.has(p) ? parseOdfXml(await src.text(p)) : undefined)
+    const maps = new Map<string, SourceMap>()
+    const read = async (p: string) => {
+      if (!src.has(p)) return undefined
+      const xml = await src.text(p)
+      const map = mapped ? new SourceMap(xml) : undefined
+      if (map) maps.set(p, map)
+      return parseOdfXml(xml, map)
+    }
     const content = await read('content.xml')
     if (!content) throw new Error('OpenDocument package without content.xml')
-    return new OdfPackage(content, await read('styles.xml'), await read('settings.xml'), await read('meta.xml'), src)
+    const pkg = new OdfPackage(content, await read('styles.xml'), await read('settings.xml'), await read('meta.xml'), src)
+    if (mapped) pkg.source = { content: maps.get('content.xml')!, styles: maps.get('styles.xml') }
+    return pkg
   }
 
   /** office:body's document element: office:text, office:spreadsheet or office:presentation */

@@ -170,6 +170,7 @@ DOCX keeps its own rule (the upload is the file every copy opens), and its saved
 
 ## Limitations
 
+- An OpenDocument text file is edited in a room as the Word document it is converted to, and saved as one: `nativeOdf` has no effect there (`startCollab` refuses a client opened with it). `DocViewer` opens such a file again when `collab` is set later, unless it was edited: then it stays as it is, to be saved, and the session reports the error
 - Undo / redo only touches your own changes: a cell someone else typed over since is left as they left it. In a document, undo of typing in a paragraph someone else typed in since takes back your characters only; where the two changes are of the same characters, or yours was a change of formatting or of several paragraphs, that step is left out
 - A slide someone else adds, moves or deletes does not end the text you are typing in another slide: it goes on in its slide (the editing ends when that slide itself is deleted)
 - A formula typed while someone else inserts / deletes rows or columns, or renames a sheet, is rewritten with that operation (it reads the cells meant)

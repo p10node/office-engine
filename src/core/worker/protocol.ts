@@ -83,6 +83,12 @@ export interface OpenParams {
    * dates are written in (default: the browser's). The viewer gives its own UI texts.
    */
   mail?: { texts?: Partial<MailTexts>; locale?: string }
+  /**
+   * OpenDocument files are saved in their own format: what was edited is written into the file itself, the rest of it
+   * is kept as it is. Text documents (.odt) only for now; templates (.ott), flat files (.fodt), spreadsheets and
+   * presentations are saved as Office files whatever this says. `OpenResult.ext` tells which it is. Default: false.
+   */
+  nativeOdf?: boolean
 }
 
 export interface OpenResult {
@@ -102,13 +108,14 @@ export interface OpenResult {
   language?: string
   /**
    * converted from another format, editable: Word / Excel / PowerPoint 97-2003 (doc, xls, ppt), RTF, OpenDocument
-   * (odt, ods, odp); saving writes the Office Open XML file (docx, xlsx, pptx)
+   * (odt, ods, odp); saving writes the Office Open XML file (docx, xlsx, pptx), or the .odt (see `ext`) with `nativeOdf`
    */
   converted?: LegacyFormat
   /**
    * The file is not the plain document of its kind but a variant: with macros (docm, xlsm, pptm), a template (dotx,
    * xltx, potx and their macro forms), a slide show (ppsx, ppsm). Saving keeps it that: this is the extension of the
-   * saved file (the macros, which the engine does not read, are kept in it).
+   * saved file (the macros, which the engine does not read, are kept in it). 'odt': a text document saved as the
+   * OpenDocument file it is (`OpenParams.nativeOdf`).
    */
   ext?: string
   xlsx?: WorkbookMeta
@@ -144,7 +151,8 @@ export interface Methods {
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
   'comments.set'(id: string, c: DocComment | null): DocComment | null
   /** builds the edited file */
-  save(): Blob
+  /** the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document it is edited as */
+  save(as?: 'docx'): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   'xlsx.block'(sheet: number, r0: number, r1: number): BlockOut

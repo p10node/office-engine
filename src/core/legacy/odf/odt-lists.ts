@@ -62,7 +62,7 @@ export class OdtNumbering {
     const levels: Level[] = []
     let xml = ''
     for (let l = 0; l < 9; l++) {
-      const { level, lvl } = this.level(defs.get(l), l)
+      const { level, lvl } = this.level(defs, l, ls.name === 'text:outline-style')
       levels.push(level)
       xml += lvl
     }
@@ -72,12 +72,15 @@ export class OdtNumbering {
     return a
   }
 
-  private level(el: ONode | undefined, l: number): { level: Level; lvl: string } {
+  private level(defs: Map<number, ONode>, l: number, outline: boolean): { level: Level; lvl: string } {
+    const el = defs.get(l)
     if (!el) {
+      // (a level a list style says nothing about is numbered, as LibreOffice does; not one of the outline)
       const left = 36 * (l + 1)
+      const hanging = outline ? 0 : 18
       return {
-        level: { labeled: false, left, hanging: 0, relative: false, start: 1 },
-        lvl: `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val=""/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${tw(left)}" w:hanging="0"/></w:pPr></w:lvl>`,
+        level: { labeled: !outline, left, hanging, relative: false, start: 1 },
+        lvl: `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="${outline ? 'none' : 'decimal'}"/><w:lvlText w:val="${outline ? '' : `%${l + 1}.`}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${tw(left)}" w:hanging="${tw(hanging)}"/></w:pPr></w:lvl>`,
       }
     }
     const a = el.attrs
@@ -121,10 +124,19 @@ export class OdtNumbering {
       const sv = Math.floor(Number(a['text:start-value'] ?? 1))
       start = Number.isFinite(sv) && sv >= 0 ? Math.min(sv, 32767) : 1
       const shown = Math.max(1, Math.min(l + 1, Number(a['text:display-levels'] ?? 1) || 1))
-      const nums = fmt === 'none' ? '' : Array.from({ length: shown }, (_, k) => `%${l + 2 - shown + k}`).join('.')
+      // (the levels above that show no number are left out, and what would stand between)
+      const silent = (k: number) => {
+        const d = defs.get(k)
+        return d ? !/-(bullet|image)$/.test(d.name) && numFmt(d.attrs['style:num-format']) === 'none' : outline
+      }
+      const nums = fmt === 'none' ? '' : Array.from({ length: shown }, (_, k) => l + 1 - shown + k).filter((k) => !silent(k)).map((k) => `%${k + 1}`).join('.')
       text = (a['style:num-prefix'] ?? '') + nums + (a['style:num-suffix'] ?? '')
     }
     const labeled = fmt !== 'none' || text !== ''
+    if (!labeled) {
+      suff = 'nothing'
+      hanging = 0
+    }
     delete rp.u
     const ind = hanging > 0 ? ` w:hanging="${tw(hanging)}"` : hanging < 0 ? ` w:firstLine="${tw(-hanging)}"` : ' w:hanging="0"'
     const tabs = suff === 'tab' && tabPos !== undefined && Math.abs(tabPos - left) > 0.5 && tabPos > left - hanging ? `<w:tabs><w:tab w:val="num" w:pos="${tw(tabPos)}"/></w:tabs>` : ''
@@ -132,6 +144,12 @@ export class OdtNumbering {
       `<w:lvl w:ilvl="${l}"><w:start w:val="${start}"/><w:numFmt w:val="${fmt}"/>${suff !== 'tab' ? `<w:suff w:val="${suff}"/>` : ''}` +
       `<w:lvlText w:val="${escAttr(text)}"/><w:lvlJc w:val="${jc}"/><w:pPr>${tabs}<w:ind w:left="${tw(left)}"${ind}/></w:pPr>${rPrXml(rp)}</w:lvl>`
     return { level: { labeled, left, hanging, relative, start }, lvl }
+  }
+
+  /** the list style an abstract numbering was made of */
+  styleOf(abs: string | undefined): ONode | undefined {
+    for (const [ls, a] of this.abs) if (String(a.id) === abs) return ls
+    return undefined
   }
 
   /** the levels of a list style */

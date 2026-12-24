@@ -94,6 +94,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [pageDlg, setPageDlg] = useState(false)
   /** header / footer dialog, opened on that part */
   const [hfDlg, setHfDlg] = useState<HFKind | null>(null)
+  // an OpenDocument file saved as one: its page styles, headers and footers are kept as they are, changes are not tracked
+  const nativeOdt = client.info?.ext === 'odt'
   const openHF = useCallback((k: HFKind) => setHfDlg(k), [])
   const [done, setDone] = useState<{ error?: string } | null>(null)
   const [zoom, setZoom] = useState<Zoom>(initialZoom)
@@ -1197,7 +1199,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 docStyle={docStyle}
                 editing={isEditing}
                 colResize={colResize}
-                onHF={isEditing && done ? openHF : undefined}
+                onHF={isEditing && done && !nativeOdt ? openHF : undefined}
                 lines={st.lines}
                 avail={availPx}
               />
@@ -1266,8 +1268,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           painter={painter}
           onLink={askLink}
           image={imageActions}
-          onPageSetup={done ? () => setPageDlg(true) : undefined}
-          onHeaderFooter={done ? () => setHfDlg('header') : undefined}
+          onPageSetup={done && !nativeOdt ? () => setPageDlg(true) : undefined}
+          onHeaderFooter={done && !nativeOdt ? () => setHfDlg('header') : undefined}
+          noTracking={nativeOdt}
           onNotice={setToast}
         />
       )}

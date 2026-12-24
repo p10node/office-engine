@@ -117,6 +117,7 @@ const initial: DocViewerProps = {
   allowDownload: flag('allowDownload'),
   fileMenu: flag('fileMenu'),
   allowOpen: flag('allowOpen'),
+  nativeOdf: flag('nativeOdf'),
   thumbnails: flag('thumbnails'),
   captureSelectAll: flag('captureSelectAll'),
   theme: (q.get('theme') as DocViewerProps['theme']) ?? undefined,

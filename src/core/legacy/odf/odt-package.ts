@@ -1,7 +1,7 @@
 /** WordprocessingML pieces of the OpenDocument text converter: runs, notes, settings, core properties and the package. */
 import { Part } from '../../iwork/ooxml'
 import { escText } from '../../raw'
-import { writeZip, type PartData } from '../../zipwrite'
+import type { PartData } from '../../zipwrite'
 import { child, children, type ONode, textContent } from './common'
 import type { OdtMedia } from './odt-draw'
 import { tw, XML_HEAD } from './odt-props'
@@ -29,6 +29,11 @@ export class Runs {
     if (rPr !== this.rPr) this.flush()
     this.rPr = rPr
     this.buf += t
+  }
+
+  /** how much there is so far */
+  get length(): number {
+    return this.out.length + this.buf.length
   }
 
   raw(x: string) {
@@ -84,7 +89,7 @@ export function prependRuns(xml: string, runs: string): string {
 }
 
 /** a cell, text box or note ends with a paragraph */
-export const endWithParagraph = (xml: string) => (/(<\/w:p>|<w:p\/>)$/.test(xml) ? xml : xml + '<w:p/>')
+export const endWithParagraph = (xml: string, last = '<w:p/>') => (/(<\/w:p>|<w:p\/>)$/.test(xml) ? xml : xml + last)
 
 /** an ODF date (time) → W3C date time in UTC, seconds precision ('' when not one) */
 export function isoDate(v: string): string {
@@ -162,8 +167,8 @@ export interface PackPart {
   part?: Part
 }
 
-/** Writes the DOCX package. */
-export function packDocx(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Promise<Blob> {
+/** The files of the DOCX package. */
+export function docxFiles(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Map<string, PartData> {
   const files = new Map<string, PartData>()
   let overrides = `<Override PartName="/word/document.xml" ContentType="${WML}.document.main+xml"/>`
   for (const p of parts) {
@@ -187,5 +192,5 @@ export function packDocx(documentXml: string, doc: Part, parts: PackPart[], medi
   files.set('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rootRels}</Relationships>`)
   files.set('word/document.xml', documentXml)
   files.set(doc.relsPath, doc.relsXml())
-  return writeZip(files, `${WML}.document`)
+  return files
 }

@@ -96,6 +96,13 @@ export interface DocViewerProps {
   fileMenu?: boolean
   /** File → New / Open: replace the document with a blank one or a local file (Office, Pages, Keynote, Numbers, Visio, e-mail, CSV, text, Markdown, HTML). Default true. */
   allowOpen?: boolean
+  /**
+   * OpenDocument files are saved in their own format: what was edited is written into the file, the rest of it stays
+   * as it is. Text documents (.odt) for now; .ods, .odp, .ott and .fodt files are saved as Office files, as all of
+   * them are without it. Read when a document is opened; without effect with `collab` (a room edits the Office file).
+   * Default false.
+   */
+  nativeOdf?: boolean
   /** Extra File menu entries (Share, Version history…), shown before Close. */
   fileMenuItems?: FileMenuItem[]
   /** File → Rename: called with the new name (extension included). Rename is shown when `fileMenu` is on. */
@@ -243,7 +250,7 @@ function Viewer(props: DocViewerProps) {
   // (the host's language hint is for its own file, not one opened from the File menu)
   // (a mail message's header is written in the viewer's language)
   const mailTexts = useMemo(() => ({ texts: t.mail, locale: t.locale }), [t])
-  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts }, !!opened?.live)
+  const { client, error, loading, progress, kept } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts, nativeOdf: props.nativeOdf }, !!opened?.live, !!props.collab)
   // Save ownership follows the document, including a source change before its client is ready.
   const saveSession = useMemo(() => ({ live: true, saving: false, revision: 0 }), [client, src, opened])
   useEffect(() => {
@@ -257,8 +264,11 @@ function Viewer(props: DocViewerProps) {
   const docName = renamed ?? loadName
   // a PDF file: shown as it is, view only (nothing in it is edited, commented on or shared live)
   const isPdf = client?.kind === 'pdf'
+  // an OpenDocument text file that is saved as one (opened again without that for a room, see `useDocument`; one that
+  // was edited is not: the session then says that it cannot be shared)
+  const nativeOdt = client?.info?.ext === 'odt'
   // a mail message, view only as well: the document it is shown as is not shared live (a peer's edits would change it)
-  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab)
+  const collab = useCollab(client, isPdf || client?.info?.mail || (nativeOdt && client !== kept) ? undefined : props.collab)
   const srcFormat = client?.info?.imported
   // an SVG file: the picture alone, read only (its text is edited in the source pane)
   const isPicture = srcFormat === 'svg'
@@ -632,13 +642,19 @@ function Viewer(props: DocViewerProps) {
           .then(async (doc) => {
             // Unsaved changes go with the document shown: not for a file that does not open (a damaged one, a
             // protected one), of which the error would be all that is left. It is opened once to see, then shown.
-            if (dirty) (await DocumentClient.open(doc.src, { name: doc.name, worker })).destroy()
+            if (dirty) (await DocumentClient.open(doc.src, { name: doc.name, worker, nativeOdf: props.nativeOdf })).destroy()
             show(doc)
           })
           .catch((e: Error) => setToast(e.message))
       }),
     save,
     downloadOriginal: () => saveFile(true),
+    office: nativeOdt
+      ? async () => {
+          await fileOps.current?.flush?.()
+          download(await client!.call('save', 'docx'), `${baseName}.docx`)
+        }
+      : undefined,
     picture: isPicture
       ? {
           label: t.file.picture,
@@ -915,13 +931,15 @@ function Viewer(props: DocViewerProps) {
               t.details.type,
               client.info?.from
                 ? t.details.viewOnly(t.from[client.info.from])
-                : client.info?.converted
+                : client.info?.converted && !nativeOdt
                   ? t.details.openedAs(t.converted[client.info.converted], t.kind[client.kind])
                   : isCode
                     ? codeLanguage ? `${t.imported.code} (${codeLanguage})` : t.imported.code
                     : client.info?.imported
                       ? t.details.openedAs(t.imported[client.info.imported], t.kind[client.kind])
-                      : t.kind[client.kind],
+                      : nativeOdt
+                        ? t.converted.odt
+                        : t.kind[client.kind],
             ],
             ...(client.size > 0 ? [[t.details.fileSize, fmtBytes(client.size)] as [string, string]] : []),
             ...(dirty ? [[t.details.status, t.details.unsaved] as [string, string]] : []),
