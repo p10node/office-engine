@@ -53,8 +53,8 @@ The format comes from the file's bytes (compound file, `{\rtf`, OpenDocument `mi
 
 **Excel 97-2003 (`.xls`)**
 
-- **Converted**: every sheet (hidden ones stay hidden), values of every type, the shared string table, fonts, fills, borders, alignment, wrap, indent, rotation, number formats (built-in and custom), Excel 2007+ colors and themes, merged cells, column widths and row heights, hidden rows / columns, outline levels, frozen panes, gridlines, zoom, the active sheet; formulas (every token, shared and array formulas, names, 3-D references) with their last values; defined names, print areas, page setup, headers and footers, hyperlinks, cell comments, tab colors; Excel 5.0 / 95 files
-- **Not yet**: pictures, charts, conditional formats, data validation; chart sheets open empty; formulas pointing at other workbooks keep their values only
+- **Converted**: every sheet (hidden ones stay hidden), values of every type, the shared string table, fonts, fills, borders, alignment, wrap, indent, rotation, number formats (built-in and custom), Excel 2007+ colors and themes, merged cells, column widths and row heights, hidden rows / columns, outline levels, frozen panes, gridlines, zoom, the active sheet; formulas (every token, shared and array formulas, names, 3-D references) with their last values; defined names, print areas, page setup, headers and footers, hyperlinks, cell comments, tab colors; column and bar charts (clustered, stacked, 100%; also on a second pair of axes) with their colors, titles, legend and axes; Excel 5.0 / 95 files (without their charts)
+- **Not yet**: pictures, charts of other kinds (lines, pies, areas, scatter, 3D, or mixed with columns), data labels, conditional formats, data validation; chart sheets open empty; formulas pointing at other workbooks keep their values only
 
 **PowerPoint 97-2003 (`.ppt`)**
 
