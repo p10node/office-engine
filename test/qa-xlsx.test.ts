@@ -962,6 +962,35 @@ describe('xlsx: sheets, replace (P2-011 links, P2-018, P2-019, P2-023 / N1-017)'
     expect([await o.shown(0, 0, 0), await o.shown(0, 1, 0), await o.shown(0, 2, 0)]).toEqual(['$&$&', "$'X$`", '$1 5'])
   })
 
+  test('Find and Replace take an accented letter for the same one, stored composed or decomposed', async () => {
+    const nfc = 'Hà Nội'.normalize('NFC')
+    const nfd = nfc.normalize('NFD')
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[nfd], [nfc], [`${nfd}, x${nfd.toUpperCase()} y`], ['Ha Noi']]) }] }))
+    const found = async (q: string, opts = {}) => ((await o.engine.call('xlsx.find', [0, q, opts])) as any[]).map((m) => m.r)
+    for (const q of [nfc, nfd]) {
+      expect(await found(q)).toEqual([0, 1, 2])
+      expect(await found(q.toUpperCase(), { matchCase: true })).toEqual([2])
+      expect(await found(q, { whole: true })).toEqual([0, 1])
+    }
+    // an accent is not dropped: a letter without it is another one
+    expect(await found('Ha Noi')).toEqual([3])
+    await o.engine.call('xlsx.replace', [0, nfc, 'Huế', { matchCase: true }, { r: 2, c: 0 }])
+    expect(await o.shown(0, 2, 0)).toBe(`Huế, x${nfd.toUpperCase()} y`)
+    await o.engine.call('xlsx.replace', [0, nfc, 'Huế'])
+    await o.engine.call('xlsx.replace', [0, 'HUẾ'.normalize('NFD'), 'Vinh', { whole: true }])
+    expect([await o.shown(0, 0, 0), await o.shown(0, 1, 0), await o.shown(0, 2, 0), await o.shown(0, 3, 0)]).toEqual(['Vinh', 'Vinh', 'Huế, xHuế y', 'Ha Noi'])
+  })
+
+  test('Replace leaves the marks that do not compose with the letter it found', async () => {
+    const cells = ['\u0e01\u0e34\u0e19', '\u0915\u0940', 'x\u0302 e\u0301\u0e34', 'q\u0307\u0323', 'e\u0301']
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(cells.map((c) => [c])) }] }))
+    // Thai and Devanagari vowel signs, a circumflex on x, marks stored out of order on q
+    for (const q of ['\u0e01', '\u0915', 'x', 'q', '\u00e9']) await o.engine.call('xlsx.replace', [0, q, 'X'])
+    // a letter whose accent composes is another letter
+    await o.engine.call('xlsx.replace', [0, 'e', '!'])
+    expect(await Promise.all(cells.map((_, r) => o.shown(0, r, 0)))).toEqual(['X\u0e34\u0e19', 'X\u0940', 'X\u0302 X\u0e34', 'X\u0307\u0323', 'X'])
+  })
+
   test('the last sheet that shows is not deleted; a deleted sheet takes the calculation chain with it', async () => {
     const o = await openBook(
       await book({

@@ -4,6 +4,7 @@ import type { LoadReport, RowPages, SheetLoader } from './import'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
+import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
@@ -1442,7 +1443,7 @@ export class XlsxWorkbook {
     const d = this.sheetsData.get(sheet)
     const out: FindMatch[] = []
     if (!d || !query) return out
-    const norm = (t: string) => (opts.matchCase ? t : t.toLowerCase())
+    const norm = (t: string) => comparable(t, opts.matchCase)
     const q = norm(query)
     const xfs = this.styles.xfs
     if (opts.formulas) expandShared(d)
