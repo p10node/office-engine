@@ -37,13 +37,56 @@ describe('csv', () => {
     expect(detectSeparator('a;b;c\n1;2;3')).toBe(';')
     expect(detectSeparator('a\tb\n1\t2')).toBe('\t')
     expect(detectSeparator('a,b\n1,2')).toBe(',')
+    expect(detectSeparator('name|qty\npen|3\nbook|5')).toBe('|')
     // the separators inside quoted fields are text
     expect(detectSeparator('"Doe, Jane";"x, y";z\n1;2;3')).toBe(';')
     expect(detectSeparator('"a;b;c",d\n1,2')).toBe(',')
+    expect(detectSeparator('id\t"a, b, c"\n1\t"x, y, z"\n2\t"p, q, r"')).toBe('\t')
     expect(parseCsv('a\tb\n1\t2')).toEqual([
       ['a', 'b'],
       ['1', '2'],
     ])
+  })
+
+  test('title lines, multiline quoted headers, pipe separator, and Excel sep= header', () => {
+    const titled = 'Báo cáo bán hàng\nTên;Giá;SL\nBút;1,5;10'
+    expect(detectSeparator(titled)).toBe(';')
+    expect(parseCsv(titled)).toEqual([['Báo cáo bán hàng'], ['Tên', 'Giá', 'SL'], ['Bút', '1,5', '10']])
+
+    const titledComma = 'Sales report, Q1\nItem;Price;Qty\nPen;1,5;10\nBook;2,5;5'
+    expect(detectSeparator(titledComma)).toBe(';')
+
+    const multiline = '"Họ và tên\n(đầy đủ)";Tuổi;Lương\nAn;30;1,5'
+    expect(detectSeparator(multiline)).toBe(';')
+    expect(parseCsv(multiline)).toEqual([
+      ['Họ và tên\n(đầy đủ)', 'Tuổi', 'Lương'],
+      ['An', '30', '1,5'],
+    ])
+
+    const sepSemi = 'sep=;\na;b;c\n1;2;3'
+    expect(detectSeparator(sepSemi)).toBe(';')
+    expect(parseCsv(sepSemi)).toEqual([
+      ['a', 'b', 'c'],
+      ['1', '2', '3'],
+    ])
+    expect(parseCsv(sepSemi, detectSeparator(sepSemi))).toEqual([
+      ['a', 'b', 'c'],
+      ['1', '2', '3'],
+    ])
+
+    const sepPipe = 'sep=|\nname|qty\npen|3'
+    expect(detectSeparator(sepPipe)).toBe('|')
+    expect(parseCsv(sepPipe)).toEqual([
+      ['name', 'qty'],
+      ['pen', '3'],
+    ])
+
+    // BOM before sep=, CRLF, case-insensitive SEP=, and explicit override with a different separator
+    expect(parseCsv('\uFEFFSEP=;\r\na;b\r\n1;2')).toEqual([
+      ['a', 'b'],
+      ['1', '2'],
+    ])
+    expect(parseCsv('sep=;\na\tb\n1\t2', '\t')).toEqual([['sep=;'], ['a', 'b'], ['1', '2']])
   })
 
   test('workbook keeps numbers, booleans and codes', async () => {

@@ -133,6 +133,39 @@ describe('delimited text streamed into a sheet', () => {
     ])
   })
 
+  test('title line, multiline quoted header, pipe delimiter, and Excel sep= line across chunks and pages', async () => {
+    const titled = 'Báo cáo bán hàng\nTên;Giá;SL\nBút;1,5;10\n'
+    for (const chunk of [3, 12, titled.length]) {
+      expect(cellsOf(await load(enc(titled), chunk))).toEqual(expected(titled, ';'))
+    }
+    const multiline = '"Họ và tên\n(đầy đủ)";Tuổi;Lương\nAn;30;1,5\n'
+    expect(cellsOf(await load(enc(multiline), 5))).toEqual(expected(multiline, ';'))
+
+    const sepSemi = 'sep=;\r\na;b;c\r\n1;2;3\r\n4;5;6\r\n7;8;9\r\n'
+    for (const chunk of [1, 5, 6, 7, 16, sepSemi.length]) {
+      expect(cellsOf(await load(enc(sepSemi), chunk))).toEqual(expected(sepSemi, ';'))
+    }
+    // explicit matching sep= with CRLF split across chunk boundary (6 bytes = "sep=;\r")
+    expect(cellsOf(await load(enc(sepSemi), 6, { sep: ';' }))).toEqual(expected(sepSemi, ';'))
+    // paged sheet starting with sep= skips the directive on page 0 and later pages
+    const bigSep = 'sep=;\r\n' + Array.from({ length: 120 }, (_, i) => `${i};${i * 2};${i * 3}`).join('\r\n') + '\r\n'
+    const paged = await load(enc(bigSep), 40, { budget: 150, pageRows: 10 })
+    expect(paged.pages).toBeDefined()
+    expect(await pagedCells(paged)).toEqual(expected(bigSep, ';'))
+    // evict page 0 and load it back from the file to confirm starts[0] is past sep=;
+    await paged.pages!.ensure(100, 109)
+    expect(paged.pages!.has(0)).toBe(false)
+    await paged.pages!.ensure(0, 9)
+    expect(cellsOfRow(paged.rows[0])).toEqual(expected(bigSep, ';')[0])
+
+    const sepPipe = 'sep=|\nname|qty\npen|3\n'
+    const { engine } = await open(enc(sepPipe), 'items.csv')
+    expect(await shown(engine)).toEqual([
+      ['name', 'qty'],
+      ['pen', '3'],
+    ])
+  })
+
   test('multi-byte UTF-8 split between chunks', async () => {
     const text = 'é,日本語,😀 ok\nçà,"x\n😀",fin\n'
     const bytes = enc(text)
