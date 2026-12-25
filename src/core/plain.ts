@@ -5,7 +5,7 @@
  * .csv.gz) is unpacked first.
  * Used by the engine (a source that is not an Office package) and by File → Open.
  */
-import { detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import { detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, sepDirective, textToParas, type ImportPara, type ImportRun } from './convert'
 import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import { decodeEntities, htmlToParas } from './html'
 import { BlobSource, type ByteSource } from './source'
@@ -228,12 +228,14 @@ function sniff(text: string, whole: boolean): PlainFormat {
   if (diagram) return diagram
   if (isSvg(t)) return 'svg'
   if (/^<(!doctype\s+html|html|head|body)[\s>]/i.test(t) || (t[0] === '<' && /<\/(p|div|h[1-6]|table|ul|ol|li|span|a|b|i|em|strong)>/i.test(t))) return 'html'
+  const dir = sepDirective(t)
+  if (dir) return dir.sep === '\t' ? 'tsv' : 'csv'
   const lines = t.split(/\r\n|\r|\n/)
   // the head ends mid-line
   if (!whole) lines.pop()
   const rows = lines.filter((l) => l.trim()).slice(0, 20)
   if (rows.length >= 2) {
-    const sep = detectSeparator(rows[0])
+    const sep = detectSeparator(rows.join('\n'))
     const cols = (l: string) => parseCsv(l, sep)[0]?.length ?? 0
     const n = cols(rows[0])
     if (n >= 2 && rows.every((l) => cols(l) === n)) return sep === '\t' ? 'tsv' : 'csv'

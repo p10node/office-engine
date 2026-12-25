@@ -8,7 +8,7 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { detectSeparator, fieldValue } from '../convert'
+import { detectSeparator, fieldValue, sepDirective } from '../convert'
 import { composes, isWindows1258, knownEncoding } from '../encoding'
 import type { ByteSource } from '../source'
 import type { ColInfo } from './types'
@@ -160,25 +160,59 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   }
   let head: Uint8Array[] = []
   let headLen = 0
+  let headLines = 0
+  let headCR = false
+  let headHalf = -1
+  const needLines = imp.sep ? 1 : 40
+  const countBreaks = (b: Uint8Array) => {
+    const step = (code: number) => {
+      if (code === 13) {
+        headLines++
+        headCR = true
+      } else if (code === 10) {
+        if (!headCR) headLines++
+        headCR = false
+      } else headCR = false
+    }
+    if (enc.unit === 1) {
+      for (let i = 0; i < b.length; i++) step(b[i])
+      return
+    }
+    let i = 0
+    if (headHalf >= 0 && b.length) {
+      step(enc.le ? headHalf | (b[0] << 8) : (headHalf << 8) | b[0])
+      headHalf = -1
+      i = 1
+    }
+    for (; i + 1 < b.length; i += 2) step(enc.le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1])
+    if (i < b.length) headHalf = b[i]
+  }
   for (;;) {
     const { done, value } = await reader.read()
     if (value) {
       loaded += value.length
       if (!scanner) {
-        // the separator comes from the first line
+        // buffer enough of the head to detect the separator across multiple rows (and any `sep=` first line)
         head.push(value)
         headLen += value.length
-        if (!done && value.indexOf(10) < 0 && value.indexOf(13) < 0 && headLen < 1 << 16) continue
+        countBreaks(value)
+        if (!done && headLen < 1 << 15 && (headLines < needLines || headCR)) continue
       }
     }
     if (!scanner) {
       const bytes = concat(head)
       head = []
-      sep = imp.sep ?? detectSeparator(new TextDecoder(enc.label).decode(bytes))
-      scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, enc.skip)
+      const sample = new TextDecoder(enc.label).decode(bytes)
+      const dir = sepDirective(sample)
+      sep = imp.sep ?? dir?.sep ?? detectSeparator(sample)
+      const drop = dir && sep === dir.sep ? (sample.charCodeAt(0) === 0xfeff ? (enc.unit === 2 ? 2 : 3) + (dir.next - 1) * enc.unit : dir.next * enc.unit) : 0
+      const start = enc.skip + drop
+      const body = drop ? bytes.subarray(drop) : bytes
+      queue.start = start
+      scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, start)
       parser = new Parser(d, sep, pool, true)
-      scanner.scan(bytes, enc.skip)
-      queue.push(bytes)
+      scanner.scan(body, start)
+      queue.push(body)
     } else if (value) {
       scanner.scan(value, loaded - value.length)
       if (!d.pages) queue.push(value)

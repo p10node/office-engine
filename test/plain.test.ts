@@ -226,6 +226,9 @@ describe('plain format detection', () => {
   test('a cut-off last line does not decide the column count', () => {
     expect(fmt(undefined, undefined, 'a,b,c\n1,2,3\n4,5', false)).toBe('csv')
     expect(fmt(undefined, undefined, 'a,b,c\n1,2,3\n4,5', true)).toBe('text')
+    expect(fmt(undefined, undefined, 'sep=;\na;b\n1;2\n', true)).toBe('csv')
+    expect(fmt(undefined, undefined, 'sep=\t\na\tb\n1\t2\n', true)).toBe('tsv')
+    expect(fmt(undefined, undefined, 'name|qty\npen|3\n', true)).toBe('csv')
   })
 })
 
