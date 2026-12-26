@@ -456,6 +456,14 @@ describe('OpenDocument text → DOCX', () => {
     const single = (t: string) => `<text:numbered-paragraph text:list-id="n" text:style-name="T"><text:p>${t}</text:p></text:numbered-paragraph>`
     const last = await odt({ auto, body: part('', item('A')) + part(' xml:id="l2" text:continue-numbering="true"', '<text:list-header><text:p>H</text:p></text:list-header>') + part(' text:continue-list="l2"', item('B')) + single('X') + single('Y') + part(' text:continue-numbering="true"', item('C')) })
     expect((await open(last)).paras.map((p) => `${p.marker?.text ?? ''}${textOf(p)}`).filter((t) => t !== '-')).toEqual(['1.A', 'H', '2.B', '1.X', '2.Y', '3.C'])
+    // (only from the very last list, though: one of another style between them, in a table cell too, and it starts again)
+    const other = '<text:list text:style-name="E"><text:list-item><text:p>X</text:p></text:list-item></text:list>'
+    const cell = `<table:table><table:table-column/><table:table-row><table:table-cell>${other}</table:table-cell></table:table-row></table:table>`
+    const on = ' text:continue-numbering="true"'
+    for (const between of [other, cell]) {
+      const { blocks } = await open(await odt({ auto, body: part('', item('A')) + between + part(on, item('B')) + part(on, item('C')) }))
+      expect(blocks.flatMap((b) => (b.t === 'p' && textOf(b) !== '-' ? [`${b.marker?.text ?? ''}${textOf(b)}`] : [])).filter((t) => !t.endsWith('X'))).toEqual(['1.A', '1.B', '2.C'])
+    }
     // the levels below one without a number begin again after it
     const under = (t: string, ...x: string[]) => item(t, list(...x.map((y) => item(y))))
     expect(await markers('E', item('A', list(item('B', list(under('X', 'U', 'V'), under('Y', 'W'))))))).toEqual(['1.A', 'a.B', 'X', '1.U', '2.V', 'Y', '1.W'])
@@ -654,6 +662,16 @@ describe('OpenDocument text → DOCX', () => {
     expect(paras[0].runs.filter((r) => r.t === 'text' && r.cm?.includes(ann)).map((r) => (r.t === 'text' ? r.text : '')).join('')).toBe('covered text')
     expect(textOf(paras[0])).toBe('Before covered text after.')
     expect(textOf(paras[1])).toBe('Point')
+  })
+
+  test('a resolved annotation is a resolved comment', async () => {
+    const note = (attrs: string, text: string) => `<office:annotation${attrs}>${text}</office:annotation>`
+    const bytes = await odt({
+      body: `<text:p>a${note(' loext:resolved="true"', '<text:p>Two</text:p><text:p>lines</text:p>')}b${note(' loext:resolved="false"', '<text:p>Open</text:p>')}c</text:p>`,
+    })
+    const { engine } = await open(bytes)
+    const list = (await engine.call('comments.list', [])) as DocComment[]
+    expect(list.map((c) => [c.text, !!c.done])).toEqual([['Two\nlines', true], ['Open', false]])
   })
 
   test('flat XML documents', async () => {

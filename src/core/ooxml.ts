@@ -69,7 +69,7 @@ export class Part {
   private links = new Map<string, string>()
   constructor(readonly path: string) {}
 
-  /** relationship id of a target, the same one for the same target (relationship types are the officeDocument ones: image, hyperlink…) */
+  /** relationship id of a target, the same one for the same target (relationship types are the officeDocument ones: image, hyperlink…; others by their whole address) */
   rel(type: string, target: string, external = false): string {
     const key = `${type} ${target}`
     let id = this.links.get(key)
@@ -80,7 +80,7 @@ export class Part {
   /** a relationship of its own, whether or not the target has one: for references counted by their position */
   addRel(type: string, target: string, external = false): string {
     const id = `rId${this.rels.length + 1}`
-    this.rels.push(`<Relationship Id="${id}" Type="${REL_NS}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+    this.rels.push(`<Relationship Id="${id}" Type="${type.includes(':') ? type : `${REL_NS}/${type}`}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
     return id
   }
 

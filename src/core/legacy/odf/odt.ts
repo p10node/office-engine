@@ -85,6 +85,7 @@ const SKIP_INLINE = new Set([
 const DRAW = new Set(['draw:frame', 'draw:a', 'draw:g', 'draw:custom-shape', 'draw:rect', 'draw:ellipse', 'draw:circle', 'draw:polygon', 'draw:regular-polygon'])
 
 const PAGE_FMT: Record<string, string> = dict({ '1': 'decimal', i: 'lowerRoman', I: 'upperRoman', a: 'lowerLetter', A: 'upperLetter' })
+const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"'
 const FIELD_SWITCH: Record<string, string> = dict({ i: ' \\* roman', I: ' \\* ROMAN', a: ' \\* alphabetic', A: ' \\* ALPHABETIC' })
 
 /** a numbering instance (w:num) and its counters */
@@ -153,6 +154,8 @@ export class OdtConverter implements DrawHost, TableHost {
 
   // comments (annotations)
   private comments: string[] = []
+  /** the resolved ones: the id of each one's last paragraph (`w14:paraId`), by which Word notes it */
+  private resolved: string[] = []
   private commentPart = new Part('word/comments.xml')
   /** annotations whose range is open: office:name → w:id */
   private commentOpen = new Map<string, number>()
@@ -166,6 +169,8 @@ export class OdtConverter implements DrawHost, TableHost {
   /** the numberings counted in, by list style: the latest last, each with its place among all of them */
   private lastList = new Map<ONode, { at: number; inst: ListInst }[]>()
   private lastCount = 0
+  /** the style of the list before: text:continue-numbering says nothing after one of another style (as in LibreOffice) */
+  private listBefore?: string
   private outlineTop: TopList = { insts: new Map() }
 
   // body and sections
@@ -345,7 +350,9 @@ export class OdtConverter implements DrawHost, TableHost {
     if (parent) top = parent.top
     else {
       const from = n.attrs['text:continue-list']
-      top = this.topList(n.attrs['xml:id'] ?? n.attrs['text:id'], from, n.attrs['text:continue-numbering'] === 'true')
+      const style = n.attrs['text:style-name'] ?? ''
+      top = this.topList(n.attrs['xml:id'] ?? n.attrs['text:id'], from, n.attrs['text:continue-numbering'] === 'true' && style === this.listBefore)
+      this.listBefore = style
     }
     const lc: ListCtx = { level: parent ? parent.level + 1 : 0, styleName: n.attrs['text:style-name'] ?? parent?.styleName, top }
     const inner: BlockCtx = { ...ctx, list: lc }
@@ -710,10 +717,15 @@ export class OdtConverter implements DrawHost, TableHost {
       this.part = savedPart
       this.bmOpen = savedOpen
     }
+    xml = endWithParagraph(prependRuns(xml || '<w:p/>', '<w:r><w:annotationRef/></w:r>'))
+    if (n.attrs['loext:resolved'] === 'true') {
+      const para = (id + 1).toString(16).toUpperCase().padStart(8, '0')
+      const at = Math.max(xml.lastIndexOf('<w:p>'), xml.lastIndexOf('<w:p/>')) + 4
+      xml = `${xml.slice(0, at)} w14:paraId="${para}"${xml.slice(at)}`
+      this.resolved.push(para)
+    }
     this.comments.push(
-      `<w:comment w:id="${id}" w:author="${escAttr(author || 'Author')}"${date ? ` w:date="${date}"` : ''}${initials ? ` w:initials="${escAttr(initials)}"` : ''}>` +
-        endWithParagraph(prependRuns(xml || '<w:p/>', '<w:r><w:annotationRef/></w:r>')) +
-        '</w:comment>',
+      `<w:comment w:id="${id}" w:author="${escAttr(author || 'Author')}"${date ? ` w:date="${date}"` : ''}${initials ? ` w:initials="${escAttr(initials)}"` : ''}>${xml}</w:comment>`,
     )
     if (name !== undefined && !this.commentOpen.has(name)) {
       this.commentOpen.set(name, id)
@@ -929,8 +941,16 @@ export class OdtConverter implements DrawHost, TableHost {
     if (!this.num.empty) parts.push({ path: 'word/numbering.xml', xml: `${XML_HEAD}${this.num.xml(NS)}`, type: `${WML}.numbering+xml`, rel: 'numbering' })
     if (this.footnotes.length) parts.push({ path: 'word/footnotes.xml', xml: notesXml('footnote', this.footnotes), type: `${WML}.footnotes+xml`, rel: 'footnotes', part: this.footPart })
     if (this.endnotes.length) parts.push({ path: 'word/endnotes.xml', xml: notesXml('endnote', this.endnotes), type: `${WML}.endnotes+xml`, rel: 'endnotes', part: this.endPart })
+    const ids = this.resolved.length ? `${NS} ${W14}` : NS
     if (this.comments.length)
-      parts.push({ path: 'word/comments.xml', xml: `${XML_HEAD}<w:comments ${NS}>${this.comments.join('')}</w:comments>`, type: `${WML}.comments+xml`, rel: 'comments', part: this.commentPart })
+      parts.push({ path: 'word/comments.xml', xml: `${XML_HEAD}<w:comments ${ids}>${this.comments.join('')}</w:comments>`, type: `${WML}.comments+xml`, rel: 'comments', part: this.commentPart })
+    if (this.resolved.length)
+      parts.push({
+        path: 'word/commentsExtended.xml',
+        xml: `${XML_HEAD}<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">${this.resolved.map((id) => `<w15:commentEx w15:paraId="${id}" w15:done="1"/>`).join('')}</w15:commentsEx>`,
+        type: `${WML}.commentsExtended+xml`,
+        rel: 'http://schemas.microsoft.com/office/2011/relationships/commentsExtended',
+      })
     for (const { path, part, xml } of this.hf) parts.push({ path: 'word/' + path, xml, type: `${WML}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part })
     return packDocx(documentXml, this.docPart, parts, this.media, coreXml(this.pkg.meta))
   }
