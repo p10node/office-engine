@@ -1099,13 +1099,21 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
  */
 async function paraXml(doc: DocxDocument, spec: ParaSpec): Promise<{ xml: string; map: GenRun[]; read: boolean; file: boolean }> {
   const orig = origPara(doc, spec.pid)
-  if (orig && spec.pristine) return { xml: serialize(orig), map: srcMap(spec.pid, orig), read: true, file: true }
+  if (orig && spec.pristine) {
+    const xml = serialize(orig)
+    // (nor is it the file's when a part a page break cuts off it is gone: another editor removed that)
+    if (!/page|&#/.test(xml) || partsAsRead(doc, spec.pid, orig).length <= spec.parts.length) return { xml, map: srcMap(spec.pid, orig), read: true, file: true }
+  }
   const gen = await genParagraph(doc, spec)
   return { ...gen, read: !!orig && gen.xml === (await writtenAsRead(doc, spec.pid)), file: false }
 }
 
 /** the runs of a paragraph of the file, each its own source */
 const srcMap = (pid: number, orig: RNode): GenRun[] => collectRunsRaw(orig).map((_, k) => ({ src: [pid, k] as SrcRef }))
+
+/** a paragraph of the file as the parser reads it: the parts its page breaks cut it into */
+const partsAsRead = (doc: DocxDocument, pid: number, orig: RNode): Paragraph[] =>
+  doc.reconvert(pid, serialize(orig), srcMap(pid, orig), doc.info.get(pid)?.layer, undefined, true).blocks.filter((b): b is Paragraph => b.t === 'p')
 
 /** per document: a paragraph of the file, written from its own model as read (that never changes: it is cached) */
 const asReadXml = new WeakMap<DocxDocument, Map<number, string>>()
@@ -1115,8 +1123,7 @@ async function writtenAsRead(doc: DocxDocument, pid: number): Promise<string> {
   if (!byPid) asReadXml.set(doc, (byPid = new Map()))
   const known = byPid.get(pid)
   if (known !== undefined) return known
-  const orig = origPara(doc, pid)!
-  const parts = doc.reconvert(pid, serialize(orig), srcMap(pid, orig), doc.info.get(pid)?.layer, undefined, true).blocks.filter((b): b is Paragraph => b.t === 'p')
+  const parts = partsAsRead(doc, pid, origPara(doc, pid)!)
   const xml = parts.length ? (await genParagraph(doc, { ...paraSpec(parts), pristine: false })).xml : ''
   byPid.set(pid, xml)
   return xml

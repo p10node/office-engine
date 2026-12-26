@@ -93,6 +93,8 @@ interface Plan<P extends RichPara> {
   at: Pos
   /** the deletion is already applied (block-level, see RichHost.deleteAcross) */
   applied?: boolean
+  /** see `ReplaceOpts.keep` */
+  keep?: [head: number, tail: number]
 }
 
 /** Removes the selected content (in memory); null when the selection spans containers. */
@@ -101,7 +103,7 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   if (s.pa === e.pa) {
     const p = host.para(s.pa)
     if (!p) return null
-    return { pas: [s.pa], paras: [host.withRuns(p, deleteRange(p.runs, s.o, e.o))], at: s }
+    return { pas: [s.pa], paras: [host.withRuns(p, deleteRange(p.runs, s.o, e.o))], at: s, keep: [s.o, plen(p.runs) - e.o] }
   }
   const list = host.span(s.pa, e.pa)
   if (!list) {
@@ -112,13 +114,13 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   const first = host.para(list[0])!
   const last = host.para(list[list.length - 1])!
   const runs = normalize([...splitRuns(first.runs, s.o)[0], ...splitRuns(last.runs, e.o)[1]])
-  return { pas: list, paras: [host.join(first, last, runs)], at: s }
+  return { pas: list, paras: [host.join(first, last, runs)], at: s, keep: [s.o, plen(last.runs) - e.o] }
 }
 
 export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
   const plan = planDelete(host, sel)
   if (!plan || plan.applied) return
-  host.replace(plan.pas, plan.paras, caret(plan.at), opts)
+  host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
 }
 
 function planAt(host: RichHost, sel: Sel): Plan<RichPara> | null {
@@ -203,7 +205,7 @@ export function opEnter(host: RichHost, sel: Sel) {
   }
   const [l, r] = splitRuns(p.runs, plan.at.o)
   const [a, b] = host.split(p, l, r, plan.at.o >= plen(p.runs))
-  host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: 0 }), { label: 'enter' })
+  host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: 0 }), { label: 'enter', keep: [plan.at.o, plen(r)] })
 }
 
 export function opBackspace(host: RichHost, sel: Sel, word = false) {
@@ -226,7 +228,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
   const pp = prev ? host.para(prev) : undefined
   if (!prev || !pp) return
   const merged = host.join(pp, p, normalize([...pp.runs, ...p.runs]))
-  host.replace([prev, pa], [merged], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge' })
+  host.replace([prev, pa], [merged], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', keep: [plen(pp.runs), plen(p.runs)] })
 }
 
 export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
@@ -249,7 +251,7 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
   const np = next ? host.para(next) : undefined
   if (!next || !np) return
   const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
-  host.replace([pa, next], [merged], caret({ pa, o }), { label: 'merge' })
+  host.replace([pa, next], [merged], caret({ pa, o }), { label: 'merge', keep: [len, plen(np.runs)] })
 }
 
 // ---------------------------------------------------------------- DOM mapping

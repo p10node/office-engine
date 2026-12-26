@@ -59,6 +59,35 @@ async function put(c: ReturnType<typeof client>, word: string, tick?: () => unkn
   await until(() => c.session.pending === 0, `${word} acknowledged`, tick)
 }
 
+describe('ops that are no objects', () => {
+  /** a word that comes after another is marked; `told`: what `landed` was told, where there is one */
+  class Marked extends Words {
+    told: unknown[] = []
+    landed?: Adapter<string>['landed']
+    constructor(landed: boolean) {
+      super()
+      if (landed) this.landed = (...x) => void this.told.push(x)
+    }
+    override transform(op: string, prior = '') {
+      return op < prior ? op : `${op}'`
+    }
+  }
+  for (const landed of [false, true])
+    test(`words at the same moment, each made another by the other${landed ? ', and what each did told' : ''}`, async () => {
+      const hub = new CollabHub()
+      const [a, b] = ['Ann', 'Bob'].map((name) => {
+        const adapter = new Marked(landed)
+        return { adapter, session: new CollabSession<string>(new MemoryTransport(hub, 1), adapter, { room: 'r', user: { name }, digestDelay: 60_000 }) }
+      })
+      await until(() => a.session.status === 'live' && b.session.status === 'live', 'live')
+      await Promise.all([a.session.submit('x'), b.session.submit('a')])
+      await until(() => a.session.pending + b.session.pending === 0 && a.adapter.words.length + b.adapter.words.length === 4, 'acknowledged')
+      expect([a.session.status, b.session.status]).toEqual(['live', 'live'])
+      expect(b.adapter.words).toEqual(a.adapter.words)
+      expect([a, b].map((c) => c.adapter.told.length)).toEqual(landed ? [1, 1] : [0, 0])
+    })
+})
+
 describe('a batch reaches the clients once it is stored', () => {
   test('not before: its author keeps it pending, the others do not see it', async () => {
     const waits: (() => void)[] = []
