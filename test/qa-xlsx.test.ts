@@ -763,6 +763,64 @@ describe('xlsx: sorting a selection (N1-008, P2-035)', () => {
   })
 })
 
+describe('xlsx: sorting inside a table with a total row (#415)', () => {
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  // a title, the table B3:D7 under it (header, three rows, totals) and a note in the column beside it
+  const mk = () =>
+    book({
+      sheets: [
+        {
+          name: 'S',
+          rows: rows([
+            [null, 'Stock'],
+            [],
+            [null, 'Item', 'Qty', 'Line'],
+            [null, 'Alpha', 2, { f: 'T[[#This Row],[Qty]]*30', v: 60 }, 'note'],
+            [null, 'Gamma', 4, { f: 'T[[#This Row],[Qty]]*30', v: 120 }],
+            [null, 'Beta', 3, { f: 'T[[#This Row],[Qty]]*30', v: 90 }],
+            [null, 'Total', { f: 'SUBTOTAL(109,T[Qty])', v: 9 }, { f: 'SUBTOTAL(109,T[Line])', v: 270 }],
+          ]),
+          tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>',
+        },
+      ],
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${R}/table" Target="../tables/table1.xml"/></Relationships>`,
+        'xl/tables/table1.xml':
+          '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="B3:D7" totalsRowCount="1"><autoFilter ref="B3:D6"/><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="3" name="Line"/></tableColumns></table>',
+      },
+      types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+    })
+  const table = { range: { r0: 2, c0: 1, r1: 5, c1: 3 }, header: true }
+
+  test('the range is the table less its totals, from a cell, a column or the whole table', async () => {
+    const o = await openBook(await mk())
+    for (const picked of [
+      { r0: 3, c0: 2, r1: 3, c1: 2 },
+      { r0: 6, c0: 1, r1: 6, c1: 1 },
+      { r0: 0, c0: 2, r1: 1_048_575, c1: 2 },
+      { r0: 2, c0: 1, r1: 6, c1: 3 },
+    ]) {
+      expect(await o.engine.call('xlsx.region', [0, picked])).toEqual(table)
+    }
+    // outside its columns: the block of filled cells, as before
+    expect(await o.engine.call('xlsx.region', [0, { r0: 3, c0: 4, r1: 3, c1: 4 }])).toMatchObject({ range: { c0: 1, c1: 4, r1: 6 } })
+  })
+
+  test('sorted so, the total row stays and the calculated column keeps its values', async () => {
+    const o = await openBook(await mk())
+    // as the view does it: the rows of the region under its header
+    const { range } = (await o.engine.call('xlsx.region', [0, { r0: 3, c0: 2, r1: 3, c1: 2 }])) as typeof table
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { ...range, r0: range.r0 + 1 }, col: 2, desc: true }])
+    const shown = async (r: number) => [await o.shown(0, r, 1), await o.shown(0, r, 2), await o.shown(0, r, 3)]
+    expect([await shown(3), await shown(4), await shown(5), await shown(6)]).toEqual([
+      ['Gamma', '4', '120'],
+      ['Beta', '3', '90'],
+      ['Alpha', '2', '60'],
+      ['Total', '9', '270'],
+    ])
+  })
+})
+
 describe('xlsx: what points at cells follows them (P2-009, P2-010, P2-011)', () => {
   const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
   const mk = () =>

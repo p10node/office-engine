@@ -2001,6 +2001,10 @@ export class XlsxEditor {
    */
   async region(sheet: number, range: Range): Promise<{ range: Range; header: boolean }> {
     const d = this.sheet(sheet)
+    // inside a table (in its columns, over its rows) it is the table, less its total row, which stays where it is
+    const on = this.wb.sheets[sheet]?.name
+    const [t, more] = this.wb.tables.filter((t) => t.sheet === on && range.c0 >= t.c0 && range.c1 <= t.c1 && range.r0 <= t.r1 && range.r1 >= t.r0)
+    if (t && !more) return { range: { r0: t.r0, c0: t.c0, r1: t.r1 - t.totals, c1: t.c1 }, header: t.headers > 0 }
     const last = Math.max(d.maxRow, d.rows.length - 1)
     const R: Range = { r0: Math.min(range.r0, Math.max(0, last)), c0: Math.min(range.c0, Math.max(0, d.maxCol)), r1: Math.min(range.r1, Math.max(0, last)), c1: Math.min(range.c1, Math.max(0, d.maxCol)) }
     R.r1 = Math.max(R.r0, R.r1)
