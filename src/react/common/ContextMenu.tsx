@@ -62,6 +62,28 @@ function Rows(props: { items: MenuItem[]; hi: number; open?: number; onHover: (i
   )
 }
 
+/**
+ * Where a position:fixed box's containing block starts on screen, and how much it is scaled there. That is the
+ * viewport unless an ancestor has a transform (or zoom), which then makes it the frame of the box: a box placed at
+ * viewport coordinates lands off the pointer. Measured with the box at (0, 0) of its frame.
+ */
+function frame(el: HTMLElement) {
+  const { left, top } = el.style
+  el.style.left = '0px'
+  el.style.top = '0px'
+  const o = el.getBoundingClientRect()
+  el.style.left = left
+  el.style.top = top
+  return {
+    x: o.left,
+    y: o.top,
+    w: o.width,
+    h: o.height,
+    sx: o.width && el.offsetWidth ? o.width / el.offsetWidth : 1,
+    sy: o.height && el.offsetHeight ? o.height / el.offsetHeight : 1,
+  }
+}
+
 /** submenu panel beside its row, kept inside the viewport (opens to the left when there is no room) */
 function Sub(props: { anchor: HTMLElement; items: MenuItem[]; hi: number; onHover: (i: number) => void; onPick: (i: number) => void; onEnter: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -70,13 +92,12 @@ function Sub(props: { anchor: HTMLElement; items: MenuItem[]; hi: number; onHove
     const el = ref.current
     if (!el) return
     const a = props.anchor.getBoundingClientRect()
-    const r = el.getBoundingClientRect()
+    const f = frame(el)
     const vw = document.documentElement.clientWidth
     const vh = document.documentElement.clientHeight
-    setPos({
-      left: a.right + r.width > vw - 4 ? Math.max(4, a.left - r.width) : a.right,
-      top: Math.max(4, Math.min(a.top - 6, vh - r.height - 4)),
-    })
+    const left = a.right + f.w > vw - 4 ? Math.max(4, a.left - f.w) : a.right
+    const top = Math.max(4, Math.min(a.top - 6, vh - f.h - 4))
+    setPos({ left: (left - f.x) / f.sx, top: (top - f.y) / f.sy })
   }, [props.anchor, props.items.length])
   return (
     <div ref={ref} className="de-ctx de-ctx-sub" style={pos ?? { left: 0, top: 0, visibility: 'hidden' }} role="menu" onMouseEnter={props.onEnter}>
@@ -104,13 +125,12 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
-    const r = el.getBoundingClientRect()
+    const f = frame(el)
     const vw = document.documentElement.clientWidth
     const vh = document.documentElement.clientHeight
-    setPos({
-      left: x + r.width > vw - 4 ? Math.max(4, x - r.width) : x,
-      top: y + r.height > vh - 4 ? Math.max(4, Math.min(y - r.height, vh - r.height - 4)) : y,
-    })
+    const left = x + f.w > vw - 4 ? Math.max(4, x - f.w) : x
+    const top = y + f.h > vh - 4 ? Math.max(4, Math.min(y - f.h, vh - f.h - 4)) : y
+    setPos({ left: (left - f.x) / f.sx, top: (top - f.y) / f.sy })
   }, [x, y])
 
   const subItems = sub ? items[sub.at]?.items : undefined

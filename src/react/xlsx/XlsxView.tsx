@@ -1593,8 +1593,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   const cellAt = (clientX: number, clientY: number, el: HTMLElement) => {
     const b = el.getBoundingClientRect()
-    const x = clientX - b.left - HW
-    const y = clientY - b.top - HH
+    // the grid may sit in a scaled or zoomed ancestor: the rectangle is on screen, the grid's own pixels are not
+    const kx = b.width && el.offsetWidth ? b.width / el.offsetWidth : 1
+    const ky = b.height && el.offsetHeight ? b.height / el.offsetHeight : 1
+    const x = (clientX - b.left) / kx - HW
+    const y = (clientY - b.top) / ky - HH
     const lx = x < frozenW ? x : x + scrollX
     const ly = y < frozenH ? y : y + scrollY
     return { r: y < 0 ? -1 : rowAxis.index(Math.max(0, ly)), c: x < 0 ? -1 : colAxis.index(Math.max(0, lx)) }
