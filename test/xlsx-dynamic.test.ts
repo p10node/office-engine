@@ -359,6 +359,20 @@ describe('names, tables, 3-D references', () => {
     expect(await shown(o, ['D5', 'D6'])).toEqual(['#NAME?', '20'])
   })
 
+  test('a defined name of several areas', async () => {
+    const o = await openBook(
+      await book({
+        sheets: [{ name: 'S', rows: rows([[7, 1], [8, 2]]) }],
+        names: '<definedName name="Multi">S!$B$1,S!$B$2</definedName>',
+      }),
+    )
+    await o.set(0, 'D1', '=SUM(Multi)')
+    expect(await shown(o, ['D1'])).toEqual(['3'])
+    // a change in one of the areas computes what uses the name
+    await o.set(0, 'B2', '5')
+    expect(await shown(o, ['D1'])).toEqual(['6'])
+  })
+
   test('a name local to a sheet, in a workbook that lists a chart sheet before it', async () => {
     const o = await openBook(
       await book({

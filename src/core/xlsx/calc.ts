@@ -182,7 +182,12 @@ export class Calc {
       try {
         a = parseFormula(def.text)
       } catch {
-        a = null
+        // several areas (`S!$B$1,S!$B$2`) are a union, which only parses inside parentheses
+        try {
+          a = parseFormula(`(${def.text})`)
+        } catch {
+          a = null
+        }
       }
       this.nameAsts.set(key, a)
     }
