@@ -10,7 +10,7 @@ import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '..
 import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { dict } from '../dict'
-import { safeHref } from '../url'
+import { openHref } from '../url'
 import { geomFillPath, geomPath, LINE_GEOMS } from './geometry'
 import { pictureShadow, type PictureShadow } from './shadow'
 import type { Box, EndSize, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling } from './types'
@@ -358,7 +358,7 @@ class SlideDrawer {
       ...(r.strike ? { strike: true } : {}),
       ...(r.baseline ? { baseline: r.baseline } : {}),
       ...(r.caps ? { caps: true } : {}),
-      ...(safeHref(r.href) ? { href: safeHref(r.href)! } : {}),
+      ...(openHref(r.href) ? { href: openHref(r.href)! } : {}),
       ...(r.jump !== undefined ? { dest: { page: r.jump } } : {}),
       ...(parseColor(r.hl) ? { highlight: parseColor(r.hl)! } : {}),
     })

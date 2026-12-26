@@ -267,6 +267,9 @@ describe('mail: Internet message structure', () => {
     // a name with a line break in it
     const named = readEml(eml(['Content-Type: application/pdf', 'Content-Disposition: attachment; filename="=?UTF-8?B?' + Buffer.from('Konto\nauszug.pdf').toString('base64') + '?="'], 'x'))
     expect(named.attachments[0].name).toBe('Konto auszug.pdf')
+    // a name with direction marks: shown and saved without them
+    const marked = readEml(eml(['Content-Type: application/pdf', "Content-Disposition: attachment; filename*=UTF-8''invoice%E2%80%AEfdp.exe"], 'x'))
+    expect(marked.attachments[0].name).toBe('invoicefdp.exe')
   })
 
   test('emlx: the length line and the property list after the message are left out', () => {
@@ -656,5 +659,40 @@ describe('an engine opened again', () => {
     await Bun.sleep(0)
     await expect(e.call('mail.attachment', [0])).rejects.toThrow()
     await expect(e.call('pdf.read', [0, 4])).rejects.toThrow()
+  })
+})
+
+describe('long headers and bodies are read once', () => {
+  /** the result of `f`, which has to come within a second (the bound is wide: linear code needs a few milliseconds) */
+  const quickly = async <T>(f: () => T | Promise<T>): Promise<T> => {
+    const from = performance.now()
+    const out = await f()
+    expect(performance.now() - from).toBeLessThan(1000)
+    return out
+  }
+
+  // (each of these took the square of its length: 31 s for 200,000 "(")
+  test('an address list of many unclosed brackets or comments', async () => {
+    for (const c of ['(', '<']) expect(await quickly(() => parseAddresses(c.repeat(200_000)))).toEqual([{ name: '', addr: c.repeat(200_000) }])
+    expect(parseAddresses('ann@x.org (Ann) (two), <b@y.com>, c@z.de ()')).toEqual([
+      { name: 'Ann', addr: 'ann@x.org' },
+      { name: '', addr: 'b@y.com' },
+      { name: '', addr: 'c@z.de' },
+    ])
+  })
+
+  test('a long date header and charset label', async () => {
+    const message = `Date: ${'('.repeat(200_000)}\nContent-Type: text/plain; charset="${'*'.repeat(100_000)}\rx"\nSubject: s\n\nbody`
+    const msg = await quickly(() => readEml(utf8(message)))
+    expect(msg.subject).toBe('s')
+  })
+
+  // (the end of the tag was looked for from every "<img": 53 s for 400 kB)
+  test('an HTML body of many unclosed pictures, or a long run of spaces after src=', async () => {
+    for (const html of ['<img '.repeat(80_000), '<img src=' + ' '.repeat(100_000)]) {
+      const bytes = utf8(`Subject: s\nContent-Type: text/html\n\n<p>hi</p>${html}`)
+      const out = await quickly(() => openMail(bytes, 'eml'))
+      expect(out.info.subject).toBe('s')
+    }
   })
 })

@@ -141,3 +141,38 @@ describe('xlsx: the links of a cell', () => {
     expect(await linksOf(o, 0, 'A3')).toEqual([{ from: 'file', href: 'https://example.com/' }])
   })
 })
+
+/** the result of `f`, which has to come within a second (the bound is wide: linear code needs a few milliseconds) */
+const quickly = <T>(f: () => T): T => {
+  const from = performance.now()
+  const out = f()
+  expect(performance.now() - from).toBeLessThan(1000)
+  return out
+}
+
+describe('findLinks in a long cell text', () => {
+  test('mail addresses at the ends of a text, side by side, after punctuation and with other letters', () => {
+    expect(hrefs('a@b.co')).toEqual([['a@b.co', 'mailto:a@b.co']])
+    expect(hrefs('a@b.co c@d.org,e@f.de')).toEqual([['a@b.co', 'mailto:a@b.co'], ['c@d.org', 'mailto:c@d.org'], ['e@f.de', 'mailto:e@f.de']])
+    expect(hrefs('(.a@b.co). x')).toEqual([['a@b.co', 'mailto:a@b.co']])
+    expect(hrefs('to: jörg.müller@bücher.de!')).toEqual([['jörg.müller@bücher.de', 'mailto:jörg.müller@bücher.de']])
+    expect(hrefs('a@b.co1 a@b.com-x a@b..de')).toEqual([['a@b.com', 'mailto:a@b.com']])
+    expect(hrefs('www.a@b.co')).toEqual([['www.a@b.co', 'https://www.a@b.co']])
+  })
+
+  // (each took the square of its length: 16 s for the first, at 256,000 characters)
+  test('a long name before an @ with no host is read once', () => {
+    expect(quickly(() => findLinks('a.'.repeat(128_000) + ' x@'))).toEqual([])
+  })
+
+  // (the host was read again from each word of the name: 50 s for 160,000 characters in Chromium's engine; Bun's gave
+  // up on such a text and found none of the links after it)
+  test('a long name before a long host that ends in no domain is read once', () => {
+    const links = quickly(() => findLinks(('a.'.repeat(8000) + '@' + 'a.'.repeat(8000) + ' http://x ').repeat(12)))
+    expect(links.map((l) => l.href)).toEqual(Array(12).fill('http://x'))
+  })
+
+  test('many closing brackets after an address are counted once', () => {
+    expect(quickly(() => findLinks('http://a' + ')'.repeat(100_000)))).toEqual([{ start: 0, end: 8, href: 'http://a' }])
+  })
+})

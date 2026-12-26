@@ -189,6 +189,26 @@ function find<T extends [number, number, ...unknown[]]>(table: T[], cp: number):
   return undefined
 }
 
+const MARK = /\p{M}/u
+const isMark = (text: string, i: number) => text.charCodeAt(i) >= 0x300 && MARK.test(String.fromCodePoint(text.codePointAt(i)!))
+const unitsAt = (text: string, i: number) => (text.codePointAt(i)! > 0xffff ? 2 : 1)
+
+/**
+ * The character at `i` and the combining marks after it in composed form (NFC), and where they end; null when composing
+ * does not make them fewer. Marks set after a letter by their widths stand beside it (there is no mark positioning
+ * here), a composed glyph has them where they belong: a shaping engine too takes it when the font has it.
+ */
+export function composedAt(text: string, i: number): { text: string; end: number } | null {
+  let end = i + unitsAt(text, i)
+  if (end >= text.length || !isMark(text, end) || isMark(text, i)) return null
+  let marks = 0
+  // (no letter composes with more than a few marks: a run of thousands is not normalised)
+  for (; end < text.length && isMark(text, end); end += unitsAt(text, end)) if (++marks > 8) return null
+  const whole = text.slice(i, end)
+  const c = whole.normalize('NFC')
+  return [...c].length < [...whole].length ? { text: c, end } : null
+}
+
 /** true when `text` has characters that need a shaping engine to be laid out as a browser does */
 export function needsShaping(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
@@ -274,8 +294,25 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
     const clusters: number[] = []
     const zero: number[] = []
     let missing = 0
+    // what is set, when some of it is composed: whether it still needs shaping is asked of this
+    let set = ''
+    let composed = false
     for (let i = 0; i < piece.length; ) {
       const cp = piece.codePointAt(i)!
+      // a letter and its marks as the font's one glyph for them; its cluster stays where the letter is in `text`
+      const c = composedAt(piece, i)
+      const whole = c && [...c.text].map((ch) => font.glyphOf(ch.codePointAt(0)!))
+      if (c && whole!.every((g) => g)) {
+        for (const g of whole!) {
+          ids.push(g)
+          clusters.push(seg.from + i)
+        }
+        set += c.text
+        composed = true
+        i = c.end
+        continue
+      }
+      if (seg.shaped) set += String.fromCodePoint(cp)
       if (hidden(cp)) zero.push(seg.from + i)
       else {
         const g = font.glyphOf(cp)
@@ -287,6 +324,7 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
     }
     run.missing += missing
     if (missing) why.add('missing')
+    const shaped = seg.shaped && (!composed || needsShaping(set))
     let advances: number[]
     let dx: number[]
     let dy: number[] | null = null
@@ -308,8 +346,8 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
     }
     advances = []
     dx = []
-    if (!(seg.shaped && tryShaper())) {
-      if (seg.shaped) why.add('shaping')
+    if (!(shaped && tryShaper())) {
+      if (shaped) why.add('shaping')
       const before = [ids.slice(), clusters.slice()]
       let ok = !font.gsub || substitute(font.gsub, seg.tag, ids, clusters, ligatures)
       advances = ids.map((g) => font.advanceOf(g))
@@ -322,7 +360,7 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
         const laid = [ids.slice(), clusters.slice(), advances, dx]
         refill(ids, before[0])
         refill(clusters, before[1])
-        if (seg.shaped || !tryShaper()) {
+        if (shaped || !tryShaper()) {
           why.add('features')
           refill(ids, laid[0])
           refill(clusters, laid[1])

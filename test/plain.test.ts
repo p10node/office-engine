@@ -330,3 +330,37 @@ describe('HTML without a DOM', () => {
     expect(root.childNodes[0].childNodes[0].textContent).toBe('1 < 2')
   })
 })
+
+describe('long web pages are read once', () => {
+  /** the result of `f`, which has to come within a second (the bound is wide: linear code needs a few milliseconds) */
+  const quickly = <T>(f: () => T): T => {
+    const from = performance.now()
+    const out = f()
+    expect(performance.now() - from).toBeLessThan(1000)
+    return out
+  }
+  const textsOf = (ps: ReturnType<typeof htmlParas>) => ps.map((p) => p.runs.map((r) => r.text).join(''))
+
+  // (each took the square of its length: 47 s for 400 kB of "<div ", 80 s of "<pre ")
+  test('many start tags with no end', () => {
+    for (const tag of ['<div ', '<pre ']) expect(textsOf(quickly(() => htmlParas('<p>a</p>' + tag.repeat(80_000), false)))).toEqual(['a'])
+  })
+
+  test('a diagram block of many "<" that close nothing', () => {
+    const ps = quickly(() => htmlParas('<div class="mermaid">graph LR\n A --> B ' + '<'.repeat(200_000) + '</div>', false))
+    expect(ps.length).toBeGreaterThan(0)
+  })
+
+  test('long style and size values', () => {
+    const html = `<p style="background:${'rgb('.repeat(100_000)}">a</p><p><img width="5${' '.repeat(150_000)}x" src="data:image/png;base64,AA">b</p><p style="${'mso-list:'.repeat(40_000)}">c</p>`
+    const ps = quickly(() => htmlToParas(html, false, { tables: true, layout: true }))
+    expect(ps.map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : '')).join(''))).toEqual(['a', 'b', 'c'])
+  })
+
+  test('diagram blocks: the class in any quotes, a code block of a language, a tag without its end after one', () => {
+    const drawn = (html: string) => htmlParas(html, false).filter((p) => p.image).length
+    expect(drawn(`<DIV data-a="1" class='x mermaid'>graph LR<br>A --&gt; B</DIV>`)).toBe(1)
+    expect(drawn('<pre>\n <code class="language-dot">digraph { a -> b }</code>\n</pre>')).toBe(1)
+    expect(drawn('<div class="mermaid">graph LR\nA --> B <pre class="mermaid">graph LR\nC --> D</pre>')).toBe(1)
+  })
+})

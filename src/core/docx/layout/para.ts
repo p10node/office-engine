@@ -7,12 +7,13 @@
  * room floats leave), `drawLine` (the commands of one line at its place on the page).
  */
 import type { Font } from '../../font/font'
+import { composedAt } from '../../font/text'
 import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
-import { safeHref } from '../../url'
+import { openHref } from '../../url'
 import { highlight, languageOf } from '../../syntax'
-import type { Block, Inline, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
+import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
 import type { Env, FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -111,6 +112,8 @@ export interface MPara {
   tabs: { pos: number; a: string; ld?: TabLeader }[]
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
+  /** for each bookmark of the paragraph, the segment it stands before */
+  bm?: number[]
 }
 
 /** where text is set on a line: from `x` (px from the text margin), `w` wide, the line's top at `top` */
@@ -323,7 +326,8 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
   if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
     const out: TextSeg[] = []
-    for (const m of text.matchAll(/\p{Ll}+|[^\p{Ll}]+/gu)) {
+    // (a letter's combining marks stay with it)
+    for (const m of text.matchAll(/(?:\p{Ll}\p{M}*)+|[^\p{Ll}]+/gu)) {
       const lower = /\p{Ll}/u.test(m[0])
       add(out, await measureOne(env, lower ? m[0].toUpperCase() : m[0], lower ? { ...s, smallCaps: false, sz: (s.sz ?? env.size) * 0.8 } : { ...s, smallCaps: false }, extra, lvl))
     }
@@ -379,7 +383,11 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       const advances: number[] = []
       const clusters: number[] = []
       for (let i = p.from; i < p.to; ) {
-        const cp = shown.codePointAt(i)!
+        let cp = shown.codePointAt(i)!
+        let next = i + (cp > 0xffff ? 2 : 1)
+        // (a letter and its marks that Helvetica has as one character)
+        const c = composedAt(shown, i)
+        if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(cp)
         const w = (stdWidth(code, !!s.b) * size) / 1000 + spacing
         glyphs.push(code)
@@ -387,7 +395,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         clusters.push(i)
         adv[i] += w
         starts[i] = 1
-        i += cp > 0xffff ? 2 : 1
+        i = next
       }
       if (/\S/.test(shown.slice(p.from, p.to))) env.missing(look.font)
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc' })
@@ -537,6 +545,57 @@ const lateRuns = new WeakMap<Env, WeakMap<object, { text: string; segs: TextSeg[
 /** measured paragraphs of a layout (its fonts): by paragraph and the field values they show */
 const mcache = new WeakMap<Env, WeakMap<Paragraph, Map<string, MPara>>>()
 
+/** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
+const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
+
+/** true when a declared font file serves every character of `text` in the font list `font` */
+async function served(env: Env, text: string, font: string, s: RunStyle): Promise<boolean> {
+  const m = await env.fonts.measure({ text, font, size: 1, weight: s.b ? 700 : 400, italic: !!s.i })
+  return m.pieces.every((p) => p.font || !/\S/.test(text.slice(p.from, p.to)))
+}
+
+/**
+ * A bulleted paragraph's marker as it can be set. Its own font list names the list's symbol font (Symbol, Wingdings),
+ * whose codes are read as Unicode bullets: when no file of that list has the bullet, the paragraph's text fonts and then
+ * every declared font are asked for it, and when none has it either it is one the built-in Helvetica has (never a `?`).
+ */
+async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListMarker> {
+  const { s } = marker
+  const own = runLook(env, s).font
+  const text = marker.text.trim()
+  if (!text) return marker
+  const texts = [...new Set([...p.runs.map((x) => ('s' in x ? x.s.font : undefined)), p.markFont, env.font])].filter((f): f is string => !!f && f !== own)
+  // (found once for a bullet in these fonts: a list has the same one on every item, and each family asked is a file fetched)
+  const key = [text, own, s.b ? 'b' : '', s.i ? 'i' : '', ...texts].join('\0')
+  let known = bulletFonts.get(env)
+  if (!known) bulletFonts.set(env, (known = new Map()))
+  let found = known.get(key)
+  if (!found) known.set(key, (found = bulletFont(env, text, own, texts, s)))
+  const font = await found
+  if (font === own) return marker
+  if (font) return { ...marker, s: { ...s, font } }
+  const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
+  return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
+}
+
+/** the font lists bullets were found in, by layout */
+const bulletFonts = new WeakMap<Env, Map<string, Promise<string | undefined>>>()
+
+/** the font list a declared file serves the bullet `text` in: its own, with the text's fonts, or with one declared family; none: undefined */
+async function bulletFont(env: Env, text: string, own: string, texts: string[], s: RunStyle): Promise<string | undefined> {
+  if (await served(env, text, own, s)) return own
+  // (a code of the private use area means what its own font says, and something else in any other)
+  if (/[\uE000-\uF8FF]/.test(text)) return undefined
+  let font = [own, ...texts].join(', ')
+  if (await served(env, text, font, s)) return font
+  // (one family at a time: a file is fetched only when it is asked)
+  for (const family of env.fonts.declared()) {
+    font = `${own}, "${family.replace(/"/g, '')}"`
+    if (await served(env, text, font, s)) return font
+  }
+  return undefined
+}
+
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
 export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
   const { key, late } = fieldKey(p, f)
@@ -600,10 +659,18 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
   }
   /** a run's cache key: its text, and the directions it is measured with */
   const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}` : text)
-  if (p.marker && p.marker.text) add(segs, await once(p.marker, () => measureText(env, p.marker!.text + (p.marker!.tab ? '\t' : ''), p.marker!.s, { marker: true, dirs: dirs.get(-1), base })))
+  if (p.marker && p.marker.text) {
+    add(segs, await once(p.marker, async () => {
+      const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
+      return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), base })
+    }))
+  }
   const code = codeColors(p)
   let at = 0
+  /** for each run, the segment it begins with */
+  const segAt: number[] = []
   for (const [ri, x] of p.runs.entries()) {
+    segAt.push(segs.length)
     const from = at
     at += x.t === 'text' ? x.text.length : 1
     switch (x.t) {
@@ -670,6 +737,7 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
     key,
+    ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
   }
   if (!byKey) byPara.set(p, (byKey = new Map()))
   // (a paragraph shows a few field values at most: its page numbers)
@@ -717,7 +785,7 @@ function codeColors(p: Paragraph): ((a: number, b: number) => [number, number, s
 function linkOf(href: string | undefined): string | undefined {
   if (!href) return undefined
   if (href.startsWith('#')) return href.length > 1 ? href : undefined
-  return safeHref(href)
+  return openHref(href)
 }
 
 /** the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule */
@@ -761,6 +829,21 @@ export function forEachSeg(m: MPara, from: Pos, to: Pos, fn: (s: PSeg, a: number
 }
 
 const before = (a: Pos, b: Pos) => a.s < b.s || (a.s === b.s && a.i < b.i)
+
+/** the line on which the text from segment `si` on begins (the breaks it begins with are passed over) */
+export function lineFrom(m: MPara, lines: Line[], si: number): number {
+  let at: Pos = { s: si, i: 0 }
+  for (let s = si; s < m.segs.length; s++) {
+    const seg = m.segs[s]
+    let i = 0
+    if (seg.k === 'text') while (i < seg.text.length && seg.text[i] === '\n') i++
+    at = { s, i }
+    if (seg.k !== 'text' || i < seg.text.length) break
+    at = { s: s + 1, i: 0 }
+  }
+  const k = lines.findIndex((l) => before(at, l.to))
+  return k < 0 ? Math.max(0, lines.length - 1) : k
+}
 
 /**
  * Breaks a measured paragraph into lines `width` px wide (the text margins of its column or cell). `room(top, h)` says

@@ -3,7 +3,7 @@ import { cssColor } from '../../core/color'
 import type { Block, Inline, Paragraph, ParaStyle, PTab, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { tabsAttr } from './tabs'
 import { texToMathml, type MNode } from '../../core/math/tex'
-import { safeHref } from '../../core/url'
+import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
@@ -260,6 +260,29 @@ function tabPieces(text: string, ptab?: PTab): ReactNode {
   return out
 }
 
+/**
+ * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
+ * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
+ */
+function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): ReactNode {
+  if (!target || ctx.measuring || ctx.editable) return child
+  const href = openHref(target)
+  if (href)
+    return (
+      <a href={href} target="_blank" rel="noreferrer noopener">
+        {child}
+      </a>
+    )
+  const anchor = anchorName(target)
+  return anchor ? (
+    <a data-anchor={anchor} role="link" tabIndex={0}>
+      {child}
+    </a>
+  ) : (
+    <span title={target}>{child}</span>
+  )
+}
+
 function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
@@ -283,14 +306,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
           {pieces ?? (tabs ? tabPieces(x.text) : x.text)}
         </span>
       )
-      const href = ctx.measuring || ctx.editable ? undefined : safeHref(x.href)
-      return href ? (
-        <a href={href} target={href.startsWith('#') ? undefined : '_blank'} rel="noreferrer noopener">
-          {span}
-        </a>
-      ) : (
-        span
-      )
+      return linked(ctx, x.href, span)
     }
     case 'field': {
       const v = x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
@@ -309,16 +325,9 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       )
     case 'img': {
       const img = <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} />
-      const href = ctx.measuring || ctx.editable ? undefined : safeHref(x.href)
       return (
         <span {...obj} data-cm={x.cm?.join(' ')}>
-          {href ? (
-            <a href={href} target="_blank" rel="noreferrer noopener">
-              {img}
-            </a>
-          ) : (
-            img
-          )}
+          {linked(ctx, x.href, img)}
         </span>
       )
     }

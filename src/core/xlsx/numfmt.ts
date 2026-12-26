@@ -270,16 +270,17 @@ export function isDateFormat(fmt: string): boolean {
 }
 
 /**
- * The General format: what Excel shows of a number in `max` characters (11 at most): the decimals that fit, rounded,
- * and scientific notation when the integer part does not fit or the number is below 1E-4. `#` when not even that fits.
+ * The General format: what Excel shows of a number in `max` characters (11 at most, not counting a minus sign): the
+ * decimals that fit, rounded, and scientific notation when the integer part does not fit or the number is below
+ * 1E-4. `#` when not even that fits.
  */
-export function formatGeneral(v: number, max = 11): string {
+export function formatGeneral(v: number, max = Infinity): string {
   if (!Number.isFinite(v)) return String(v)
   if (v === 0) return '0'
   const neg = v < 0 ? 1 : 0
   const a = Math.abs(v)
   // room for the digits; the sign only counts against the room it is given
-  const room = Math.min(max, 11 + neg) - neg
+  const room = Math.min(max - neg, 11)
   if (room < 1) return '#'.repeat(Math.max(1, max))
   const e = Number(a.toExponential(14).split('e')[1])
   if (e >= -4 && e < room) {

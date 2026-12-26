@@ -1,7 +1,7 @@
 import { memo, useId, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
 import type { Box, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
-import { safeHref } from '../../core/url'
+import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
@@ -115,7 +115,7 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
               </span>
             )
           }
-          const href = safeHref(r.href)
+          const href = openHref(r.href)
           return r.br ? (
             <br key={k} />
           ) : href ? (
@@ -123,7 +123,8 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
               <span style={runStyle(r)}>{r.text}</span>
             </a>
           ) : (
-            <span key={k} style={runStyle(r)}>
+            // (a target that is not followed stays readable, as the address of a cell's link does)
+            <span key={k} style={runStyle(r)} title={r.href}>
               {r.text}
             </span>
           )

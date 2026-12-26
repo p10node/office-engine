@@ -7,6 +7,7 @@ import { PROBE_HOST, probeDocx, probeFontsDocx, probePptx, probeVisio, probeXlsx
 import { testFont } from '../test/font-builder'
 import { plainToOffice } from '../src/core/plain'
 import { READY, useBrowser, viewer, type Viewer } from './harness'
+import { bareDocx, para } from '../test/docx-builder'
 
 useBrowser()
 
@@ -132,6 +133,72 @@ describe('a crafted file', () => {
     await v.page.waitForTimeout(300)
     expect(v.ctx.pages().length).toBe(pages)
     expect(await v.page.evaluate(() => (window as unknown as { __ran?: number }).__ran)).toBeUndefined()
+  })
+
+  test('a relative link opens nothing and leaves the host page where it is; a link to a place in the file goes there', async () => {
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const targets = ['/logout?all=1', '#/some-route', '//elsewhere.invalid/x', 'page.html']
+    const rels = targets.map((t, i) => `<Relationship Id="rIdL${i}" Type="${R}/hyperlink" Target="${t}" TargetMode="External"/>`).join('')
+    const link = (attr: string, text: string) => `<w:p><w:hyperlink ${attr}><w:r><w:t>${text}</w:t></w:r></w:hyperlink></w:p>`
+    const filler = Array.from({ length: 80 }, (_, i) => para(`line ${i}`)).join('')
+    const doc = await bareDocx(
+      targets.map((_, i) => link(`r:id="rIdL${i}"`, `relative ${i}`)).join('') +
+        link('w:anchor="Far"', 'to the bookmark') +
+        link('w:anchor="nowhere"', 'to no bookmark') +
+        filler +
+        `<w:p><w:bookmarkStart w:id="1" w:name="Far"/><w:r><w:t>the far place</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>` +
+        filler,
+      { rels },
+    )
+    const v = await viewer({ src: 'samples/sample.docx' })
+    await openBytes(v, 'links.docx', doc)
+    const { page } = v
+    const far = page.locator('.de-pages').getByText('the far place')
+    await page.getByText('relative 0').waitFor()
+    const at = page.url()
+    const tabs = v.ctx.pages().length
+    const hosted = () => [page.url(), v.ctx.pages().length]
+    for (const [i, target] of targets.entries()) {
+      const text = page.locator('.de-pages').getByText(`relative ${i}`)
+      await text.click()
+      await page.waitForTimeout(200)
+      expect(hosted()).toEqual([at, tabs])
+      // not a link; its address is still to be seen
+      expect(await text.evaluate((el) => [el.closest('a'), el.closest('[title]')?.getAttribute('title')])).toEqual([null, target])
+    }
+    await page.locator('.de-pages').getByText('to no bookmark').click()
+    expect(hosted()).toEqual([at, tabs])
+    expect(await page.locator('.de-pages a[href]').count()).toBe(0)
+
+    const inView = () => far.evaluate((el) => el.getBoundingClientRect().top < window.innerHeight && el.getBoundingClientRect().bottom > 0).catch(() => false)
+    expect(await inView()).toBe(false)
+    await page.locator('.de-pages').getByText('to the bookmark').click()
+    await page.waitForFunction(() => [...document.querySelectorAll('.de-pages [data-o]')].some((el) => el.textContent === 'the far place' && el.getBoundingClientRect().top > 0 && el.getBoundingClientRect().top < window.innerHeight))
+    expect(hosted()).toEqual([at, tabs])
+
+    // the keyboard follows it too
+    await page.locator('.de-scroll').first().evaluate((el) => (el.scrollTop = 0))
+    await page.locator('.de-pages a[data-anchor="Far"]').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.querySelector('.de-scroll')!.scrollTop > 500)
+    expect(hosted()).toEqual([at, tabs])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a Markdown file: “#heading” scrolls to the heading, a relative link is text', async () => {
+    const md = `[to the end](#the-end) and [a page](/logout)\n\n${'a line\n\n'.repeat(80)}## The end\n\n${'a line\n\n'.repeat(40)}`
+    const v = await viewer({ src: 'samples/sample.docx' })
+    await openBytes(v, 'links.md', new Blob([md]))
+    const { page } = v
+    await page.getByText('to the end').waitFor()
+    const at = page.url()
+    const tabs = v.ctx.pages().length
+    await page.locator('.de-pages').getByText('a page').click()
+    await page.waitForTimeout(200)
+    await page.locator('.de-pages').getByText('to the end').click()
+    await page.waitForFunction(() => [...document.querySelectorAll('.de-pages [data-o]')].some((el) => el.textContent === 'The end' && el.getBoundingClientRect().top > 0 && el.getBoundingClientRect().top < window.innerHeight))
+    expect([page.url(), v.ctx.pages().length]).toEqual([at, tabs])
+    expect(v.errors).toEqual([])
   })
 
   // "Open image in new tab" navigates to the <img>'s URL: for an SVG that must not be a same-origin document

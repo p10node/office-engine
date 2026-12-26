@@ -21,7 +21,7 @@ import { FindBar } from '../docx/FindBar'
 import { XlsxToolbar, type MergeMode } from './XlsxToolbar'
 import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
-import { findLinks, safeHref, type TextLink } from '../../core/url'
+import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { numberText } from '../../core/number-input'
 import { Axis } from './axis'
@@ -873,8 +873,7 @@ function linked(text: string, links: TextLink[], own: boolean): ReactNode[] {
 
 /** the address of a link a click may open: one with a scheme that runs no code (not another file's path, not `javascript:`) */
 function openable(l: CellLink): string | undefined {
-  const href = safeHref(l.href)
-  return href && /^[a-z][a-z0-9+.-]*:/i.test(href) ? href : undefined
+  return openHref(l.href)
 }
 
 /** the width of the card of a cell's links */

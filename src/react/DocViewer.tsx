@@ -36,6 +36,7 @@ import { formatBytes, StringsProvider, useStrings, type Locale, type StringsOver
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
 import { cmd, keyOf, shortcut } from './common/keys'
+import { cleanName } from '../core/names'
 
 export interface DocViewerProps {
   /**
@@ -477,13 +478,13 @@ function Viewer(props: DocViewerProps) {
       cmCtl.onWrite = null
     }
   }, [cmCtl, setDirty])
-  const baseName = (renamed ?? (client?.name || docName || 'document')).replace(/\.[^.]+$/, '')
+  const baseName = cleanName(renamed ?? (client?.name || docName || 'document')).replace(/\.[^.]+$/, '')
   // the Office file as it is saved: a workbook with macros stays an .xlsm, a template an .xltx (named otherwise, Excel refuses it)
   const officeExt = client ? (client.info?.ext ? `.${client.info.ext}` : EXT[client.kind]) : ''
   const fileName = baseName + officeExt
   // what Save writes: the Office file, or a Markdown / HTML / SVG / source file in its own format (a source file keeps its extension)
   const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? ''] ?? codeLang
-  const codeExt = isCode ? extOf(unpackedName(client?.name ?? '') ?? client?.name) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
+  const codeExt = isCode ? extOf(cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '')) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
   const saveExt = isCode ? `.${codeExt}` : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
   const saveName = baseName + saveExt
   /** the text of a file saved in its own format: the source as edited, or built from the edited document */
@@ -549,10 +550,11 @@ function Viewer(props: DocViewerProps) {
     [setDirty],
   )
   const selectAll = useRef<(() => void) | null>(null)
+  const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
   const docEditable = editing && canEdit && !codeShown && !isCode
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, ctl: viewCtl, headless }),
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless }),
     [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless],
   )
 
@@ -636,6 +638,32 @@ function Viewer(props: DocViewerProps) {
     doc.addEventListener('keydown', on)
     return () => doc.removeEventListener('keydown', on)
   }, [captureSelectAll])
+
+  // Ctrl/⌘+F after a click on something of the viewer that takes no focus (its title): the key goes to the page then. It is
+  // the viewer's only when the reader was last in the viewer: the page around it keeps the browser's find.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const doc = root.ownerDocument
+    let here = false
+    const on = (e: Event) => {
+      here = e.composedPath().includes(root)
+    }
+    const key = (e: KeyboardEvent) => {
+      if (!here || e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return
+      if ((e.target !== doc.body && e.target !== doc.documentElement) || !find.current) return
+      e.preventDefault()
+      find.current()
+    }
+    doc.addEventListener('pointerdown', on, true)
+    doc.addEventListener('focusin', on, true)
+    doc.addEventListener('keydown', key)
+    return () => {
+      doc.removeEventListener('pointerdown', on, true)
+      doc.removeEventListener('focusin', on, true)
+      doc.removeEventListener('keydown', key)
+    }
+  }, [])
 
   // Ctrl/⌘+Alt+M: comment on the selection — from the viewer, or the page around it when nothing else has the focus
   // (a click on a slide shape leaves it on the page)
@@ -763,6 +791,11 @@ function Viewer(props: DocViewerProps) {
       if (isTextEntry(e.target) || !selectAll.current) return
       e.preventDefault()
       selectAll.current()
+    } else if (k === 'f') {
+      // not from a dialog (it keeps the keyboard), nor from the source beside the document (it is not what the bar searches)
+      if (!find.current || (e.target as HTMLElement).closest?.('[role=dialog], .de-src')) return
+      e.preventDefault()
+      find.current()
     } else if (k === 'p' && !allowDownload) {
       // with downloads disabled, the browser must not print (save) the page either: with or without the File menu
       e.preventDefault()
@@ -778,7 +811,7 @@ function Viewer(props: DocViewerProps) {
 
   const pct = progress && progress.total > 0 ? Math.min(100, (progress.loaded / progress.total) * 100) : 0
   const busy = loading || (!!progress && pct < 100)
-  const title = renamed ?? client?.name ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? ''
+  const title = cleanName(renamed ?? client?.name ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
 
   // ---- controller: the viewer's part of the state, and its commands ----
   const editAllowed = !readOnly && !codeShown

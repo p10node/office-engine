@@ -134,4 +134,27 @@ describe('xlsx: links of cells', () => {
     expect(await rc.locator('button[title="Copy link"]').count()).toBe(1)
     expect(ro.errors).toEqual([])
   })
+
+  test('the card follows an address as the browser takes it: a space before it does not open it in this tab, an entity makes no scheme', async () => {
+    const rel = (id: string, target: string) => `<Relationship Id="${id}" Type="${REL}/hyperlink" Target="${target}" TargetMode="External"/>`
+    const blob = await book({
+      sheets: [{ name: 'Links', rows: rows([['spaced'], ['entity'], ['tab']]), tail: '<hyperlinks><hyperlink ref="A1" r:id="rId1"/><hyperlink ref="A2" r:id="rId2"/><hyperlink ref="A3" r:id="rId3"/></hyperlinks>' }],
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels':
+          `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+          rel('rId1', '  https://site.test/away') + rel('rId2', 'mailto&amp;colon;/../../../logout?all=1') + rel('rId3', 'https:&amp;tab;//../../logout') + '</Relationships>',
+      },
+    })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'links.xlsx' })
+    const anchors = async (ref: string) =>
+      (await cardOf(v, ref)).locator('a').evaluateAll((list) => list.map((a) => [a.getAttribute('href'), a.getAttribute('target')]))
+    // the address without the spaces, so that it is known for a web address and opens in a tab of its own
+    expect(await anchors('A1')).toEqual([['https://site.test/away', '_blank']])
+    // (to a browser these two are paths of the page the viewer is on)
+    expect(await anchors('A2')).toEqual([])
+    expect(await anchors('A3')).toEqual([])
+    expect(await (await cardOf(v, 'A2')).innerText()).toContain('logout')
+    expect(v.errors).toEqual([])
+  })
 })

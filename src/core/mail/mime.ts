@@ -4,7 +4,9 @@
  * character per byte); text is decoded in its part's charset.
  */
 import { decode } from '../legacy/rtf/codepage'
+import { enclosed, removeEnclosed } from '../scan'
 import type { MailAddress, MailAttachment, MailBody, MailMessage } from './types'
+import { cleanName } from '../names'
 
 /** parts inside one another, at most (a message attached to a message attached to…) */
 const MAX_DEPTH = 32
@@ -25,7 +27,7 @@ export function bytesOf(s: string): Uint8Array {
 
 /** text in a charset label ("utf-8", "iso-8859-1", "ks_c_5601-1987"…); UTF-8, else Windows-1252, when the label is unknown */
 export function decodeCharset(b: Uint8Array, charset: string | undefined): string {
-  const label = (charset ?? '').trim().replace(/^["']|["']$/g, '').replace(/\*.*$/, '')
+  const label = (charset ?? '').trim().replace(/^["']|["']$/g, '').split('*', 1)[0]
   if (label) {
     // (TextDecoder's "latin1" / "us-ascii" are Windows-1252, as mail clients read them)
     try {
@@ -189,17 +191,17 @@ export function parseAddresses(raw: string): MailAddress[] {
     if (group && !/^\s*[^\s@]+@/.test(item)) item = item.slice(group[0].length)
     item = item.replace(/;\s*$/, '').trim()
     if (!item) continue
-    const angle = /<([^>]*)>/.exec(item)
+    const angle = enclosed(item, '<', '>')
     let name: string
     let addr: string
     if (angle) {
-      addr = angle[1].trim()
-      name = (item.slice(0, angle.index) + item.slice(angle.index + angle[0].length)).trim()
+      addr = item.slice(angle[0] + 1, angle[1]).trim()
+      name = (item.slice(0, angle[0]) + item.slice(angle[1] + 1)).trim()
     } else {
       // "ann@x.org (Ann)": the comment is the name
-      const comment = /\(([^)]*)\)/.exec(item)
-      addr = item.replace(/\([^)]*\)/g, '').trim()
-      name = comment ? comment[1].trim() : ''
+      const comment = enclosed(item, '(', ')')
+      addr = removeEnclosed(item, '(', ')').trim()
+      name = comment ? item.slice(comment[0] + 1, comment[1]).trim() : ''
     }
     name = decodeWords(unquote(name.replace(/\s+/g, ' ').trim())).trim()
     if (/^mailto:/i.test(addr)) addr = addr.slice(7)
@@ -253,7 +255,7 @@ export function parseParams(raw: string | undefined): { value: string; params: R
 export function parseDate(raw: string): Date | undefined {
   if (!raw) return undefined
   // "Tue, 3 Nov 2026 09:15:00 +0100 (CET)": the comment and the day name are not needed
-  const t = raw.replace(/\([^)]*\)/g, '').replace(/^\s*[A-Za-z]{3},?\s*/, '').trim()
+  const t = removeEnclosed(raw, '(', ')').replace(/^\s*[A-Za-z]{3},?\s*/, '').trim()
   const d = new Date(t)
   return Number.isNaN(d.getTime()) ? undefined : d
 }
@@ -292,10 +294,10 @@ function splitMultipart(body: string, boundary: string): string[] {
   return parts
 }
 
-/** a file name as it can be shown and saved: no folders, no line breaks or other control characters */
+/** a file name as it can be shown and saved: no folders, no line breaks or other control characters, no direction marks */
 export function fileName(name: string): string {
   // eslint-disable-next-line no-control-regex
-  return name.replace(/[\\/]+/g, '_').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+  return cleanName(name).replace(/[\\/]+/g, '_').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/ {2,}/g, ' ').trim()
 }
 
 /** a part's body bytes, its transfer encoding undone */
@@ -499,7 +501,7 @@ class Reader {
     if (type === 'message/rfc822' || type === 'message/global') {
       const inner = parseEntity(type === 'message/global' ? decodeCharset(data, 'utf-8') : binary(data))
       if (depth < MAX_DEPTH && this.depth < MAX_DEPTH) a.message = new Reader(inner, this.depth + 1).msg
-      if (!a.name) a.name = (a.message?.subject || 'message').replace(/[\\/:*?"<>|]+/g, '_') + '.eml'
+      if (!a.name) a.name = cleanName(a.message?.subject || 'message').replace(/[\\/:*?"<>|]+/g, '_') + '.eml'
     }
     if (!a.name) a.name = defaultName(type, this.msg.attachments.length + 1)
     this.msg.attachments.push(a)

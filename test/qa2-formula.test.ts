@@ -493,6 +493,16 @@ describe('N1-012 / N3-006: General fits the column', () => {
     expect(formatGeneral(-5)).toBe('-5')
     expect(formatGeneral(99999999999)).toBe('99999999999')
   })
+  test('formatGeneral: the minus sign is not one of the 11 characters', () => {
+    expect(formatGeneral(-1234567.891)).toBe('-1234567.891')
+    expect(formatGeneral(-1 / 3)).toBe('-0.333333333')
+    expect(formatGeneral(-12345678901)).toBe('-12345678901')
+    expect(formatGeneral(-123456789012)).toBe('-1.23457E+11')
+    expect(formatGeneral(-0.000006211546860868111)).toBe('-6.21155E-06')
+    expect(formatValue(-1234567.891, 'General').text).toBe('-1234567.891')
+    // a given room still counts the sign
+    expect(formatGeneral(-1234567.891, 11)).toBe('-1234567.89')
+  })
   test('formatGeneral shrinks to the room it is given', () => {
     expect(formatGeneral(123456789, 8)).toBe('1.23E+08')
     expect(formatGeneral(1234.5678, 8)).toBe('1234.568')

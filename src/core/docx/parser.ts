@@ -59,6 +59,8 @@ interface Sink {
   pageBreak(): void
   /** the last character pushed joins comment `id` (a comment without a range of its own) */
   markLast(id: string): void
+  /** a bookmark starts here: it stands where the next content is, after a page break before it */
+  bookmark(name: string): void
 }
 
 export type Layer = { ps: ParaStyle; rs: RunStyle }
@@ -577,8 +579,13 @@ export class Converter {
     // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
     const bm = this.bookmarks
     this.bookmarks = []
+    // where each stands: the part (a page break begins another) and the run of it. One met waits for the next content
+    const stands = new Map<string, { part: Paragraph; run: number }>()
+    const waits = [...bm]
+    const stand = (run: number) => {
+      for (const name of waits.splice(0)) if (!stands.has(name)) stands.set(name, { part: cur, run })
+    }
     for (const b of descAll(el, 'bookmarkStart')) if (b.a.name && b.a.name !== '_GoBack' && bm.length < 1000) bm.push(b.a.name)
-    if (bm.length) cur.bm = bm
     let lst: 'bullet' | 'number' | undefined
     if (level && numPr) {
       if (forced) {
@@ -646,6 +653,11 @@ export class Converter {
         )
           last.text += x.text
         else runs.push(x)
+        // (an object of no size is what a run holds that is not shown: the break's own run is one)
+        if (waits.length && !(x.t === 'shape' && !x.w && !x.h)) stand(cur.runs.length - 1)
+      },
+      bookmark: (name) => {
+        if (waits.length < 1000) waits.push(name)
       },
       markLast: (id) => {
         const runs = cur.runs
@@ -667,6 +679,15 @@ export class Converter {
       },
     }
     this.inlines(el.c, base, undefined, undefined, sink)
+    stand(cur.runs.length)
+    // (one not met among the runs, in a text box say, stands at the paragraph's start)
+    for (const part of parts) {
+      const here = bm.filter((name) => (stands.get(name)?.part ?? parts[0]) === part)
+      if (!here.length) continue
+      part.bm = here
+      const at = here.map((name) => stands.get(name)?.run ?? 0)
+      if (at.some((run) => run)) part.bmAt = at
+    }
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
@@ -766,6 +787,9 @@ export class Converter {
         // into one run (see `rp`), or the point would have no place left: the writer puts it back between the source runs
         // it stood between ("Pre <bookmarkStart/>marked<bookmarkEnd/> post" is not "Pre marked post")
         case 'bookmarkStart':
+          if (c.a.name) sink.bookmark(c.a.name)
+          this.pointSeq++
+          break
         case 'bookmarkEnd':
         case 'permStart':
         case 'permEnd':

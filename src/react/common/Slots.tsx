@@ -41,6 +41,8 @@ export interface ViewerApi {
   fileOps: { current: FileOps | null }
   /** set by the mounted view (see useSelectAll): Ctrl/⌘+A */
   selectAll: { current: (() => void) | null }
+  /** set by a view with a Find bar that leaves the key to the viewer (see useFind): Ctrl/⌘+F */
+  find: { current: (() => void) | null }
   /** the viewer's controller: the view publishes its state and registers its commands there */
   ctl: ViewController | null
   /** the host draws the controls: the view shows no zoom, outline, sheet tabs or slide list of its own */
@@ -56,6 +58,7 @@ export const ViewerContext = createContext<ViewerApi>({
   client: null,
   fileOps: { current: null },
   selectAll: { current: null },
+  find: { current: null },
   ctl: null,
   headless: false,
 })
@@ -79,6 +82,20 @@ export function useFileOps(ops: FileOps) {
 /** Publishes the view's select-all: Ctrl/⌘+A from the viewer chrome or, with `captureSelectAll`, from anywhere on the page. */
 export function useSelectAll(fn: () => void) {
   const slot = useViewer().selectAll
+  useEffect(() => {
+    slot.current = fn
+  })
+  useEffect(
+    () => () => {
+      slot.current = null
+    },
+    [slot],
+  )
+}
+
+/** Publishes how the view opens its Find bar: Ctrl/⌘+F from anywhere in the viewer. */
+export function useFind(fn: () => void) {
+  const slot = useViewer().find
   useEffect(() => {
     slot.current = fn
   })

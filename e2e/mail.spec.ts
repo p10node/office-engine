@@ -50,6 +50,20 @@ describe('mail messages', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('a name with direction marks is shown and saved without them', async () => {
+    const eml = ['Subject: Names', 'Content-Type: multipart/mixed; boundary=m', '', '--m', 'Content-Type: text/plain', '', 'See attached.', '--m', 'Content-Type: application/octet-stream', "Content-Disposition: attachment; filename*=UTF-8''invoice%E2%80%AEfdp.exe", '', 'x', '--m--', ''].join('\r\n')
+    const v = await viewer({ src: 'samples/sample.eml' })
+    // (the message's own file name carries a mark too: the title, and the name it is saved under)
+    await v.chooseFile(() => v.menu('Open…'), { name: 'mail\u202egpj.eml', mimeType: 'message/rfc822', buffer: Buffer.from(eml) })
+    await v.page.getByText('See attached.').waitFor()
+    expect(await v.title()).toBe('mailgpj.eml')
+    expect(await v.page.locator('.de-page-inner').first().innerText()).toContain('invoicefdp.exe')
+    expect(await v.menuLabels()).toContain('invoicefdp.exe')
+    expect((await v.downloadAs('invoicefdp.exe')).name).toBe('invoicefdp.exe')
+    expect((await v.downloadAs('Word document')).name).toBe('mailgpj.docx')
+    expect(v.errors).toEqual([])
+  })
+
   test('the header is written in the viewer’s language', async () => {
     const v = await viewer({ src: 'samples/sample.msg', texts: 'de', locale: 'de-DE' })
     const text = await v.page.locator('.de-page-inner').first().innerText()

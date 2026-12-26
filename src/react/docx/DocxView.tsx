@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import type { Block, DocxMeta, HFKind, PageSetup, Paragraph } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { registerHost } from '../../collab/hosts'
-import { safeHref } from '../../core/url'
+import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useSize } from '../common/hooks'
-import { useFileOps, useSelectAll, useViewer } from '../common/Slots'
+import { useFileOps, useFind, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
@@ -27,6 +27,7 @@ import { PageSetupDialog } from './PageSetupDialog'
 import { mergeSource } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
+import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, pageAt, pageHF, pagesOf, paginate, pieceOf, type Lines, type PageSlice } from './paginate'
 import { lineStarts, paraLines, tableLines } from './measure'
 import { useLongScroll } from './longscroll'
@@ -64,9 +65,6 @@ interface Box {
   h: number
 }
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
-
-/** a paragraph's text without its tracked deletions (word count, outline) */
-const shownText = (p: Paragraph) => runsText(p.runs.filter((r) => r.t !== 'text' || r.tc?.k !== 'del') as RRun[])
 
 /** heading entries for the outline panel */
 function outlineOf(blocks: Block[], titleId: string | undefined) {
@@ -108,7 +106,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const editor = useMemo(() => new DocxEditor(client, st, bump), [client, st, bump])
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
-  const [find, setFind] = useState<{ open: boolean; q: string; idx: number }>({ open: false, q: '', idx: 0 })
+  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number }>({ open: false, q: '', idx: 0, tick: 0 })
+  const openFind = () => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
   const [toast, setToast] = useState<string | null>(null)
@@ -513,6 +512,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     else if (pagesRef.current) getSel(pagesRef.current)?.selectAllChildren(pagesRef.current)
   })
 
+  useFind(openFind)
+  const closeFind = () => {
+    setFind((f) => ({ ...f, open: false, idx: 0 }))
+    // the keyboard goes back to where it was in the document (a caret on a page not shown stays there, without a scroll)
+    if (!isEditing) scrollRef.current?.focus({ preventScroll: true })
+    else if (!editor.input.restore(editor.input.caret)) pagesRef.current?.focus({ preventScroll: true })
+  }
+
   // keyboard first: shortcuts and typing work without a click (a focused host page control keeps the focus)
   const rendered = pages.some((p) => p.end > p.start)
   useEffect(() => {
@@ -535,7 +542,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         return true
       }
       if (mod && e.key.toLowerCase() === 'f') {
-        setFind((f) => ({ ...f, open: true }))
+        openFind()
         return true
       }
       if (mod && e.key === 'Enter') {
@@ -891,9 +898,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     )
     if (s?.link) {
       // the target comes from the file (or a peer): opened only when it is a web, mail or phone link, like a click on it
-      const href = safeHref(s.link)
+      const href = openHref(s.link)
+      const anchor = anchorName(s.link)
+      const open = () => {
+        if (href) window.open(href, '_blank', 'noopener,noreferrer')
+        else if (anchor) gotoAnchor(anchor)
+      }
       items.push(
-        { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href, run: () => href && window.open(href, '_blank', 'noopener,noreferrer') },
+        { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href && !anchor, run: open },
         { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k'), run: askLink },
         { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
       )
@@ -1060,6 +1072,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages])
 
+  /** a link to a place in the document: the view goes there (the address of the host page is left as it is) */
+  const gotoAnchor = (name: string) => {
+    const bi = anchorBlock(st.blocks, name)
+    if (bi >= 0) gotoBlock(bi)
+  }
+  const anchorOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-anchor]')?.dataset.anchor
+
   // ---- controller: zoom, page, headings, undo ----
   const { ctl, headless } = viewer
   // the headings for the controller: read again once the document stops changing, not on every keystroke
@@ -1136,9 +1155,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         onKeyDownCapture={dropJump}
         onWheelCapture={dropJump}
         onKeyDown={(e) => {
+          // DocxView without DocViewer has no other way to Find while reading; DocViewer skips a key taken here
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
             e.preventDefault()
-            setFind((f) => ({ ...f, open: true }))
+            openFind()
           }
         }}
       >
@@ -1173,7 +1193,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onMouseUp={() => {
             if (editor.painter) setTimeout(() => editor.applyPainter(), 0)
           }}
+          onKeyDown={(e) => {
+            const name = e.key === 'Enter' ? anchorOf(e.target) : undefined
+            if (name === undefined) return
+            e.preventDefault()
+            gotoAnchor(name)
+          }}
           onClick={(e) => {
+            const name = anchorOf(e.target)
+            // (a press that selected text in the link is no click on it)
+            if (name !== undefined && (getSel(e.currentTarget)?.isCollapsed ?? true)) gotoAnchor(name)
             if (!cm) return
             // a click on commented text shows its thread
             const ids = (e.target as HTMLElement).closest?.<HTMLElement>('[data-cm]')?.dataset.cm?.split(' ') ?? []
@@ -1254,10 +1283,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           editable={isEditing}
           onQuery={(q) => {
             dropJump()
-            setFind({ open: true, q, idx: 0 })
+            setFind((f) => ({ ...f, open: true, q, idx: 0 }))
           }}
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
-          onClose={() => setFind({ open: false, q: find.q, idx: 0 })}
+          onClose={closeFind}
+          tick={find.tick}
           onReplace={(text, all) => {
             if (!matches.length) return
             // (all: over the whole document, not only the matches shown)
@@ -1270,7 +1300,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         <DocxToolbar
           editor={editor}
           styles={meta?.styles ?? []}
-          onFind={() => setFind((f) => ({ ...f, open: true }))}
+          onFind={openFind}
           outline={outline}
           onOutline={headless ? undefined : () => setOutline((o) => !o)}
           painter={painter}

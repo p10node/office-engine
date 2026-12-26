@@ -2,7 +2,7 @@ import type { PlatformMeasurer } from './platform'
 import { familyKey, fontFamilies, type FontSource } from '../fonts'
 import { FontError } from './container'
 import { Font } from './font'
-import { layoutText, type GlyphRun, type Inexact, type RunOptions, type Shaper } from './text'
+import { composedAt, layoutText, type GlyphRun, type Inexact, type RunOptions, type Shaper } from './text'
 
 /**
  * The font files a host declares (`FontSource`, the list DocViewer's `fonts` takes), read to measure text: which
@@ -150,6 +150,11 @@ export class FontBook {
     }
   }
 
+  /** the families that have declared files (as CSS compares them) */
+  declared(): string[] {
+    return [...this.families.keys()]
+  }
+
   /** fonts by their file: a file declared for several families (Calibri and Carlito) is read once, and is one font */
   private files = new Map<FontSource['src'], Promise<Font | null>>()
 
@@ -244,16 +249,20 @@ export class FontBook {
       }
       from = to
     }
+    const serves = (f: (typeof faces)[number], cp: number) => (!f.face.ranges || f.face.ranges.some(([a, b]) => cp >= a && cp <= b)) && f.font.glyphOf(cp) !== 0
     for (let i = 0; i < text.length; ) {
       const cp = text.codePointAt(i)!
-      let k = faces.findIndex((f) => (!f.face.ranges || f.face.ranges.some(([a, b]) => cp >= a && cp <= b)) && f.font.glyphOf(cp) !== 0)
+      // a letter and its marks that compose go together, to the file the composed text would be set in
+      const c = composedAt(text, i)
+      const whole = c ? faces.findIndex((f) => [...c.text].every((ch) => serves(f, ch.codePointAt(0)!))) : -1
+      let k = whole >= 0 ? whole : faces.findIndex((f) => serves(f, cp))
       // what is drawn with no glyph of its own (a soft hyphen, a joiner) or attaches to the character before it stays in that character's font
       if (k < 0 && cur >= 0 && (cp === 0xad || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2060 || cp === 0xfeff || (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f))) k = cur
       if (k !== cur) {
         flush(i)
         cur = k
       }
-      i += cp > 0xffff ? 2 : 1
+      i = whole >= 0 ? c!.end : i + (cp > 0xffff ? 2 : 1)
     }
     flush(text.length)
     if (!faces.length) {

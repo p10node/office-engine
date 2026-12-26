@@ -384,6 +384,7 @@
   text-rendering: optimizeLegibility;
 }
 .de-doc a { color: inherit; text-decoration: inherit; }
+.de-doc a[data-anchor] { cursor: pointer; }
 .de-hf {
   position: absolute;
   left: 0;

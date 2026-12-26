@@ -45,6 +45,10 @@ export interface PageSetup {
   vCenter: boolean
   gridLines: boolean
   headings: boolean
+  /** printed without colours: no fills, text and lines black */
+  blackAndWhite: boolean
+  /** what a cell with an error prints: the error, nothing, "--" or "#N/A" */
+  errors: 'displayed' | 'blank' | 'dash' | 'NA'
   /** 'down' (down, then over: Excel's default) or 'over' (over, then down) */
   order: 'down' | 'over'
   /** the number of the first page, when the sheet sets it */
@@ -132,6 +136,8 @@ export function pageSetup(raw: PageRaw | undefined, shifts: Shift[] = []): PageS
     vCenter: on(o.verticalCentered),
     gridLines: on(o.gridLines),
     headings: on(o.headings),
+    blackAndWhite: on(s.blackAndWhite),
+    errors: s.errors === 'blank' || s.errors === 'dash' || s.errors === 'NA' ? s.errors : 'displayed',
     order: s.pageOrder === 'overThenDown' ? 'over' : 'down',
     ...(firstPage !== undefined ? { firstPage } : {}),
     odd: set('oddHeader', 'oddFooter'),

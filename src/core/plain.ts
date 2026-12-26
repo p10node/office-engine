@@ -14,6 +14,7 @@ import { dict } from './dict'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING } from './encoding'
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME } from './syntax'
+import { nextMatch, removeEnclosed } from './scan'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
 
@@ -302,7 +303,7 @@ function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
     const why = (e as Error).message || 'unknown error'
     return [
       { runs: [{ text: `${DIAGRAM_NAME[lang]} diagram not drawn: ${why}`, set: { i: true, color: '#9c2a2a' } }] },
-      { runs: [{ text: src.replace(/\s+$/, ''), set: { font: 'Courier New', sz: 10 } }] },
+      { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
 }
@@ -374,18 +375,66 @@ export function markdownParas(md: string, dom = true): ImportPara[] {
 }
 
 /** diagram blocks of web pages: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */
-const HTML_DIAGRAM = /<(pre|div)\b[^>]*\bclass\s*=\s*["'][^"']*\b(mermaid|plantuml|graphviz)\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>|<pre\b[^>]*>\s*<code\b[^>]*\bclass\s*=\s*["'][^"']*\blang(?:uage)?-([\w-]+)[^"']*["'][^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi
+const BLOCK_OPEN = /<(pre|div)\b/gi
+const CODE_OPEN = /\s*<code\b/iy
+const CLASS_VALUE = /\bclass\s*=\s*["'](?=([^"']*)["'])/gi
+const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
+const LANGUAGE_CLASS = /\blang(?:uage)?-(?=[\w-])/gi
+
+/** the last `word` in the class of a start tag, with what follows it in that value */
+function classWord(tag: string, word: RegExp): { match: RegExpMatchArray; rest: string } | null {
+  let found: { match: RegExpMatchArray; rest: string } | null = null
+  for (const value of tag.matchAll(CLASS_VALUE)) for (const match of value[1].matchAll(word)) found = { match, rest: value[1].slice(match.index! + match[0].length) }
+  return found
+}
+
+/**
+ * The diagram blocks of a web page, in order. Read by hand, each start tag and each end once: as one pattern, the
+ * end of the tag and the end of the block were looked for from every `<div` and `<pre`, to the end of a page that has
+ * neither (the square of its length).
+ */
+function* diagramBlocks(html: string): Generator<{ start: number; end: number; lang: string; body: string }> {
+  const ends = { div: nextMatch(html, /<\/div>/gi), pre: nextMatch(html, /<\/pre>/gi), code: nextMatch(html, /<\/code>\s*<\/pre>/gi) }
+  const open = new RegExp(BLOCK_OPEN)
+  // the ">" the last tag looked at of each name ran to: a later one before it holds less of the same tag
+  const seen = { div: -1, pre: -1 }
+  let gt = -1
+  for (let m = open.exec(html); m; m = open.exec(html)) {
+    const name = m[1].toLowerCase() as 'div' | 'pre'
+    if (gt < open.lastIndex) gt = html.indexOf('>', open.lastIndex)
+    if (gt < 0) return
+    if (seen[name] === gt) continue
+    seen[name] = gt
+    let lang = classWord(html.slice(m.index, gt + 1), DIAGRAM_CLASS)?.match[1]
+    let from = gt + 1
+    let close = lang ? ends[name](from) : null
+    if (!close && name === 'pre') {
+      CODE_OPEN.lastIndex = gt + 1
+      const code = CODE_OPEN.exec(html)
+      const codeGt = code ? html.indexOf('>', CODE_OPEN.lastIndex) : -1
+      if (codeGt < 0) continue
+      const found = classWord(html.slice(gt + 1, codeGt + 1), LANGUAGE_CLASS)
+      lang = found ? /^[\w-]+/.exec(found.rest)![0] : undefined
+      from = codeGt + 1
+      close = lang ? ends.code(from) : null
+    }
+    if (!close) continue
+    const end = close.index + close[0].length
+    yield { start: m.index, end, lang: lang!, body: html.slice(from, close.index) }
+    open.lastIndex = end
+  }
+}
 
 /** HTML: the page's text, its diagram blocks as drawings */
 export function htmlParas(html: string, dom = true): ImportPara[] {
   const out: ImportPara[] = []
   let at = 0
-  for (const m of html.matchAll(HTML_DIAGRAM)) {
-    const lang = FENCE_LANG[(m[2] ?? m[4]).toLowerCase()]
+  for (const block of diagramBlocks(html)) {
+    const lang = FENCE_LANG[block.lang.toLowerCase()]
     if (!lang) continue
-    append(out, fromHtml(html.slice(at, m.index), dom))
-    append(out, diagramParas(lang, decodeEntities((m[3] ?? m[5]).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ''))))
-    at = m.index! + m[0].length
+    append(out, fromHtml(html.slice(at, block.start), dom))
+    append(out, diagramParas(lang, decodeEntities(removeEnclosed(block.body.replace(/<br\s*\/?>/gi, '\n'), '<', '>', 1))))
+    at = block.end
   }
   append(out, fromHtml(html.slice(at), dom))
   return out
@@ -398,7 +447,7 @@ function svgParas(src: string): ImportPara[] {
   } catch (e) {
     return [
       { runs: [{ text: `SVG picture not drawn: ${(e as Error).message}`, set: { i: true, color: '#9c2a2a' } }] },
-      { runs: [{ text: src.replace(/\s+$/, ''), set: { font: 'Courier New', sz: 10 } }] },
+      { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
 }

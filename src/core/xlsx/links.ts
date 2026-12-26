@@ -63,8 +63,11 @@ async function fileLink(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number
     const g = ranges[i]
     if (g && r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) break
   }
-  if (i < 0) return undefined
-  const l = d.links[i]
+  return i < 0 ? undefined : resolve(wb, sheet, d, d.links[i])
+}
+
+/** where a `<hyperlink>` of a sheet leads; none: undefined */
+async function resolve(wb: XlsxWorkbook, sheet: number, d: SheetData, l: SheetData['links'][number]): Promise<CellLink | undefined> {
   const info = wb.sheets[sheet]
   const out: CellLink = { from: 'file' }
   if (l.rid) {
@@ -78,6 +81,17 @@ async function fileLink(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number
   }
   if (l.tooltip) out.tooltip = l.tooltip
   return out.href || out.location ? out : undefined
+}
+
+/** the links the file gives a sheet's cells with the cells each is on now, in the file's order */
+export async function fileLinks(wb: XlsxWorkbook, sheet: number, d: SheetData): Promise<{ range: Merge; link: CellLink }[]> {
+  const out: { range: Merge; link: CellLink }[] = []
+  if (!d.links.length) return out
+  for (const [i, range] of linkRanges(d).entries()) {
+    const link = range && (await resolve(wb, sheet, d, d.links[i]))
+    if (range && link) out.push({ range: { ...range }, link })
+  }
+  return out
 }
 
 /** the link a formula makes calling HYPERLINK with a text: `=HYPERLINK("https://…", "name")`, `=HYPERLINK("#Sheet2!A1")` */

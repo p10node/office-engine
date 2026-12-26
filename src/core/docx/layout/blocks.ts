@@ -7,7 +7,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
 import type { Env, FieldValues } from './env'
-import { breakPara, color, drawLine, measurePara, PX, type FloatObj, type Line, type MPara, type Room } from './para'
+import { breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -112,8 +112,12 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
   const shd = color(ps.shd)
   if (shd) sink.items.push({ t: 'path', d: rectPath(boxL, boxT, boxR - boxL, boxB - boxT), fill: { t: 'color', color: shd } })
   for (let k = from; k < to; k++) drawLine(pb.m, pb.lines[k], x, y + shift, sink.items)
+  // a bookmark at the line its text begins on: what stands before a line break in its paragraph is above it
+  p.bm?.forEach((name, i) => {
+    const k = lineFrom(pb.m, pb.lines, pb.m.bm?.[i] ?? 0)
+    if (k >= from && (k < to || last)) sink.anchor(name, k === 0 ? top : y + shift + pb.lines[k].top)
+  })
   if (first) {
-    for (const name of p.bm ?? []) sink.anchor(name, top)
     if (ps.outline !== undefined && ps.outline < 9) {
       const title = paraText(p)
       if (title) sink.heading(title, ps.outline, top)

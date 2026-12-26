@@ -21,6 +21,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { bareDocx, para, table, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
+import { buildFont } from './font-tables'
 
 const EM = testFont({ family: 'Test Em', advance: 1000, space: 500 })
 const fonts = () => new FontBook([{ family: 'Test Em', src: EM }])
@@ -491,6 +492,77 @@ describe('lines on the page', () => {
 /** n paragraphs of one line each, "p1", "p2"… */
 const many = (n: number, pPr = '') => Array.from({ length: n }, (_, i) => para(`p${i + 1}`, pPr)).join('')
 
+/** a font of boxes, each one em wide, for exactly these characters */
+const boxes = (chars: string) => buildFont({ advances: [1000, ...[...chars].map(() => 1000)], chars: [...chars].map((c, i) => [c.codePointAt(0)!, i + 1] as [number, number]) })
+
+describe('decomposed text', () => {
+  const run = (t: string, rPr = '') => `<w:p><w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r></w:p>`
+  const set = async (body: string, fonts: FontBook) => {
+    const { input } = await open(body)
+    return texts((await docxPages(input, { fonts, part: async () => null }))[0].items)
+  }
+
+  test('its letters are the composed glyphs of the font, and the PDF\'s text is the text as written', async () => {
+    const nfd = 'ệ ữ'.normalize('NFD')
+    const [t] = await set(run(nfd), new FontBook([{ family: 'Test Em', src: boxes(' euệữ') }]))
+    expect([t.text, t.glyphs, t.clusters]).toEqual([nfd, [4, 1, 5], [0, 3, 4]])
+  })
+
+  test('in small capitals a letter keeps its marks', async () => {
+    const out = await set(run('é'.normalize('NFD'), '<w:smallCaps/>'), new FontBook([{ family: 'Test Em', src: boxes(' EÉ') }]))
+    expect(out.map((t) => [t.text.normalize('NFC'), t.glyphs.length])).toEqual([['É', 1]])
+  })
+
+  test('with no font file, Helvetica\'s own accented letter, not a question mark', async () => {
+    const [t] = await set(run('é'.normalize('NFD')), new FontBook([]))
+    expect(t.glyphs).toEqual([0xe9])
+  })
+})
+
+describe('list bullets', () => {
+  /** Word's default bulleted list: Symbol, Courier New \"o\", two of Wingdings; and a bullet outside the basic plane */
+  const LEVELS = [['Symbol', '\uF0B7'], ['Courier New', 'o'], ['Wingdings', '\uF0A7'], ['Wingdings', '\uF0D8'], ['Segoe UI Symbol', '\u{1F539}']]
+  const parts: DocxParts = {
+    files: {
+      'word/numbering.xml': wordPart('numbering', `<w:abstractNum w:abstractNumId="0">${LEVELS.map(([font, t], i) => `<w:lvl w:ilvl="${i}"><w:numFmt w:val="bullet"/><w:lvlText w:val="${t}"/><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/></w:rPr></w:lvl>`).join('')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`),
+    },
+    rels: `<Relationship Id="rN" Type="${R}/numbering" Target="numbering.xml"/>`,
+    types: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+  }
+  const list = LEVELS.map((_, i) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="${i}"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>`).join('')
+  const markers = async (fonts: FontBook) => {
+    const { input } = await open(list, parts)
+    const pages = await docxPages(input, { fonts, part: async () => null })
+    return texts(pages[0].items).filter((t) => !/^item|^\t/.test(t.text)).map((t) => [t.text.trim(), typeof t.font === 'string' ? 'built-in' : 'names' in t.font ? t.font.names.family : 'no file'])
+  }
+  const family = (name: string, chars: string) => ({ family: name, src: buildFont({ family: name, advances: [1000, ...[...chars].map(() => 1000)], chars: [...chars].map((c, i) => [c.codePointAt(0)!, i + 1] as [number, number]) }) })
+
+  test('with no font that has them, bullets the built-in font has: never a question mark', async () => {
+    // (the last is one character of two code units: one bullet, not two)
+    expect(await markers(fonts())).toEqual([['•', 'built-in'], ['o', 'built-in'], ['•', 'built-in'], ['>', 'built-in'], ['•', 'built-in']])
+  })
+
+  test('the text\'s font serves them, and then any declared font', async () => {
+    const body = family('Test Em', ' item•◦▪')
+    expect(await markers(new FontBook([body, family('Other', '➢▪')]))).toEqual([['•', 'Test Em'], ['◦', 'Test Em'], ['▪', 'Test Em'], ['➢', 'Other'], ['•', 'built-in']])
+  })
+
+  test('a bullet no font has is looked for once, not again for every item of the list', async () => {
+    const book = new FontBook(Array.from({ length: 30 }, (_, i) => family(`Family ${i}`, ' item')))
+    let asked = 0
+    const measure = book.measure.bind(book)
+    book.measure = (spec) => {
+      if (spec.text === '◦') asked++
+      return measure(spec)
+    }
+    const item = '<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>'
+    const { input } = await open(item.repeat(40), parts)
+    await docxPages(input, { fonts: book, part: async () => null })
+    // its own font, the text's fonts, each of the 30 families: once (it was all of that for each of the 40 items)
+    expect(asked).toBeLessThan(40)
+  })
+})
+
 describe('measuring', () => {
   test('a paragraph laid out again with other fonts is measured again', async () => {
     const { input } = await open(para('abc'))
@@ -832,6 +904,13 @@ describe('headers, footers and fields', () => {
     expect(footers(pages)).toEqual(['2', '2', '1'])
   })
 
+  test('a relative target is no link of the PDF: an absolute one is', async () => {
+    const rel = (id: string, target: string) => `<Relationship Id="${id}" Type="${R}/hyperlink" Target="${target}" TargetMode="External"/>`
+    const link = (id: string) => `<w:p><w:hyperlink r:id="${id}"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>`
+    const pages = await layout(link('rIdA') + link('rIdB') + link('rIdC'), { rels: rel('rIdA', '/logout?all=1') + rel('rIdB', '#/route') + rel('rIdC', 'https://example.org/') })
+    expect(pages[0].items.flatMap((i) => (i.t === 'link' ? [i.url] : []))).toEqual(['https://example.org/'])
+  })
+
   test('PAGEREF shows the page of its bookmark (a table of contents), and its link goes there', async () => {
     const toc = `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9360"/></w:tabs></w:pPr><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Chapter</w:t></w:r><w:r><w:tab/></w:r>${fld('PAGEREF _Toc1 \\h', '9')}</w:hyperlink></w:p>`
     const target = '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="1" w:name="_Toc1"/><w:r><w:t>Chapter</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>'
@@ -849,6 +928,21 @@ describe('headers, footers and fields', () => {
     const pdf = new TextDecoder('latin1').decode(await writePdf(pages))
     expect(pdf).toMatch(/\/Subtype\/Link\/Rect\[[^\]]*\]\/Border\[0 0 0\]\/Dest\[\d+ 0 R\/XYZ null /)
     expect(pdf).toContain('/Title (Chapter)')
+  })
+
+  test('a bookmark after a page or line break in its paragraph is on the page and line its text is', async () => {
+    const link = (n: number) => `<w:p><w:hyperlink w:anchor="_Toc${n}">${fld(`PAGEREF _Toc${n} \\h`, '9')}</w:hyperlink></w:p>`
+    const br = '<w:r><w:br w:type="page"/></w:r>'
+    const mark = (n: number) => `<w:bookmarkStart w:id="${n}" w:name="_Toc${n}"/>`
+    const text = '<w:r><w:t>Chapter</w:t></w:r>'
+    // the bookmark after the break, before it, and before a line break
+    const body = link(1) + link(2) + link(3) + `<w:p>${br}${mark(1)}${text}</w:p>` + `<w:p>${mark(2)}${br}${text}</w:p>` + `<w:p>${mark(3).replace('/>', '/>')}<w:r><w:br/></w:r>${text}</w:p>`
+    const pages = await layout(body)
+    expect(pages.map((p) => lines(p).map((l) => l.text))).toEqual([['2', '3', '3'], ['Chapter'], ['Chapter', 'Chapter']])
+    const dests = pages[0].items.flatMap((i) => (i.t === 'link' ? [i.dest!] : []))
+    expect(dests.map((d) => d.page)).toEqual([1, 2, 2])
+    // (the last one at its text's line, below the empty line the break makes)
+    expect(dests[2].y! - dests[1].y!).toBe(32)
   })
 
   test('a field result in several runs is shown once; a simple field is worked out too', async () => {

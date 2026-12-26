@@ -126,7 +126,32 @@ function fromPasted(paras: PastedPara[], drawn?: (url: string) => void): ImportP
   })
 }
 
-const REMOTE_IMG = /<img\b[^>]*?\bsrc\s*=\s*["']?\s*(?:https?:)?\/\//gi
+/** the `src` of a picture loaded from the web, and any `src` (its quote and address) */
+const REMOTE_SRC = /\bsrc\s*=\s*(?:["']\s*)?(?:https?:)?\/\//gi
+const ANY_SRC = /\bsrc\s*=\s*(["']?)([^"'\s>]+)\1/gi
+
+/**
+ * The `<img … src=…>` of an HTML text: where the `<img` starts, and `src` matched inside its tag. As one pattern
+ * (`<img\b[^>]*?\bsrc…`) the end of the tag was looked for from every `<img`, to the end of a text without a ">".
+ */
+function* imgSources(html: string, src: RegExp): Generator<{ start: number; m: RegExpExecArray }> {
+  const img = /<img\b/gi
+  let gt = -1
+  let head = ''
+  for (let tag = img.exec(html); tag; tag = img.exec(html)) {
+    const from = img.lastIndex
+    if (gt < from) {
+      gt = html.indexOf('>', from)
+      if (gt < 0) gt = html.length
+      head = html.slice(0, gt)
+    }
+    src.lastIndex = from
+    const m = src.exec(head)
+    // (none before the tag's end: none for a later `<img` before it either)
+    img.lastIndex = m ? src.lastIndex : gt
+    if (m) yield { start: tag.index, m }
+  }
+}
 
 /** an HTML body: its cid: pictures made data: URLs from the attachments; how many pictures it loads from the web */
 function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { paras: ImportPara[]; remote: number } {
@@ -135,7 +160,7 @@ function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { para
     return attachments.find((a) => a.data && ((a.cid && a.cid.toLowerCase() === r) || (a.location && a.location.toLowerCase() === r) || a.name.toLowerCase() === r))
   }
   const byUrl = new Map<string, MailAttachment>()
-  const resolved = html.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["']?)([^"'\s>]+)\2/gi, (all, pre: string, _q: string, src: string) => {
+  const resolve = (all: string, pre: string, src: string): string => {
     if (ctx.pictures === false || /^(?:data:|https?:|\/\/)/i.test(src)) return all
     let a: MailAttachment | undefined
     try {
@@ -151,8 +176,17 @@ function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { para
     const url = `data:image/${ext};base64,${btoa(bin)}`
     byUrl.set(url, a)
     return `${pre}"${url}"`
-  })
-  const remote = [...resolved.matchAll(REMOTE_IMG)].length
+  }
+  let resolved = ''
+  let at = 0
+  for (const { start, m } of imgSources(html, ANY_SRC)) {
+    const end = m.index + m[0].length
+    const address = end - m[2].length - 2 * m[1].length
+    resolved += html.slice(at, start) + resolve(html.slice(start, end), html.slice(start, address), m[2])
+    at = end
+  }
+  resolved += html.slice(at)
+  const remote = [...imgSources(resolved, REMOTE_SRC)].length
   // a picture the body shows is not listed with the attachments; one it names and cannot draw (no size to be read) stays listed
   const drawn = (url: string) => {
     const a = byUrl.get(url)
@@ -167,7 +201,8 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'}]/g
 function textBody(text: string): ImportPara[] {
   return text
     .replace(/^﻿/, '')
-    .replace(/\s+$/, '')
+    // (not `\s+$`: a browser reads a run of spaces inside the text again from each of them)
+    .trimEnd()
     .split(/\r\n|\r|\n/)
     .map((line): ImportPara => {
       const set = /^\s*>/.test(line) ? { color: GREY } : undefined

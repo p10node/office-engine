@@ -53,6 +53,34 @@ describe('diagram packages', () => {
 describe('@p10node/markdown', () => {
   const md = markdown.render
 
+  // (each level is a call that reads its lines again: 50,000 of them overflowed the stack)
+  test('quotes and lists inside one another, to 100 levels; what is deeper is text', () => {
+    const from = performance.now()
+    for (const mark of ['>', '- ']) {
+      const html = md(mark.repeat(50_000) + 'x')
+      expect(html.split(mark === '>' ? '<blockquote>' : '<li>').length - 1).toBe(100)
+      expect(html).toContain(mark === '>' ? '&gt;&gt;x' : '- - x')
+    }
+    expect(performance.now() - from).toBeLessThan(2000)
+    expect(md('>'.repeat(100) + ' x').split('<blockquote>').length - 1).toBe(100)
+    expect(md('>'.repeat(100) + ' x')).toContain('<p>x</p>')
+  })
+
+  // (a wide header over many short rows: as many cells as their product; GitHub's renderer stops at the same number)
+  test('a table adds at most 500,000 empty cells to short rows', () => {
+    const html = md('a|'.repeat(1000) + '\n' + '-|'.repeat(1000) + '\n' + 'b\n'.repeat(1000))
+    expect(html.split('<td>').length - 1).toBe(501_000)
+    expect(md('a|b\n-|-\nc')).toContain('<tr><td>c</td><td></td></tr>')
+  })
+
+  test('the tables of one document share that limit', () => {
+    const table = 'a|'.repeat(1000) + '\n' + '-|'.repeat(1000) + '\n' + 'b\n'.repeat(400)
+    const html = md(`${table}\n${table}\n${table}`)
+    // 1,200 rows of one cell each, and 500,000 empty ones among them
+    expect(html.split('<table>').length - 1).toBe(3)
+    expect(html.split('<td>').length - 1).toBe(501_200)
+  })
+
   test('blocks: headings (ids), paragraphs, rules, quotes, code', () => {
     expect(md('# One\n\nText *a* **b** ~~c~~ `d`\n\nTwo\n---\n\n***\n\n> q\nlazy\n\n    code\n\n```js\nx < 1\n```')).toBe(
       [

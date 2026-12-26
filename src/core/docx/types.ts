@@ -294,6 +294,8 @@ export interface Paragraph {
   pid?: number
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */
   bm?: string[]
+  /** for each of `bm`, the run of the paragraph it stands before (left out when all stand before the first) */
+  bmAt?: number[]
   /** read-only (inside fields spanning paragraphs, text boxes, nested tables…) */
   ro?: boolean
   /** paragraph style id */

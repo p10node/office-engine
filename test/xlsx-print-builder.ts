@@ -101,6 +101,8 @@ export interface PrintSheet {
   /** a column chart of B2:B5 over A2:A5 and a picture, anchored at these cells (from, to: [col, row]) */
   chart?: { from: [number, number]; to: [number, number] }
   picture?: { from: [number, number]; to: [number, number] }
+  /** targets outside the file its `<hyperlink>`s name, as `r:id` "rL1", "rL2"… */
+  links?: string[]
   state?: string
   /** a chart sheet is listed in the workbook, and is not a worksheet */
   kind?: 'worksheet' | 'chartsheet'
@@ -121,9 +123,12 @@ export async function printBook(spec: PrintBook): Promise<Blob> {
   let types = ''
   let png: Uint8Array | undefined
   spec.sheets.forEach((s, i) => {
-    if (!s.chart && !s.picture) return
+    if (!s.chart && !s.picture && !s.links) return
     const n = i + 1
-    parts[`xl/worksheets/_rels/sheet${n}.xml.rels`] = `${HEAD}<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing${n}.xml"/></Relationships>`
+    const links = (s.links ?? []).map((t, k) => `<Relationship Id="rL${k + 1}" Type="${REL}/hyperlink" Target="${t.replace(/&/g, '&amp;')}" TargetMode="External"/>`).join('')
+    const drawing = s.chart || s.picture ? `<Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing${n}.xml"/>` : ''
+    parts[`xl/worksheets/_rels/sheet${n}.xml.rels`] = `${HEAD}<Relationships xmlns="${RELS}">${drawing}${links}</Relationships>`
+    if (!drawing) return
     let anchors = ''
     let rels = ''
     if (s.chart) {

@@ -100,7 +100,55 @@ describe('a font file: what its tables say', () => {
   })
 })
 
+// a, e, o, u, the space, and composed letters of Vietnamese, Greek and Cyrillic; then the combining marks, each 300 wide
+const LETTERS = [...' aeouêếệữớάй']
+const MARKS = ['\u0300', '\u0301', '\u0302', '\u0303', '\u0306', '\u031b', '\u0323']
+const accented = (letters: string[], marks = MARKS): FontSpec => ({
+  advances: [600, ...letters.map((_, i) => 500 + i * 10), ...marks.map(() => 300)],
+  chars: [...letters, ...marks].map((c, i) => [c.codePointAt(0)!, i + 1] as [number, number]),
+})
+const at = (c: string) => LETTERS.indexOf(c) + 1
+
 describe('a run of text in a font', () => {
+  test('decomposed text is set in the composed glyphs, the clusters still those of the text given', async () => {
+    const font = await open(accented(LETTERS))
+    const word = 'ếệữớάй êu'
+    const nfd = word.normalize('NFD')
+    const run = layoutText(font, nfd)
+    expect(run.glyphs).toEqual([...word].map(at))
+    expect(run.advances).toEqual(layoutText(font, word).advances)
+    expect(run.clusters).toEqual([...word].map((_, i) => word.slice(0, i).normalize('NFD').length))
+    expect([run.exact, run.inexact, run.missing]).toEqual([true, [], 0])
+    // the marks in either order compose alike, and a partly composed letter as well
+    for (const marks of ['\u0302\u0323', '\u0323\u0302', '\u0302']) expect(layoutText(font, 'e' + marks).glyphs).toEqual([at(marks.length > 1 ? 'ệ' : 'ê')])
+    expect(layoutText(font, 'ê\u0323').glyphs).toEqual([at('ệ')])
+    // the font's mark glyphs are not needed for it
+    expect(layoutText(await open(accented(LETTERS, [])), nfd)).toEqual(run)
+  })
+
+  test('a letter whose composed glyph the font lacks, or that has none, is set as before: the letter and its marks', async () => {
+    const font = await open(accented([...' aeou']))
+    const run = layoutText(font, 'e\u0302\u0323')
+    expect(run.glyphs).toEqual([3, 8, 12])
+    expect(run.clusters).toEqual([0, 1, 2])
+    expect([run.exact, run.inexact]).toEqual([false, ['shaping']])
+    // q with a circumflex is no letter of its own
+    expect(layoutText(await open(accented(LETTERS)), 'a\u0306').inexact).toEqual(['shaping'])
+  })
+
+  test('decomposed text is measured as composed text is: by the file that has the composed glyph', async () => {
+    // the first family has the letters and no mark; the second has the composed letter, as a Vietnamese subset does
+    const fonts = new FontBook([
+      { family: 'Plain', src: buildFont(accented([...' aeou'], [])) },
+      { family: 'Viet', src: buildFont(accented([...' ệ'])) },
+    ])
+    const spec = { font: 'Plain, Viet', size: 1000 }
+    const nfc = await fonts.measure({ ...spec, text: 'eệe' })
+    const nfd = await fonts.measure({ ...spec, text: 'eệe'.normalize('NFD') })
+    expect(nfd.pieces.map((p) => [p.family, p.from, p.to])).toEqual([['plain', 0, 1], ['viet', 1, 4], ['plain', 4, 5]])
+    expect([nfd.width, nfd.exact]).toEqual([nfc.width, true])
+  })
+
   test('glyphs, widths and the characters they stand for', async () => {
     const run = layoutText(await open(BOXES), 'AV To')
     expect(run.glyphs).toEqual([2, 23, 1, 21, 42])

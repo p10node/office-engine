@@ -480,6 +480,88 @@ describe('cells drawn as the grid draws them', () => {
   })
 })
 
+describe('cell links, black and white, errors (#338)', () => {
+  type Link = Extract<DrawItem, { t: 'link' }>
+  /** the links of a page, each with its box on the page */
+  const links = (page: Page) =>
+    flat(page.items)
+      .filter((e) => e.it.t === 'link')
+      .map(({ it, m }) => {
+        const l = it as Link
+        return { url: l.url, ...(l.dest ? { dest: l.dest } : {}), box: [m[0] * l.x + m[4], m[3] * l.y + m[5], m[0] * l.w, m[3] * l.h].map(Math.round) }
+      })
+  const column = (n: number) => Array.from({ length: n }, (_, i) => row(i + 1, [i + 1])).join('')
+
+  test('a cell with a link is a link: an address, or the page that holds its cell', async () => {
+    const one: PrintSheet = {
+      name: 'One',
+      rows:
+        row(1, ['web']) + row(2, ['mail']) + row(3, ['a file beside it']) + row(4, ['script']) + row(5, ['go']) + row(6, ['merged']) +
+        row(7, [{ f: 'HYPERLINK("https://formula.example/","f")', v: 'f' }]) + row(8, ['to a hidden sheet']) + row(9, ['to a cell not printed']),
+      tail:
+        '<mergeCells count="1"><mergeCell ref="A6:B6"/></mergeCells><hyperlinks><hyperlink ref="A1" r:id="rL1"/><hyperlink ref="A2" r:id="rL2"/><hyperlink ref="A3" r:id="rL3"/><hyperlink ref="A4" r:id="rL4"/>' +
+        '<hyperlink ref="A5" location="Two!A100"/><hyperlink ref="A6" r:id="rL1"/><hyperlink ref="A8" location="Gone!A1"/><hyperlink ref="A9" location="Two!Z1"/></hyperlinks>',
+      links: ['https://example.com/a?b=1', 'mailto:someone@example.com', 'other.xlsx', 'javascript:alert(1)'],
+    }
+    const { wb, engine } = await open([one, { name: 'Two', rows: column(100) }, { name: 'Gone', rows: row(1, ['x']), state: 'hidden' }])
+    const { pages } = await workbookPages(wb, [0, 1], opts())
+    expect(pages.length).toBe(4)
+    // the cells are 64 px wide and 20 px high, from (67, 72)
+    const at = (r: number, w = 64) => [67, 72 + 20 * r, w, 20]
+    expect(links(pages[0]).sort((a, b) => a.box[1] - b.box[1])).toEqual([
+      { url: 'https://example.com/a?b=1', box: at(0) },
+      { url: 'mailto:someone@example.com', box: at(1) },
+      // A100 is the tenth row of Two's third page: the fourth written
+      { url: '', dest: { page: 3, y: 72 + 9 * 20 }, box: at(4) },
+      { url: 'https://example.com/a?b=1', box: at(5, 128) },
+      { url: 'https://formula.example/', box: at(6) },
+      // Z1 is in no page of Two (its cells are in column A): the top of Two's first page
+      { url: '', dest: { page: 1, y: 72 }, box: at(8) },
+    ])
+    // without the target's page among those written, no link to it
+    const alone = await workbookPages(wb, [0, 1], opts(), (i) => i === 0)
+    expect(links(alone.pages[0]).filter((l) => l.dest)).toEqual([])
+    const some = await workbookPages(wb, [0, 1], opts(), (i) => i === 0 || i === 3)
+    expect(links(some.pages[0]).find((l) => l.dest)!.dest!.page).toBe(1)
+    const pdf = new TextDecoder('latin1').decode(new Uint8Array(await ((await engine.call('pdf', [{}])) as Blob).arrayBuffer()))
+    expect(pdf.match(/\/Subtype\/Link/g)?.length).toBe(6)
+  })
+
+  /** the colours a page is painted in, but for the white of the paper */
+  const colours = (page: Page) => {
+    const out = new Set<string>()
+    for (const { it } of flat(page.items)) {
+      const paints = it.t === 'text' ? [it.fill] : it.t === 'path' ? [it.fill?.t === 'color' ? it.fill.color : undefined, it.stroke?.paint.t === 'color' ? it.stroke.paint.color : undefined] : []
+      for (const c of paints) if (c) out.add(`${c.r},${c.g},${c.b}`)
+    }
+    out.delete('255,255,255')
+    return [...out]
+  }
+
+  test('black and white: no fills, text, borders and gridlines black', async () => {
+    const sheet = reportSheet(3)
+    sheet.tail += '<printOptions gridLines="1" headings="1"/><pageSetup blackAndWhite="1"/><headerFooter><oddHeader>&amp;KFF0000head</oddHeader></headerFooter>'
+    const { wb } = await open([sheet])
+    const [page] = (await workbookPages(wb, [0], opts())).pages
+    expect(colours(page)).toEqual(['0,0,0'])
+    // (the fills are gone, not turned black: the only filled path is the paper)
+    expect(flat(page.items).filter((e) => e.it.t === 'path' && e.it.fill).length).toBe(1)
+  })
+
+  test('cell errors as the page setup says: "--", nothing, #N/A or as they are', async () => {
+    const rows = '<row r="1"><c r="A1" t="e"><v>#DIV/0!</v></c><c r="B1" t="inlineStr"><is><t>#REF!</t></is></c><c r="C1" t="b"><v>1</v></c></row>'
+    const shown = async (errors: string) => {
+      const { wb } = await open([{ name: 'E', rows, tail: errors ? `<pageSetup errors="${errors}"/>` : '' }])
+      return texts((await workbookPages(wb, [0], opts())).pages[0]).map((t) => t.text)
+    }
+    expect(await shown('')).toEqual(['#DIV/0!', '#REF!', 'TRUE'])
+    expect(await shown('displayed')).toEqual(['#DIV/0!', '#REF!', 'TRUE'])
+    expect(await shown('dash')).toEqual(['--', '#REF!', 'TRUE'])
+    expect(await shown('NA')).toEqual(['#N/A', '#REF!', 'TRUE'])
+    expect(await shown('blank')).toEqual(['#REF!', 'TRUE'])
+  })
+})
+
 describe('PDF of a workbook', () => {
   /** a PDF's pages, text, outline and fonts, as pdf.js reads them */
   async function readPdf(blob: Blob) {

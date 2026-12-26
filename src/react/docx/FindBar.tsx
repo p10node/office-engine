@@ -25,6 +25,8 @@ export function FindBar(props: {
   options?: ReactNode
   /** open with the replace row visible */
   replace?: boolean
+  /** a new value puts the keyboard in the field again (Ctrl/⌘+F with the bar open) */
+  tick?: number
 }) {
   const ref = useRef<HTMLInputElement>(null)
   const t = useStrings()
@@ -33,7 +35,7 @@ export function FindBar(props: {
   useEffect(() => {
     ref.current?.focus()
     ref.current?.select()
-  }, [])
+  }, [props.tick])
   return (
     <div className="de-find" role="search" onKeyDown={(e) => e.key === 'Escape' && props.onClose()}>
       <div className="de-find-row">

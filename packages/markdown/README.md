@@ -47,7 +47,7 @@ With `highlight: true`, a code block in a known language has its tokens wrapped 
 
 ## What is read
 
-- CommonMark blocks: ATX and setext headings, paragraphs, block quotes (nested, lazy lines), bullet and numbered lists (nested, tight / loose, `start`), fenced and indented code, thematic breaks
+- CommonMark blocks: ATX and setext headings, paragraphs, block quotes (nested, lazy lines), bullet and numbered lists (nested, tight / loose, `start`), fenced and indented code, thematic breaks (quotes and lists inside one another to 100 levels; what is deeper stays as text)
 - Inline: emphasis, strong, code spans, links and pictures (inline and reference), autolinks, backslash escapes, hard line breaks
 - GitHub: tables (column alignment), task lists, strikethrough, bare `https://` / `www.` links
 - Code blocks get `class="language-…"` (and, with `highlight`, colored tokens); diagrams `<figure class="md-diagram md-<lang>">`; a diagram that cannot be drawn shows why and its code (`<div class="md-diagram-error">`)

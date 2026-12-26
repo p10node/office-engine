@@ -197,8 +197,19 @@ const NUMBERED = /^\(?[\dA-Za-z]{1,4}[.)]$/
 
 /** a size in an attribute or style: px or pt (no unit: px), in points */
 function lengthPt(v: string | null | undefined): number {
-  const m = /^\s*([\d.]+)\s*(px|pt)?\s*$/i.exec(v ?? '')
+  // (the spaces after the number are read by one part only: by two, every way to share them was tried)
+  const m = /^\s*([\d.]+)\s*(?:(px|pt)\s*)?$/i.exec(v ?? '')
   return m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'pt' ? 1 : 0.75) * 10) / 10 : 0
+}
+
+/** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`), looked for once in each declaration */
+function msoLevel(css: string): RegExpExecArray | null {
+  for (const decl of css.split(';')) {
+    const at = decl.search(/mso-list:/i)
+    const m = at < 0 ? null : /level(\d+)/i.exec(decl.slice(at + 'mso-list:'.length))
+    if (m) return m
+  }
+  return null
 }
 
 /** whether a style gives its element a border: a `border` that is not none, hidden or of no width ("0", "0px") */
@@ -338,7 +349,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         }
         walk(el, st, nextList, nextDepth, pre || el.tagName === 'PRE')
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
-        const mso = made && !made.list && !made.heading ? /mso-list:\s*[^;]*?level(\d+)/i.exec(css) : null
+        const mso = made && !made.list && !made.heading ? msoLevel(css) : null
         if (made && mso) {
           made.list = NUMBERED.test(markers.get(made) ?? '') ? 'number' : 'bullet'
           if (Number(mso[1]) > 1) made.level = Math.min(8, Number(mso[1]) - 1)
@@ -448,7 +459,7 @@ function parseStyle(css: string | null): HStyle {
     if (!v) continue
     st[prop.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase())] = v
     if (prop === 'background') {
-      const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^)]*\)/i.exec(v)
+      const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(v)
       if (c) st.backgroundColor ??= c[0]
     }
   }
