@@ -771,6 +771,9 @@ export const en = {
     deleteThreadText: 'The comment and its replies are removed for everyone.',
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
+    openDraft: 'Open draft',
+    unplaced: 'Select where this comment belongs, then choose Comment again.',
+    unsent: 'Unsent draft',
   },
 
   collab: {

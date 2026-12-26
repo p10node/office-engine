@@ -1647,6 +1647,11 @@
 .de-cm-text { margin: 6px 0 0 36px; white-space: pre-wrap; word-break: break-word; color: var(--de-text); }
 .de-cm-at { color: var(--de-accent); font-weight: 600; }
 .de-cm-count { margin: 8px 0 0 36px; padding-top: 8px; border-top: 1px solid var(--de-sep); color: var(--de-accent); font-size: 12px; }
+.de-cm-unplaced { display: block; margin-top: 8px; color: var(--de-muted); font-size: 12px; }
+.de-cm-unsent { display: block; margin-top: 8px; color: var(--de-accent); font-size: 12px; font-style: italic; }
+.de-cm-kept { display: block; width: 100%; text-align: left; font: inherit; color: inherit; }
+.de-cm-kept > span { display: block; }
+.de-cm-kept .de-cm-text { margin-left: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .de-cm-compose { position: relative; margin-top: 10px; cursor: auto; }
 .de-cm-item .de-cm-compose { margin-left: 36px; }
 .de-cm-compose textarea {

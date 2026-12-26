@@ -749,6 +749,9 @@ export const de: Strings = {
     deleteThreadText: 'Der Kommentar und seine Antworten werden für alle entfernt.',
     saveFailed: (message: string) => `Der Kommentar konnte nicht gespeichert werden: ${message}`,
     textGone: 'Der kommentierte Text ist nicht mehr vorhanden',
+    openDraft: 'Entwurf öffnen',
+    unplaced: 'Markieren Sie, wohin dieser Kommentar gehört, und wählen Sie dann erneut „Kommentar“.',
+    unsent: 'Nicht gesendeter Entwurf',
   },
 
   collab: {

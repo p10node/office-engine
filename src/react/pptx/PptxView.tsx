@@ -19,7 +19,7 @@ import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing } from './Slide'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
-import { useCommentsCtl, useCommentsState, type PendingComment, type PlacedThread } from '../comments/Comments'
+import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
@@ -324,6 +324,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (editedGone) stopRef.current()
   }, [editedGone])
   useEffect(() => registerHost(client, 'pptx', { endEditing: () => stopRef.current(), flushText: () => editor.flush() }), [client, editor])
+  // (the comments controller, for what changes the list of slides to tell it)
+  const cmRef = useRef<CommentsCtl | null>(null)
   // the slide whose text is being typed, by its part: where it is after the slide list changed in a room
   const editPath = useRef<string | undefined>(undefined)
   editPath.current = editor.active ? meta.slides[editor.slide]?.path : undefined
@@ -337,6 +339,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           // slide keeps its place on the screen. Only when its slide is gone does the editing end.
           const was = editor.slide
           const to = editor.active && editPath.current ? meta.slides.findIndex((s) => s.path === editPath.current) : -1
+          // drafts on a slide that is gone are told now, before another slide can take its part's name
+          cmRef.current?.changed()
           resetSlides(client)
           setSelected(null)
           if (editor.active && to < 0) stopRef.current()
@@ -531,6 +535,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     setSelected(null)
     const next = await client.call('pptx.slides', op)
     Object.assign(meta, next)
+    cmRef.current?.changed()
     resetSlides(client)
     viewer.setDirty(true)
     // the slide list changes go through the same undo as shape edits
@@ -549,6 +554,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       // the slide list changed: every slide is read again
       stopEditing()
       Object.assign(meta, r.meta)
+      cmRef.current?.changed()
       resetSlides(client)
       setSlidesVer((v) => v + 1)
     }
@@ -765,6 +771,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // ---- comments: a thread points at a point of a slide ----
   const cm = useCommentsCtl()
+  cmRef.current = cm
   const cmState = useCommentsState(cm)
   const commentAt = (i: number, x: number, y: number): PendingComment | null => {
     const s = meta.slides[i]
@@ -797,6 +804,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         }
         return out.sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2])
       },
+      locate: (drafts) => drafts.map((p) => {
+        const a = p.at
+        const i = a && 'slide' in a ? meta.slides.findIndex((s) => s.path === a.slide) : -1
+        return i >= 0 ? { quote: cm.t.pptx.slideNumber(meta.firstNumber + i, cm.t.locale), at: a } : null
+      }),
       reveal: (id) => {
         const t = cm.threads().find((x) => x.root.id === id)
         const x = t && slideOf(t)

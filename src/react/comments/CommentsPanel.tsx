@@ -4,7 +4,7 @@ import { PEER_COLORS } from '../../collab/protocol'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog } from '../common/Dialog'
 import { Icon } from '../edit/Toolbar'
-import { useCommentsState, type CommentsCtl, type PlacedThread } from './Comments'
+import { useCommentsState, type CommentsCtl, type PlacedThread, type Unsent } from './Comments'
 import { useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
@@ -74,16 +74,19 @@ export function Composer(props: {
   ctl: CommentsCtl
   placeholder: string
   submit: string
-  initial?: string
-  mentions?: CommentUser[]
-  autoFocus?: boolean
+  /** where what is typed is kept: the box starts from it, and it outlives the box */
+  keep: Unsent
+  /** not 0: take the keyboard, again whenever it changes */
+  autoFocus?: number
   onSubmit: (text: string, mentions: CommentUser[]) => Promise<boolean>
   onCancel?: () => void
+  /** what is typed cannot be posted (it has no place): no button for it */
+  noSubmit?: boolean
 }) {
   const { ctl } = props
   const str = useStrings()
-  const [text, setText] = useState(props.initial ?? '')
-  const [mentions, setMentions] = useState<CommentUser[]>(props.mentions ?? [])
+  const [text, setText] = useState(props.keep.text)
+  const [mentions, setMentions] = useState<CommentUser[]>(props.keep.mentions)
   const [pop, setPop] = useState<{ at: number; end: number; list: CommentUser[]; hi: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -103,11 +106,14 @@ export function Composer(props: {
       caretNext.current = null
     }
   }, [text])
-  useEffect(() => {
+  // in the commit itself: no key can come between the box appearing and it having the keyboard
+  useLayoutEffect(() => {
     if (!props.autoFocus) return
     const el = ref.current
     el?.focus({ preventScroll: true })
     el?.setSelectionRange(el.value.length, el.value.length)
+    // done: a box mounted again later (the panel reopened) leaves the keyboard where it is
+    props.keep.focus = 0
   }, [props.autoFocus])
 
   const lookup = (value: string, caret: number) => {
@@ -122,12 +128,18 @@ export function Composer(props: {
       setPop({ at, end: caret, list, hi: 0 })
     })
   }
+  const type = (value: string) => {
+    setText(value)
+    props.keep.text = value
+  }
   const pick = (u: CommentUser) => {
     if (!pop) return
     const ins = `@${u.name} `
     const next = text.slice(0, pop.at) + ins + text.slice(pop.end)
-    setText(next)
-    setMentions((ms) => (ms.some((m) => (m.id ?? m.name) === (u.id ?? u.name)) ? ms : [...ms, u]))
+    type(next)
+    const ms = mentions.some((m) => (m.id ?? m.name) === (u.id ?? u.name)) ? mentions : [...mentions, u]
+    setMentions(ms)
+    props.keep.mentions = ms
     setPop(null)
     query.current++
     caretNext.current = pop.at + ins.length
@@ -153,7 +165,7 @@ export function Composer(props: {
         aria-label={props.placeholder}
         disabled={busy}
         onChange={(e) => {
-          setText(e.target.value)
+          type(e.target.value)
           lookup(e.target.value, e.target.selectionStart)
         }}
         onKeyDown={(e) => {
@@ -212,16 +224,18 @@ export function Composer(props: {
             {str.common.cancel}
           </button>
         )}
-        <button type="button" className="de-btn de-btn-primary" disabled={busy || !text.trim()} onClick={() => void send()}>
-          {props.submit}
-        </button>
+        {!props.noSubmit && (
+          <button type="button" className="de-btn de-btn-primary" disabled={busy || !text.trim()} onClick={() => void send()}>
+            {props.submit}
+          </button>
+        )}
       </div>
     </div>
   )
 }
 
 function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; root?: boolean; now: number; onMenu: (c: DocComment, el: HTMLElement) => void }) {
-  const [editing, setEditing] = useState(false)
+  const editing = ctl.editBox(c.id)
   const str = useStrings()
   const mine = ctl.isMine(c)
   const can = ctl.canComment
@@ -265,25 +279,20 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
           </button>
         )}
       </div>
-      {editing ? (
+      {editing && can ? (
         <Composer
           ctl={ctl}
           placeholder={str.comments.editPlaceholder}
           submit={str.common.save}
-          initial={c.text}
-          mentions={c.mentions}
-          autoFocus
-          onSubmit={async (t, m) => {
-            const ok = await ctl.edit(c.id, t, m)
-            if (ok) setEditing(false)
-            return ok
-          }}
-          onCancel={() => setEditing(false)}
+          keep={editing}
+          autoFocus={editing.focus}
+          onSubmit={(t, m) => ctl.edit(c.id, t, m)}
+          onCancel={() => ctl.cancelEdit(c.id)}
         />
       ) : (
         <Text c={c} />
       )}
-      <EditHook id={c.id} start={() => setEditing(true)} />
+      <EditHook id={c.id} start={() => ctl.startEdit(c)} />
     </div>
   )
 }
@@ -327,7 +336,8 @@ function Thread({ ctl, t, active, now, onMenu }: { ctl: CommentsCtl; t: PlacedTh
       {replies.slice(active ? 0 : hidden).map((r) => (
         <Item key={r.id} ctl={ctl} c={r} now={now} onMenu={onMenu} />
       ))}
-      {active && ctl.canComment && <Composer ctl={ctl} placeholder={root.done ? str.comments.replyReopen : str.comments.replyPlaceholder} submit={str.comments.reply} onSubmit={(text, m) => ctl.reply(root.id, text, m)} />}
+      {!active && ctl.canComment && ctl.hasUnsent(t) && <div className="de-cm-unsent">{str.comments.unsent}</div>}
+      {active && ctl.canComment && <Composer ctl={ctl} keep={ctl.replyBox(root.id)} autoFocus={ctl.replyBox(root.id).focus} placeholder={root.done ? str.comments.replyReopen : str.comments.replyPlaceholder} submit={str.comments.reply} onSubmit={(text, m) => ctl.reply(root.id, text, m)} />}
     </div>
   )
 }
@@ -344,7 +354,11 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     return () => clearInterval(id)
   }, [])
   const all = ctl.threads()
-  const shown = st.showResolved ? all : all.filter((t) => !t.root.done)
+  // (a resolved thread that holds unsent text stays in sight, whoever resolved it)
+  const shown = st.showResolved ? all : all.filter((t) => !t.root.done || (ctl.canComment && ctl.holdsUnsent(t)))
+  // unsent text stays kept while comments cannot be written (view mode), and no box for it is offered
+  const draft = ctl.canComment ? st.draft : null
+  const parked = ctl.canComment ? st.parked : []
   const open = all.filter((t) => !t.root.done).length
   const resolved = all.length - open
   // the current thread's card comes into view (a click in the document picks it)
@@ -361,7 +375,7 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     { label: c.parent ? str.common.delete : str.comments.deleteThread, icon: 'trash', run: () => setConfirm(c) },
   ]
   return (
-    <aside className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && ctl.cancelDraft()}>
+    <aside className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && !st.draft.text.trim() && ctl.cancelDraft()}>
       <div className="de-cm-bar">
         <span className="de-cm-title">
           {str.comments.panel}
@@ -377,7 +391,7 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
         </button>
       </div>
       <div className="de-cm-list" ref={listRef}>
-        {ctl.canComment && !st.draft && (
+        {ctl.canComment && (!st.draft || st.draft.unplaced) && (
           <button type="button" className="de-cm-new" onClick={() => ctl.start()} title={str.comments.newTitle(COMMENT_KEYS)}>
             <Icon name="commentAdd" size={16} />
             {str.comments.new}
@@ -392,22 +406,40 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
             </button>
           </div>
         )}
-        {st.draft && (
+        {draft && (
           <div className="de-cm-card on de-cm-draft">
-            {st.draft.quote && <div className="de-cm-quote">{st.draft.quote}</div>}
+            {draft.quote && <div className="de-cm-quote">{draft.quote}</div>}
             <div className="de-cm-head">
               <Avatar u={ctl.me} />
               <div className="de-cm-who">
                 <span className="de-cm-name">{ctl.me.name}</span>
               </div>
             </div>
-            <Composer ctl={ctl} placeholder={str.comments.newPlaceholder} submit={str.comments.post} autoFocus onSubmit={(t, m) => ctl.post(t, m)} onCancel={() => ctl.cancelDraft()} />
+            {draft.unplaced && <div className="de-cm-unplaced">{str.comments.unplaced}</div>}
+            <Composer
+              key={draft.key}
+              noSubmit={draft.unplaced}
+              ctl={ctl}
+              keep={draft}
+              autoFocus={draft.focus}
+              placeholder={str.comments.newPlaceholder}
+              submit={str.comments.post}
+              onSubmit={(t, m) => ctl.post(t, m)}
+              onCancel={() => ctl.cancelDraft()}
+            />
           </div>
         )}
+        {parked.map((d) => (
+          <button key={d.key} type="button" className="de-cm-card de-cm-kept" aria-label={[str.comments.openDraft, d.quote, d.text].filter(Boolean).join(': ')} onClick={() => ctl.resume(d.key)}>
+            {d.quote && <span className="de-cm-quote">{d.quote}</span>}
+            <span className="de-cm-text">{d.text}</span>
+            <span className={d.unplaced ? 'de-cm-unplaced' : 'de-cm-unsent'}>{d.unplaced ? str.comments.unplaced : str.comments.unsent}</span>
+          </button>
+        ))}
         {shown.map((t) => (
           <Thread key={t.root.id} ctl={ctl} t={t} active={st.active === t.root.id} now={now} onMenu={onMenu} />
         ))}
-        {!shown.length && !st.draft && (
+        {!shown.length && !draft && !parked.length && (
           <div className="de-cm-empty">
             {all.length ? str.comments.allResolved : ctl.canComment ? str.comments.noneYet(ctl.host?.hint() ?? '') : str.comments.none}
           </div>

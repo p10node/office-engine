@@ -7,6 +7,9 @@ import { threadsOf } from '../src/core/comments'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
+import type { DocumentClient } from '../src/core/worker/client'
+import { CommentsCtl, type PendingComment } from '../src/react/comments/Comments'
+import { untouched } from '../src/react/docx/DocxEditor'
 import { wordDocx } from './comments-builder'
 
 async function openDocx(src: Blob) {
@@ -718,5 +721,141 @@ describe('comments are kept as the file gives them back (a copy that opens the s
     const still = await openPptx(src)
     await still.engine.call('comments.set', [id, { ...list[0], text: 'On the title!' }])
     expect(await partText((await still.engine.call('save', [])) as Blob, part)).toContain('ac:spMk')
+  })
+})
+
+describe('unsent text is kept by the controller', () => {
+  /** a controller over a client that takes every write; `place` is where the next comment would go */
+  function setup() {
+    const ctl = new CommentsCtl({ call: async () => null, on: () => () => {} } as unknown as DocumentClient)
+    const at = (r: number): PendingComment => ({ quote: `A${r + 1}`, at: { sheet: 's', r, c: 0 } })
+    let place: PendingComment | null = at(0)
+    ctl.canComment = true
+    ctl.setHost({ kind: 'xlsx', hint: () => 'pick a cell', pending: () => place, placed: () => [], reveal: () => {} })
+    return { ctl, at, go: (r: number | null) => (place = r === null ? null : at(r)) }
+  }
+
+  test('a second new comment parks the first one; an empty one is just replaced', async () => {
+    const { ctl, go } = setup()
+    ctl.start()
+    const empty = ctl.state.draft!.key
+    go(1)
+    ctl.start()
+    expect(ctl.state.parked).toEqual([])
+    expect(ctl.state.draft!.key).not.toBe(empty)
+    ctl.state.draft!.text = 'first'
+    const first = ctl.state.draft!.key
+    go(2)
+    ctl.start()
+    expect(ctl.state.draft).toMatchObject({ quote: 'A3', text: '' })
+    expect(ctl.state.parked.map((d) => d.text)).toEqual(['first'])
+    // the same place again: the draft that is there, not another one
+    go(1)
+    ctl.start()
+    expect(ctl.state.draft).toMatchObject({ key: first, text: 'first' })
+    expect(ctl.state.parked).toEqual([])
+    // posting removes it
+    expect(await ctl.post('first', [])).toBe(true)
+    expect(ctl.state.draft).toBeNull()
+    expect(ctl.state.parked).toEqual([])
+  })
+
+  test('closing the panel or finding nothing to comment on keeps a typed draft; cancel drops it', () => {
+    const { ctl, go } = setup()
+    ctl.start()
+    ctl.toggle(false)
+    expect(ctl.state.draft).toBeNull()
+    ctl.start()
+    ctl.state.draft!.text = 'typed'
+    ctl.toggle(false)
+    ctl.toggle(true)
+    expect(ctl.state.draft?.text).toBe('typed')
+    go(null)
+    expect(ctl.start()).toBe(false)
+    expect(ctl.state.draft?.text).toBe('typed')
+    ctl.cancelDraft()
+    expect(ctl.state.draft).toBeNull()
+  })
+
+  test('a reply is kept per thread until it is posted', async () => {
+    const { ctl } = setup()
+    const root: DocComment = { id: 'r', author: { name: 'Ann' }, time: '', text: 'root' }
+    ctl.list.set(root.id, root)
+    ctl.replyBox('r').text = 'half'
+    expect(ctl.hasUnsent({ root, replies: [] })).toBe(true)
+    ctl.toggle(false)
+    expect(ctl.replyBox('r').text).toBe('half')
+    expect(await ctl.reply('r', 'half', [])).toBe(true)
+    expect(ctl.replyBox('r').text).toBe('')
+    expect(ctl.hasUnsent({ root, replies: [] })).toBe(false)
+  })
+})
+
+describe('the controller and the places of drafts', () => {
+  test('a draft is asked its place when the document changes; one unplaced stays so until it is placed again', async () => {
+    const written: DocComment[] = []
+    const ctl = new CommentsCtl({ call: async (_: string, __: string, c: DocComment) => void written.push(c), on: () => () => {} } as unknown as DocumentClient)
+    const at = (r: number): PendingComment => ({ quote: `A${r + 1}`, at: { sheet: 's', r, c: 0 }, range: 'sheet-1' })
+    let now: PendingComment | null = at(0)
+    ctl.canComment = true
+    ctl.setHost({ kind: 'xlsx', hint: () => '', pending: () => at(0), locate: (drafts) => drafts.map(() => now), placed: () => [], reveal: () => {} })
+    ctl.start()
+    ctl.state.draft!.text = 'kept'
+    // moved, with the panel closed
+    ctl.toggle(false)
+    now = at(2)
+    ctl.changed()
+    expect(ctl.state.draft).toMatchObject({ quote: 'A3', at: { r: 2 } })
+    // gone, then something there again
+    now = null
+    ctl.changed()
+    now = at(0)
+    ctl.changed()
+    expect(ctl.state.draft).toMatchObject({ unplaced: true, quote: 'A3' })
+    expect(await ctl.post('kept', [])).toBe(false)
+    expect(ctl.state.notice).toBe('Select where this comment belongs, then choose Comment again.')
+    expect(written).toEqual([])
+    // a comment started again gives the unplaced draft that place, with its text
+    ctl.start()
+    expect(ctl.state.draft).toMatchObject({ quote: 'A1', text: 'kept', unplaced: false })
+    expect(ctl.state.parked).toEqual([])
+    expect(await ctl.post('kept', [])).toBe(true)
+    expect(written).toHaveLength(1)
+  })
+
+  test('a draft of another sheet is not taken for one on this cell, and view mode posts nothing', async () => {
+    const written: DocComment[] = []
+    const ctl = new CommentsCtl({ call: async (_: string, __: string, c: DocComment) => void written.push(c), on: () => () => {} } as unknown as DocumentClient)
+    let sheet = 'sheet-1'
+    ctl.canComment = true
+    ctl.setHost({ kind: 'xlsx', hint: () => '', pending: () => ({ quote: 'B3', at: { sheet: 's', r: 2, c: 1 }, range: sheet }), placed: () => [], reveal: () => {} })
+    ctl.start()
+    ctl.state.draft!.text = 'first'
+    sheet = 'sheet-2'
+    ctl.start()
+    expect(ctl.state.draft!.text).toBe('')
+    ctl.canComment = false
+    expect(await ctl.post('text', [])).toBe(false)
+    expect(written).toEqual([])
+  })
+})
+
+describe('the paragraphs of a comment put away', () => {
+  const was = [{ pid: 1, k: 0, text: 'one' }, { pid: 2, k: 0, text: 'two' }]
+  /** the document: paragraph ids and texts, in order */
+  const doc = (...paras: [number, string][]) => (pid: number) => {
+    const i = paras.findIndex((p) => p[0] === pid)
+    return i < 0 ? undefined : { pa: String(i), text: paras[i][1] }
+  }
+
+  test('untouched only when the same ones, one after the other, read the same', () => {
+    expect(untouched(was, doc([1, 'one'], [2, 'two']))).toBe(true)
+    // (others before and after them changed or added)
+    expect(untouched(was, doc([9, 'new'], [1, 'one'], [2, 'two'], [3, 'x']))).toBe(true)
+    expect(untouched(was, doc([1, 'one']))).toBe(false)
+    expect(untouched(was, doc([2, 'two'], [1, 'one']))).toBe(false)
+    expect(untouched(was, doc([1, 'one'], [9, 'new'], [2, 'two']))).toBe(false)
+    expect(untouched(was, doc([1, 'one '], [2, 'two']))).toBe(false)
+    expect(untouched(was, doc([1, 'one'], [2, 'tw0']))).toBe(false)
   })
 })

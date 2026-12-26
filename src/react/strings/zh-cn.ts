@@ -767,6 +767,9 @@ export const zhCn: Strings = {
     deleteThreadText: '该批注及其回复将对所有人删除。',
     saveFailed: (message: string) => `无法保存批注：${message}`,
     textGone: '被批注的文本已不存在',
+    openDraft: '打开草稿',
+    unplaced: '请选中此批注应在的位置，然后再次选择“添加批注”。',
+    unsent: '未发送的草稿',
   },
 
   collab: {

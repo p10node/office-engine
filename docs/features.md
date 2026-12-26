@@ -358,6 +358,7 @@ The viewer's `locale` ([API](api.md#numbers-typed-in-a-locale)) sets how typed n
 
 - **Where**: DOCX — the selected text (or the word at the caret); XLSX — a cell (one thread per cell, as in Excel: commenting on a cell that has one answers it); PPTX — next to the selected shape, or where the slide is right-clicked
 - **Start one**: `Ctrl/⌘+Alt+M`, right-click → Comment, or Comments → New comment
+- **Unsent text** is kept until it is posted or cancelled: a reply or an edit comes back with its thread, a new comment when the panel is opened again; starting another new comment keeps the first as a draft card (not saved in the file, and gone when the document is closed). A new comment that was put away is asked to be placed again (select where it belongs and start a comment there) if its paragraph was edited meanwhile, or its sheet or slide deleted; a cell's draft stays on its cell address
 - **Threads**: replies, resolve / reopen (answering a resolved thread reopens it), edit and delete your own comments, deleting a thread's first comment deletes the thread
 - **@mentions**: type `@` to pick someone from the host's list (`comments.mentions`); the host hears who was mentioned (`comments.onEvent`) to notify them
 - **Panel**: threads in document order with what they point at (the commented text, `Sheet1!B3`, `Slide 2`), resolved ones on demand; picking a thread shows its place, clicking commented text / a marked cell / a pin on a slide shows its thread

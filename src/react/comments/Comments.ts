@@ -45,10 +45,30 @@ export interface PendingComment {
   quote: string
   /** XLSX / PPTX: the thread's anchor */
   at?: CommentAnchor
-  /** DOCX: the range to mark (view-specific) */
+  /** view-specific: the range to mark (DOCX), which sheet it is (XLSX) */
   range?: unknown
   /** the place already has a thread (XLSX cell): commenting answers it */
   existing?: string
+}
+
+/** what was typed into a comment box and not posted: kept here, so that it outlives the box */
+export interface Unsent {
+  text: string
+  mentions: CommentUser[]
+  /** not 0: the box is to take the keyboard (a new number each time it is asked to) */
+  focus: number
+}
+
+/** a new thread being written */
+export interface NewDraft extends PendingComment, Unsent {
+  /** tells its box from that of another draft */
+  key: number
+  /** its place is no longer certain: it cannot be posted until the writer gives it one again (`start`) */
+  unplaced?: boolean
+  /** what the view recognises its place by, taken with the place (DOCX: its paragraphs as they read then) */
+  kept?: unknown
+  /** put away: parked, the panel closed, or no box offered for it (comments cannot be written) */
+  away?: boolean
 }
 
 export interface PlacedThread extends CommentThread {
@@ -62,6 +82,10 @@ export interface CommentHost {
   pending(): PendingComment | null
   /** puts a new thread in place (DOCX marks its text); false when it can't */
   attach?(id: string, p: PendingComment): boolean | Promise<boolean>
+  /** what to recognise a draft's place by once it is put away, asked as the place is taken (DOCX: its paragraphs) */
+  keep?(p: PendingComment): unknown
+  /** where the places of the threads being written are after a change of the document; null for one that is gone */
+  locate?(drafts: NewDraft[]): (PendingComment | null)[]
   /** the threads that have a place in the document, in document order */
   placed(threads: CommentThread[]): PlacedThread[]
   /** shows thread `id`'s place */
@@ -75,8 +99,10 @@ export interface CommentsState {
   open: boolean
   /** thread shown as the current one (its place highlighted) */
   active: string | null
-  /** a new thread being written */
-  draft: PendingComment | null
+  /** the new thread being written, in the box that is open */
+  draft: NewDraft | null
+  /** new threads typed and left for another one: kept until opened again, posted or cancelled */
+  parked: NewDraft[]
   showResolved: boolean
   /** message about the last action that failed, or why a thread can't be started */
   notice: string | null
@@ -84,7 +110,7 @@ export interface CommentsState {
 
 export class CommentsCtl {
   readonly list = new Map<string, DocComment>()
-  state: CommentsState = { rev: 0, open: false, active: null, draft: null, showResolved: false, notice: null }
+  state: CommentsState = { rev: 0, open: false, active: null, draft: null, parked: [], showResolved: false, notice: null }
   host: CommentHost | null = null
   opts: CommentOptions = {}
   me: CommentUser = { name: 'Me' }
@@ -97,7 +123,13 @@ export class CommentsCtl {
     // Quotes may contain translated locations; keep the host (and its navigation sequence) intact.
     this.placedCache = null
   }
-  canComment = false
+  private mayComment = false
+  get canComment() { return this.mayComment }
+  set canComment(value: boolean) {
+    if (value === this.mayComment) return
+    this.mayComment = value
+    this.tend()
+  }
   /** told after each comment this user wrote, edited, resolved or deleted: the file is unsaved */
   onWrite: (() => void) | null = null
   loaded = false
@@ -105,6 +137,11 @@ export class CommentsCtl {
   private offs: (() => void)[] = []
   private touchTimer?: ReturnType<typeof setTimeout>
   private placedCache: { rev: number; host: CommentHost | null; out: PlacedThread[] } | null = null
+
+  /** unsent replies (`reply:<thread>`) and changes to posted comments (`edit:<comment>`) */
+  private unsent = new Map<string, Unsent>()
+  /** numbers the drafts and the requests for the keyboard */
+  private seq = 0
 
   constructor(readonly client: DocumentClient) {}
 
@@ -155,6 +192,7 @@ export class CommentsCtl {
 
   private set(p: Partial<CommentsState>) {
     this.state = { ...this.state, ...p, rev: this.state.rev + 1 }
+    this.tend()
     for (const fn of this.subs) fn()
   }
 
@@ -195,7 +233,8 @@ export class CommentsCtl {
   // ---------------------------------------------------------------- panel
 
   toggle(open = !this.state.open) {
-    this.set(open ? { open } : { open, draft: null, notice: null })
+    // what was typed stays for when the panel is opened again; an empty box does not
+    this.set(open ? { open } : { open, draft: written(this.state.draft), notice: null })
   }
 
   /** makes thread `id` the current one; `reveal`: scroll the document to it */
@@ -208,21 +247,130 @@ export class CommentsCtl {
   /** starts a new thread on the selection (or at `at`); false (with a notice) when there is nothing to comment on */
   start(at?: PendingComment): boolean {
     if (!this.canComment || !this.host) return false
-    const draft = at ?? this.host.pending()
-    if (!draft) {
-      this.set({ open: true, draft: null, notice: this.host.hint() })
+    const place = at ?? this.host.pending()
+    if (!place) {
+      this.set({ open: true, draft: written(this.state.draft), notice: this.host.hint() })
       return false
     }
-    if (draft.existing) {
-      this.select(draft.existing)
+    if (place.existing) {
+      // what is typed next is the answer: the thread's reply box takes the keyboard (not the cell)
+      this.replyBox(place.existing).focus = ++this.seq
+      this.select(place.existing)
+      this.set(this.list.get(place.existing)?.done ? { showResolved: true } : {})
       return true
     }
-    this.set({ open: true, draft, active: null, notice: null })
+    // a draft already on this place is taken up again, so that a place never has two
+    const kept = this.drafts().find((d) => !d.unplaced && samePlace(d, place))
+    // an unplaced draft in the open box is given this place, with what is typed in it
+    const moved = this.state.draft?.unplaced ? this.state.draft : null
+    const draft = kept ?? moved
+    const next: NewDraft = draft ? Object.assign(draft, place, { unplaced: false }) : { ...place, key: ++this.seq, text: '', mentions: [], focus: 0 }
+    next.kept = this.host.keep?.(next)
+    this.open(next)
     return true
+  }
+
+  /** opens a draft that was left for another one */
+  resume(key: number) {
+    const d = this.state.parked.find((x) => x.key === key)
+    if (d) this.open(d)
+  }
+
+  /**
+   * The document changed: the drafts' places are asked again. One that is gone at this moment stays so: what comes
+   * later under the same name (a new slide in the deleted one's part, the same words typed again) is not taken for it.
+   * The views call this with every change.
+   */
+  changed() {
+    if (this.ask(this.drafts())) this.set({})
+  }
+
+  /** asks the view where the places of `drafts` are; true when a card has something else to show */
+  private ask(drafts: NewDraft[]): boolean {
+    const asked = drafts.filter((d) => !d.unplaced)
+    if (!asked.length || !this.host?.locate) return false
+    let told = false
+    this.host.locate(asked).forEach((now, i) => {
+      const d = asked[i]
+      if (!now) d.unplaced = told = true
+      else {
+        told ||= now.quote !== d.quote
+        Object.assign(d, now)
+      }
+    })
+    return told
+  }
+
+  /** notes which drafts are put away; one that has just been is checked there and then */
+  private tend() {
+    this.ask(
+      this.drafts().filter((d) => {
+        const was = d.away
+        d.away = !this.state.open || !this.canComment || this.state.parked.includes(d)
+        return d.away && !was
+      }),
+    )
+  }
+
+  private drafts(): NewDraft[] {
+    return this.state.draft ? [this.state.draft, ...this.state.parked] : this.state.parked
+  }
+
+  /** makes `draft` the open one; another that has text is parked, never dropped */
+  private open(draft: NewDraft) {
+    draft.focus = ++this.seq
+    const parked = this.drafts().filter((d) => d !== draft && written(d))
+    this.set({ open: true, draft, parked, active: null, notice: null })
   }
 
   cancelDraft() {
     if (this.state.draft) this.set({ draft: null })
+  }
+
+  // ---------------------------------------------------------------- unsent replies and edits
+
+  private box(key: string, make: () => Unsent): Unsent {
+    let u = this.unsent.get(key)
+    if (!u) this.unsent.set(key, (u = make()))
+    return u
+  }
+
+  /** what is being typed as an answer to thread `root` */
+  replyBox(root: string): Unsent {
+    return this.box(`reply:${root}`, () => ({ text: '', mentions: [], focus: 0 }))
+  }
+
+  /** the change being made to comment `id`, if one is */
+  editBox(id: string): Unsent | undefined {
+    return this.unsent.get(`edit:${id}`)
+  }
+
+  startEdit(c: DocComment) {
+    this.box(`edit:${c.id}`, () => ({ text: c.text, mentions: c.mentions ?? [], focus: 0 })).focus = ++this.seq
+    this.set({})
+  }
+
+  cancelEdit(id: string) {
+    if (this.unsent.delete(`edit:${id}`)) this.set({})
+  }
+
+  /** whether thread `t` holds unsent text anywhere: a reply, or a change to one of its comments */
+  holdsUnsent(t: CommentThread): boolean {
+    if (this.unsent.get(`reply:${t.root.id}`)?.text.trim()) return true
+    return [t.root, ...t.replies].some((c) => this.edited(c))
+  }
+
+  private edited(c: DocComment): boolean {
+    const u = this.editBox(c.id)
+    return !!u && u.text !== c.text
+  }
+
+  /** whether thread `t` holds unsent text that its card, when it is not the current one, does not show */
+  hasUnsent(t: CommentThread): boolean {
+    if (this.unsent.get(`reply:${t.root.id}`)?.text.trim()) return true
+    // (of more than two replies such a card shows the last one only)
+    const hidden = t.replies.length > 2 ? t.replies.slice(0, -1) : []
+    return hidden.some((r) => this.edited(r))
   }
 
   dismiss() {
@@ -279,41 +427,51 @@ export class CommentsCtl {
   async post(text: string, mentions: CommentUser[]): Promise<boolean> {
     const draft = this.state.draft
     const host = this.host
-    if (!draft || !host || !text.trim()) return false
+    if (!this.canComment || !draft || !host || !text.trim()) return false
+    if (draft.unplaced) {
+      this.set({ notice: this.t.comments.unplaced })
+      return false
+    }
     const id = newCommentId(host.kind)
     const c: DocComment = { id, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
     if (!(await this.write(id, c))) return false
-    // another thread may have been started meanwhile: it stays
-    const mine = () => (this.state.draft === draft ? { draft: null } : {})
-    if (host.attach && !(await host.attach(id, draft))) {
+    // (the document may have changed while the comment was being written)
+    if (draft.unplaced || (host.attach && !(await host.attach(id, draft)))) {
       await this.write(id, null)
-      this.set({ ...mine(), notice: this.t.comments.textGone })
+      draft.unplaced = true
+      // the draft stays, to be placed again (its box says how)
+      this.set({ notice: this.t.comments.textGone })
       return false
     }
-    this.set(this.state.draft === draft ? { draft: null, active: id } : {})
+    // another thread may have been started meanwhile: it stays
+    const parked = this.state.parked.filter((d) => d !== draft)
+    this.set(this.state.draft === draft ? { draft: null, parked, active: id } : { parked })
     this.emit('add', c, mentions)
     return true
   }
 
   async reply(rootId: string, text: string, mentions: CommentUser[]): Promise<boolean> {
     const root = this.list.get(rootId)
-    if (!root || !text.trim()) return false
+    if (!this.canComment || !root || !text.trim()) return false
     const id = newCommentId(this.host?.kind ?? 'docx')
     const c: DocComment = { id, parent: rootId, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
     // answering a resolved thread opens it again, as in Word
     if (root.done && !(await this.write(rootId, { ...root, done: undefined }))) return false
     if (!(await this.write(id, c))) return false
+    this.unsent.delete(`reply:${rootId}`)
+    this.set({})
     this.emit('reply', c, mentions)
     return true
   }
 
   async edit(id: string, text: string, mentions: CommentUser[]): Promise<boolean> {
     const c = this.list.get(id)
-    if (!c || !text.trim()) return false
+    if (!this.canComment || !c || !text.trim()) return false
     const next: DocComment = { ...c, text: text.trim() }
     if (mentions.length) next.mentions = mentions
     else delete next.mentions
     if (!(await this.write(id, next))) return false
+    this.cancelEdit(id)
     const had = new Set((c.mentions ?? []).map((m) => m.id ?? m.name))
     this.emit('edit', next, mentions.filter((m) => !had.has(m.id ?? m.name)))
     return true
@@ -356,11 +514,24 @@ export class CommentsCtl {
   }
 }
 
+/** `d` if something is typed in it, else null */
+const written = (d: NewDraft | null) => (d?.text.trim() ? d : null)
+
+/** whether two places are the same: the same words (DOCX), the same cell or point of a slide */
+function samePlace(a: PendingComment, b: PendingComment): boolean {
+  const key = (p: PendingComment) => {
+    // (XLSX: the sheet's id; DOCX: the range's two ends)
+    const r = p.range as { a?: unknown; f?: unknown } | string | undefined
+    return JSON.stringify([p.at, typeof r === 'object' ? [r.a, r.f] : r])
+  }
+  return key(a) === key(b)
+}
+
 export const CommentsContext = createContext<CommentsCtl | null>(null)
 
 export const useCommentsCtl = () => useContext(CommentsContext)
 
-const NONE: CommentsState = { rev: 0, open: false, active: null, draft: null, showResolved: false, notice: null }
+const NONE: CommentsState = { rev: 0, open: false, active: null, draft: null, parked: [], showResolved: false, notice: null }
 const noop = () => () => {}
 
 /** the comments state, re-rendering on every change */

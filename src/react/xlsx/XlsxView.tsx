@@ -634,8 +634,16 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           const x = sheetOf(t)
           return x?.i === i && x.a.r === sel.ar && x.a.c === sel.ac
         })
-        return { quote: `${sh.name}!${colName(sel.ac)}${sel.ar + 1}`, at: { sheet: sh.path, r: sel.ar, c: sel.ac }, existing: had?.root.id }
+        // (a new sheet may be given the file name of a deleted one: the sheet is told by its id)
+        return { quote: `${sh.name}!${colName(sel.ac)}${sel.ar + 1}`, at: { sheet: sh.path, r: sel.ar, c: sel.ac }, range: store.idOf(i), existing: had?.root.id }
       },
+      locate: (drafts) => drafts.map((p) => {
+        const i = store.indexOf(p.range as string)
+        const sh = meta.sheets[i]
+        const a = p.at
+        if (!sh || !a || !('sheet' in a)) return null
+        return { quote: `${sh.name}!${colName(a.c)}${a.r + 1}`, at: { sheet: sh.path, r: a.r, c: a.c }, range: p.range }
+      }),
       placed: (threads) => {
         const out: (PlacedThread & { k: number[] })[] = []
         for (const t of threads) {
@@ -656,7 +664,11 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       },
     })
     // sheet names / order show in the panel
-    const off = store.subscribe(() => cm.touch())
+    const off = store.subscribe(() => {
+      // (the list of sheets changes only in `store.applied`, which tells: a draft on a sheet gone is seen to be)
+      cm.changed()
+      cm.touch()
+    })
     return () => {
       off()
       cm.setHost(null)
