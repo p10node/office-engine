@@ -50,7 +50,7 @@ export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Prom
   // the page is white under a background that lets it through
   items.push({ t: 'path', d: all, fill: { t: 'color', color: WHITE } })
   if (slide.bg) items.push(...(await d.fill(slide.bg, all, { x: 0, y: 0, w: slide.w, h: slide.h })))
-  for (const el of slide.els) items.push(...(await d.element(el)))
+  for (const el of slide.els) if (!(el.t === 'shape' && el.unseen)) items.push(...(await d.element(el)))
   return { w: slide.w, h: slide.h, items: [{ t: 'group', clip: all, items }], ...(slide.title ? { title: slide.title } : {}) }
 }
 

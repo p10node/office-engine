@@ -1111,8 +1111,51 @@
   background: var(--de-present-bg);
   outline: none;
   cursor: none;
+  /* the wheel and swipes are the show's, not the page's under it */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.de-present[data-awake] { cursor: default; }
+/* a shape that draws nothing has its action in the show only: elsewhere what is under it takes the pointer */
+.de-el[data-unseen] { pointer-events: none; }
+.de-present [data-act] > .de-el[data-unseen] { pointer-events: auto; }
+.de-present[data-awake] [data-act] > .de-el, .de-present[data-awake] span[data-act] { cursor: pointer; }
 .de-present .de-slide { box-shadow: none; }
+.de-present-blank { position: absolute; inset: 0; background: var(--de-present-bg); }
+/* (white as a page is) */
+.de-present-blank[data-blank='white'] { background: var(--de-page); }
+.de-present-end { position: absolute; top: 24px; left: 16px; right: 16px; text-align: center; color: var(--de-present-ink); font: 14px var(--de-font); }
+/* over the slide, seen while the pointer moves or after a tap; unseen they take no click, and are still there for a
+   keyboard and a screen reader */
+.de-show-ctls {
+  position: absolute;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--de-tip-bg);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+.de-present[data-awake] .de-show-ctls, .de-show-ctls:focus-within { opacity: 1; pointer-events: auto; }
+.de-show-ctl {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--de-tip-ink);
+  cursor: pointer;
+}
+.de-show-ctl:hover, .de-show-ctl:focus-visible { box-shadow: inset 0 0 0 2px var(--de-tip-ink); }
 .de-present-n { position: absolute; right: 16px; bottom: 12px; color: var(--de-present-ink); font: 12px var(--de-font); }
 .de-present-btn {
   position: absolute;

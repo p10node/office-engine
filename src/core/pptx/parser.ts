@@ -8,7 +8,7 @@ import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import type { Box, EndSize, Fill, PParaSpec, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
@@ -478,7 +478,7 @@ export class PptxPresentation {
     r.charts.forEach((c, k) => {
       const i = els.indexOf(c.el)
       const model = models[k]
-      if (i >= 0 && model && showable(room, model)) els[i] = { t: 'chart', box: c.el.box, model, ...(c.el.top !== undefined ? { top: c.el.top } : {}) }
+      if (i >= 0 && model && showable(room, model)) els[i] = { t: 'chart', box: c.el.box, model, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}) }
     })
     this.shownPoints.set(index, MAX_READ_POINTS - others - room.left)
     return {
@@ -974,6 +974,15 @@ function readXfrm(x: XEl | undefined): Box | undefined {
   return b
 }
 
+const SHOW_JUMPS = new Map<string, ShowJump>([
+  ['nextslide', 'next'],
+  ['previousslide', 'previous'],
+  ['firstslide', 'first'],
+  ['lastslide', 'last'],
+  ['lastslideviewed', 'lastviewed'],
+  ['endshow', 'end'],
+])
+
 class SlideRenderer {
   /** the text of the slide's title placeholder, once walked */
   title: string | undefined
@@ -1112,6 +1121,20 @@ class SlideRenderer {
     if (show === 'nextslide') return this.index + 1 < slides.length ? this.index + 1 : undefined
     if (show === 'previousslide') return this.index > 0 ? this.index - 1 : undefined
     return undefined
+  }
+
+  /** what an `a:hlinkClick`, of a run or of a shape, does; undefined: nothing a show does (a sound, a macro, a file) */
+  private actionOf(click: XEl | undefined, rels: Rels): ClickAction | undefined {
+    if (!click) return undefined
+    const id = click.a['r:id']
+    const rel = id ? rels.get(id) : undefined
+    // an address outside the package; a slide of this one is a jump, not an address
+    const href = rel?.external ? rel.target : undefined
+    const jump = this.jumpOf(click.a.action, rel)
+    const name = /^ppaction:\/\/hlinkshowjump\?jump=(\w+)/.exec(click.a.action ?? '')?.[1]
+    const show = name ? SHOW_JUMPS.get(name) : undefined
+    if (href === undefined && jump === undefined && !show) return undefined
+    return { ...(href !== undefined ? { href } : {}), ...(jump !== undefined ? { jump } : {}), ...(show ? { show } : {}) }
   }
 
   private stroke(ln: XEl | undefined, lnRef: XEl | undefined): Stroke | undefined {
@@ -1323,22 +1346,19 @@ class SlideRenderer {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
           const text = c.n === 'fld' && c.a.type === 'slidenum' ? String(this.pres.meta.firstNumber + this.index) : shownText(c, this.now)
           const click = path(c, 'rPr', 'hlinkClick')
-          const hrefId = click?.a['r:id']
-          const rel = hrefId ? rels.get(hrefId) : undefined
-          // an address outside the package; a slide of this one is a jump, not an address
-          const href = rel?.external ? rel.target : undefined
-          const jump = click ? this.jumpOf(click.a.action, rel) : undefined
+          const { href, jump, show } = this.actionOf(click, rels) ?? {}
           // (a link, to an address or a slide, looks like one)
-          const link = rel
+          const link = !!(click?.a['r:id'] && rels.get(click.a['r:id'])) || jump !== undefined || !!show
           runs.push({
             text,
             sz: (rp.sz ?? 18) * fontScale,
             // (a link, to an address or a slide, is underlined in the theme's link color unless its run says otherwise; a
             // jump to the next or previous slide has no relationship)
-            b: rp.b, i: rp.i, u: rp.u || !!link || jump !== undefined, strike: rp.strike,
-            color: rp.color ?? (link || jump !== undefined ? this.theme.colors.hlink : undefined),
+            b: rp.b, i: rp.i, u: rp.u || link, strike: rp.strike,
+            color: rp.color ?? (link ? this.theme.colors.hlink : undefined),
             font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src,
             ...(jump !== undefined ? { jump } : {}),
+            ...(show ? { show } : {}),
             ...(c.n === 'fld' ? { fld: true } : {}),
           })
         } else if (c.n === 'br') {
@@ -1409,24 +1429,26 @@ class SlideRenderer {
     return { chain, ph }
   }
 
-  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number): void {
+  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false): void {
     if (!tree) return
     for (const c of tree.c) {
       if (skipPh && (c.n === 'sp' || c.n === 'pic') && phOf(c)) continue
       const idAttr = kid(c.c[0], 'cNvPr')?.a.id
       const myTop = top ?? (part === this.slide && idAttr ? Number(idAttr) : undefined)
       const start = out.length
+      let action: ClickAction | undefined
       try {
+        action = this.actionOf(kid(kid(c.c[0], 'cNvPr'), 'hlinkClick'), part.rels)
         switch (c.n) {
           case 'sp':
           case 'cxnSp':
-            this.shape(c, part, xf, out)
+            this.shape(c, part, xf, out, inAction || !!action)
             break
           case 'pic':
             this.pic(c, part, xf, out)
             break
           case 'grpSp':
-            this.group(c, part, xf, out, skipPh, myTop)
+            this.group(c, part, xf, out, skipPh, myTop, inAction || !!action)
             break
           case 'graphicFrame':
             this.frame(c, part, xf, out)
@@ -1436,6 +1458,8 @@ class SlideRenderer {
         // a single malformed shape must not break the slide
       }
       if (myTop !== undefined) for (let k = start; k < out.length; k++) out[k].top = myTop
+      // (of a group: what it holds does it too, unless it has its own, set in the walk inside)
+      if (action) for (let k = start; k < out.length; k++) out[k].action ??= action
     }
   }
 
@@ -1447,7 +1471,7 @@ class SlideRenderer {
     return undefined
   }
 
-  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
+  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean) {
     const { chain, ph } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
@@ -1492,9 +1516,11 @@ class SlideRenderer {
       const t = plainTitle(text.paras.map((p) => p.runs.map((r) => r.br ? ' ' : r.text).join('')))
       if (t) this.title = t
     }
-    if ((!fill || fill.t === 'none') && !stroke && !text) return
+    // (a shape that draws nothing is kept where a click on it, or on its group, does something: the hot spot of a menu)
+    const unseen = (!fill || fill.t === 'none') && !stroke && !text
+    if (unseen && !clicked) return
     const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
-    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, sid, ...(shadow ? { shadow } : {}) })
+    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, sid, ...(shadow ? { shadow } : {}), ...(unseen ? { unseen } : {}) })
   }
 
   private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
@@ -1521,13 +1547,13 @@ class SlideRenderer {
     })
   }
 
-  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number) {
+  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean) {
     const x = path(el, 'grpSpPr', 'xfrm')
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
-    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top)
+    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction)
     const ox = emuToPx(num(off.a.x, 0))
     const oy = emuToPx(num(off.a.y, 0))
     const cx = emuToPx(num(chOff?.a.x, 0))
@@ -1550,7 +1576,7 @@ class SlideRenderer {
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
-    this.walk(part, el, local, out, skipPh, top)
+    this.walk(part, el, local, out, skipPh, top, inAction)
   }
 
   private frame(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {

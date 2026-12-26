@@ -321,6 +321,12 @@ Diagram sources open as a document holding the drawing (an SVG picture, editable
 - **Undo**: shape, slide and text edits share one history: text typed in a shape or a cell is one step once the text is left (inside it, undo goes back through the typing)
 - **Insert**: 30 shapes, text box, image
 - **Slides**: background, add/duplicate/delete/move/hide (all undoable, also a deleted slide with its notes and comments), slideshow from the beginning (F5) or from the current slide (Shift+F5)
+- **Slide show** (full screen where the browser has it, also for read-only presentations):
+  - **Keys and pointer**: `→` `↓` `PageDown` `Space` `Enter` `N` or a click go on, `←` `↑` `PageUp` `Backspace` `P` or a right click go back, `Home` / `End` to the first / last slide; a slide's number (its place in the file) then `Enter` goes to it; `B` or `.` blanks the screen black, `W` or `,` white, and a click or a key (not a function, lock or media key) brings the slide back; the mouse wheel goes on and back, one slide per turn; `Esc` ends the show. The pointer hides when it rests
+  - **Touch**: a tap goes on, a tap in the left third goes back, a swipe to the left or right goes on or back. A pointer that moves or a tap brings up buttons for previous, next and end show
+  - **Links and actions** of text and shapes (also of groups): a slide of the deck, the next / previous / first / last / last viewed slide, end of show, or a web, mail or phone address (opened in a new tab; the show stays). Macros, sounds, custom shows and links to files do nothing of their own: the click goes on
+  - **Hidden slides** are left out of next, previous, first and last, and shown when asked for by number or by a link
+  - After the last slide comes an end screen; a click, or a key that types a character, Space, `Enter`, `Esc`, `→`, `↓`, `PageDown`, `Home` or `End`, leaves the show (the keys, swipe and button for going back return to the last slide; function, lock and media keys do nothing). The editor is then on the slide last shown
 - **Automatic dates** (`datetime1` to `datetime13` fields): show the date and time the slide is drawn at, as in PowerPoint; in languages other than US English only the short date (`datetime1`), the others show the text in the file. The file keeps its text
 - **Speaker notes**: read from the notes slide (also of converted `.ppt` / `.odp`) and included in *Download as plain text*; not shown or edited in the view
 - **Other**: context menus on shapes/slides/thumbnails

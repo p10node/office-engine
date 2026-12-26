@@ -56,6 +56,18 @@ export interface Box {
   flipV?: boolean
 }
 
+/** a move of a slide show that names no slide: what `ppaction://hlinkshowjump` says */
+export type ShowJump = 'next' | 'previous' | 'first' | 'last' | 'lastviewed' | 'end'
+
+/** what a click does in a slide show: one of the three, `show` before `jump` */
+export interface ClickAction {
+  /** an address as the file has it: open it only through `openHref` */
+  href?: string
+  /** a slide of this presentation (its index) */
+  jump?: number
+  show?: ShowJump
+}
+
 export interface TRun {
   text: string
   sz: number
@@ -72,6 +84,11 @@ export interface TRun {
   br?: boolean
   /** a link to a slide of this presentation (its index), not an address */
   jump?: number
+  /**
+   * a link to the next, previous, first, last or last viewed slide, or to the end of the show. A show goes by this one:
+   * which slide is next depends on the hidden ones, `jump` is the slide in the order of the file (what a PDF links to)
+   */
+  show?: ShowJump
   /** slide field (number/date): kept as an object when editing */
   fld?: boolean
   /** [paragraph, run] index in the original shape XML */
@@ -111,16 +128,18 @@ export interface TextBody {
   autofit?: 'norm' | 'shape'
 }
 
-/** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing) */
+/** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */
 export type SlideEl = (
-  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; sid?: number; shadow?: Shadow }
+  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; sid?: number; shadow?: Shadow
+      /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
+      unseen?: boolean }
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; video?: boolean; shadow?: Shadow }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
   | { t: 'table'; box: Box; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }
-) & { top?: number }
+) & { top?: number; action?: ClickAction }
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */
 export type ShapeKind = 'text' | 'line' | 'image' | (string & {})

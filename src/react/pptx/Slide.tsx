@@ -1,6 +1,6 @@
 import { memo, useId, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
-import type { Box, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
+import type { Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
 import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
@@ -51,6 +51,13 @@ function runStyle(r: TRun): CSSProperties {
   if (r.caps) s.textTransform = 'uppercase'
   if (r.hl) s.background = cssColor(r.hl)
   return s
+}
+
+/** what a slide show reads off the element clicked; an address only as `openHref` lets it through */
+function actionData({ href, jump, show }: ClickAction) {
+  const url = openHref(href)
+  if (show === undefined && jump === undefined && !url) return undefined
+  return { 'data-act': '', 'data-show': show, 'data-jump': show === undefined ? jump : undefined, 'data-href': url }
 }
 
 export interface TextEdit {
@@ -124,7 +131,7 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
-            <span key={k} style={runStyle(r)} title={r.href}>
+            <span key={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
               {r.text}
             </span>
           )
@@ -263,7 +270,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const h = Math.max(box.h, 1)
   const boxed = !isLine ? boxShadow(el) : undefined
   return (
-    <div className="de-el" style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top}>
+    <div className="de-el" style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined}>
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
       {isRect && !s && (solid || css) ? (
         <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }) }} />
@@ -429,9 +436,18 @@ export const SlideView = memo(function SlideView({ model, client, scale, live = 
   return (
     <div className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
       <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
-        {model.els.map((el, i) => (
-          <ElView key={i} el={el} client={client} live={live} editing={editing} />
-        ))}
+        {model.els.map((el, i) => {
+          const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
+          const data = el.action && actionData(el.action)
+          // (a box of no size of its own: the element is placed in the slide as before)
+          return data ? (
+            <div key={i} style={{ display: 'contents' }} {...data}>
+              {view}
+            </div>
+          ) : (
+            view
+          )
+        })}
         {overlay}
       </div>
     </div>

@@ -150,6 +150,47 @@ describe('the slide model: what the file says', () => {
   })
 })
 
+describe('what a click does in a slide show', () => {
+  const link = (action: string, id = '') => `<a:hlinkClick r:id="${id}" action="${action}"/>`
+  const show = (to: string) => link(`ppaction://hlinkshowjump?jump=${to}`)
+  const act = (id: number, click: string) => sp(id, 0, 0, 50, 50, '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>').replace(`name="S${id}"/>`, `name="S${id}">${click}</p:cNvPr>`)
+  const rels = `<Relationship Id="rIdS" Type="${R}/slide" Target="slide3.xml"/><Relationship Id="rIdW" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>`
+
+  test('moves of the show are read as such, on runs too', async () => {
+    const run = (to: string) => `<a:r><a:rPr lang="en-US">${show(to)}</a:rPr><a:t>${to}</a:t></a:r>`
+    const body = `<p:txBody><a:bodyPr/><a:lstStyle/><a:p>${['nextslide', 'previousslide', 'firstslide', 'lastslide', 'lastslideviewed', 'endshow'].map(run).join('')}</a:p></p:txBody>`
+    const { slide } = await open(deck(sp(40, 0, 0, 400, 100, '', body)))
+    const runs = own((await slide(0)).els, 40).text!.paras[0].runs
+    expect(runs.map((r) => r.show)).toEqual(['next', 'previous', 'first', 'last', 'lastviewed', 'end'])
+    expect(runs.every((r) => r.u)).toBe(true)
+  })
+
+  test('a shape\'s action, a group\'s for what it holds, and a hot spot that draws nothing', async () => {
+    const jump = link('ppaction://hlinksldjump', 'rIdS')
+    const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="60" name="G">${show('endshow')}</p:cNvPr><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${act(61, '') + act(62, jump)}</p:grpSp>`
+    const spot = sp(52, 0, 0, 50, 50).replace('name="S52"/>', `name="S52">${jump}</p:cNvPr>`)
+    const { slide } = await open(deck(act(50, jump) + act(51, link('', 'rIdW')) + spot + act(53, link('ppaction://media')) + group, 1, rels))
+    const els = (await slide(0)).els
+    expect(own(els, 50).action).toEqual({ jump: 2 })
+    expect(own(els, 51).action).toEqual({ href: 'https://example.com/' })
+    expect(own(els, 52).action).toEqual({ jump: 2 })
+    expect(own(els, 53).action).toBeUndefined()
+    expect(els.filter((e) => e.top === 60).map((e) => e.action)).toEqual([{ show: 'end' }, { jump: 2 }])
+  })
+
+  test('a shape that draws nothing is kept for its own or its group\'s action, and is not in the picture of the slide', async () => {
+    const jump = link('ppaction://hlinksldjump', 'rIdS')
+    const bare = (id: number, click = '') => sp(id, 0, 0, 50, 50).replace(`name="S${id}"/>`, `name="S${id}">${click}</p:cNvPr>`)
+    const group = (id: number, click: string, kids: string) => `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${id}" name="G">${click}</p:cNvPr><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${kids}</p:grpSp>`
+    const xml = group(70, show('nextslide'), group(71, '', bare(72))) + group(73, '', bare(74)) + bare(75, jump)
+    const { slide } = await open(deck(xml, 1, rels))
+    const model = await slide(0)
+    expect(model.els.filter((e) => e.t === 'shape' && e.unseen).map((e) => [e.top, e.action])).toEqual([[70, { show: 'next', jump: 1 }], [75, { jump: 2 }]])
+    const without = await (await open(deck('', 1, rels))).slide(0)
+    expect((await slidePage(model, opts)).items).toEqual((await slidePage(without, opts)).items)
+  })
+})
+
 describe('slides drawn', () => {
   const slide = (els: SlideModel['els']): SlideModel => ({ index: 0, w: 400, h: 300, els })
   const para = (text: string, sz = 7.5) => ({ algn: 'left' as const, marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [{ text, sz, font: 'Test Em' }], endSz: sz })

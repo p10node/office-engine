@@ -820,6 +820,19 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [cm, cmState])
 
   // ---- slideshow keys ----
+  // when the show ends the editor is on the slide last shown. The view is still the size the full screen gave it at that
+  // moment and takes its own back a little later, so the slide is gone to again while the sizes settle
+  const shownLast = useRef<{ slide: number; until: number } | null>(null)
+  const endShow = (slide: number) => {
+    shownLast.current = { slide, until: performance.now() + 1000 }
+    setPresenting(null)
+    setSelected(null)
+  }
+  useEffect(() => {
+    const to = shownLast.current
+    if (presenting !== null || !to || performance.now() > to.until) return
+    go(to.slide)
+  }, [presenting, pitch, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
   // the keyboard comes back to the slides when the show ends (left on the page, the next F5 would be the browser's)
   const wasPresenting = useRef(false)
   useEffect(() => {
@@ -1028,7 +1041,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           />
         )}
         {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
-        {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={() => setPresenting(null)} />}
+        {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={endShow} />}
       </div>
     </div>
   )

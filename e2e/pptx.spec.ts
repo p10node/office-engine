@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import type { Locator } from 'playwright-core'
 import { openFile, PNG, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -306,5 +307,363 @@ describe('pptx keyboard focus', () => {
     expect(text).toContain('office-engine')
     expect(text).not.toContain('Slide 1 of')
     expect(v.errors).toEqual([])
+  })
+})
+
+describe('the slide show', () => {
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const jump = (action: string, id = '') => `<a:hlinkClick r:id="${id}" action="${action}"/>`
+  const show = (to: string) => jump(`ppaction://hlinkshowjump?jump=${to}`)
+  const toSlide4 = jump('ppaction://hlinksldjump', 'rId90')
+  const emu = (px: number) => px * 9525
+  /** a shape along the top of a slide, `col` places from the left, that says `label` */
+  const shape = (col: number, label: string, onShape = '', onRun = '') =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="${90 + col}" name="${label}">${onShape}</p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(col * 140)}" y="0"/><a:ext cx="${emu(130)}" cy="${emu(40)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1200">${onRun}</a:rPr><a:t>${label}</a:t></a:r></a:p></p:txBody></p:sp>`
+  /** the sample's five slides, with links and actions on the first; slide 3 is hidden */
+  const file = (() => {
+    const z = unzipSync(new Uint8Array(readFileSync('playground/public/samples/sample.pptx')))
+    const edit = (path: string, from: string, to: string) => (z[path] = strToU8(strFromU8(z[path]).replace(from, to)))
+    const web = (id: string, url: string) => `<Relationship Id="${id}" Type="${R}/hyperlink" Target="${url}" TargetMode="External"/>`
+    edit('ppt/slides/slide3.xml', '<p:sld ', '<p:sld show="0" ')
+    edit('ppt/slides/_rels/slide1.xml.rels', '</Relationships>', `<Relationship Id="rId90" Type="${R}/slide" Target="slide4.xml"/>${web('rId91', 'https://example.com/a')}${web('rId92', 'javascript:alert(1)')}</Relationships>`)
+    const shapes = [shape(0, 'linked text', '', toSlide4), shape(1, 'button', toSlide4), shape(2, 'web text', '', jump('', 'rId91')), shape(3, 'web button', jump('', 'rId91')), shape(4, 'script', jump('', 'rId92')), shape(5, 'to last', show('lastslide')), shape(6, 'quit', show('endshow')), shape(7, 'onward', show('nextslide'))]
+    edit('ppt/slides/slide1.xml', '</p:spTree>', shapes.join('') + '</p:spTree>')
+    edit('ppt/slides/slide4.xml', '</p:spTree>', shape(0, 'back to the one before', show('lastslideviewed')) + '</p:spTree>')
+    return Buffer.from(zipSync(z))
+  })()
+
+  const deck = async (params: Record<string, string | boolean> = {}, opts: Parameters<typeof viewer>[1] = {}) => {
+    const v = await viewer({ src: 'gen/show.pptx', ...params }, { ...opts, setup: (v) => v.page.route('**/gen/show.pptx', (r) => r.fulfill({ body: file })) })
+    await v.page.locator('.de-present-btn, .de-ebar').first().waitFor()
+    return v
+  }
+  const start = async (v: Viewer) => {
+    await v.page.keyboard.press('F5')
+    await v.page.locator('.de-present .de-slide-inner').waitFor()
+  }
+  const running = async (params = {}, opts = {}) => {
+    const v = await deck(params, opts)
+    await start(v)
+    return v
+  }
+  /** the counter of the show: slide 3 is hidden, so 4 are counted and the file's slide 4 is 3 of them */
+  const n = async (v: Viewer) => (await v.page.locator('.de-present-n').innerText()).replace(/\s/g, '')
+  const on = (v: Viewer, text: string) => v.page.locator('.de-present').getByText(text, { exact: true })
+  const keys = async (v: Viewer, ...all: string[]) => {
+    for (const k of all) await v.page.keyboard.press(k)
+  }
+  const ended = (v: Viewer) => v.page.locator('.de-present').waitFor({ state: 'detached', timeout: 5000 })
+  const elsewhere = (v: Viewer) => v.page.locator('.de-present').click({ position: { x: 800, y: 500 } })
+
+  for (const label of ['linked text', 'button']) {
+    test(`a click on a ${label} that names a slide goes there`, async () => {
+      const v = await running()
+      expect(await n(v)).toBe('1/4')
+      await on(v, label).click()
+      expect(await n(v)).toBe('3/4')
+      // and back to the one seen before
+      await on(v, 'back to the one before').click()
+      expect(await n(v)).toBe('1/4')
+    })
+  }
+
+  test('actions: the next slide, the last slide, the end of the show; a click elsewhere goes on', async () => {
+    const v = await running()
+    await on(v, 'onward').click()
+    expect(await n(v)).toBe('2/4')
+    await keys(v, 'Home')
+    await on(v, 'to last').click()
+    expect(await n(v)).toBe('4/4')
+    await keys(v, 'Home')
+    await elsewhere(v)
+    expect(await n(v)).toBe('2/4')
+    await keys(v, 'Home')
+    await on(v, 'quit').click()
+    await ended(v)
+  })
+
+  for (const label of ['web text', 'web button']) {
+    test(`a ${label} opens its address and the show stays on the slide`, async () => {
+      const v = await running()
+      await v.ctx.route('https://example.com/**', (r) => r.fulfill({ body: 'there' }))
+      const opened = v.ctx.waitForEvent('page')
+      await on(v, label).click()
+      expect((await opened).url()).toBe('https://example.com/a')
+      await v.page.bringToFront()
+      await v.page.waitForTimeout(300)
+      expect(await n(v)).toBe('1/4')
+    })
+  }
+
+  test('an address the gate refuses is not opened: the click is one like any other', async () => {
+    const v = await running()
+    expect(await v.page.locator('.de-present [data-href^="javascript"], .de-present a[href^="javascript"]').count()).toBe(0)
+    await on(v, 'script').click()
+    expect(await n(v)).toBe('2/4')
+    expect(v.ctx.pages().length).toBe(1)
+  })
+
+  test('a number and Enter goes to that slide, also a hidden one', async () => {
+    const v = await running()
+    await keys(v, '4', 'Enter')
+    expect(await n(v)).toBe('3/4')
+    await keys(v, '3', 'Enter')
+    expect(await v.page.locator('.de-present-n').count()).toBe(0)
+    await on(v, 'Table').first().waitFor().catch(() => {})
+    // on from a hidden slide: the next one shown
+    await keys(v, 'ArrowRight')
+    expect(await n(v)).toBe('3/4')
+    await keys(v, '9', '9', 'Enter')
+    expect(await n(v)).toBe('4/4')
+    // a number another key came after is forgotten
+    await keys(v, '1', 'ArrowLeft', 'Enter')
+    expect(await n(v)).toBe('4/4')
+  })
+
+  test('B and . blank the screen black, W and , white; a key or a click brings the slide back', async () => {
+    const v = await running()
+    const blank = v.page.locator('.de-present-blank')
+    for (const [key, color] of [['b', 'rgb(0, 0, 0)'], ['.', 'rgb(0, 0, 0)'], ['w', 'rgb(255, 255, 255)'], [',', 'rgb(255, 255, 255)']]) {
+      await keys(v, key)
+      expect(await blank.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe(color)
+      await keys(v, 'ArrowRight')
+      expect(await blank.count()).toBe(0)
+      expect(await n(v)).toBe('1/4')
+    }
+    await keys(v, 'b')
+    await elsewhere(v)
+    expect(await blank.count()).toBe(0)
+    expect(await n(v)).toBe('1/4')
+  })
+
+  test('after the last slide an end screen, and the next click or key leaves; back returns to the slide', async () => {
+    const v = await running()
+    const end = v.page.getByText('End of slide show, click to exit')
+    await keys(v, 'End', 'ArrowRight')
+    await end.waitFor({ timeout: 5000 })
+    await keys(v, 'ArrowLeft')
+    expect(await n(v)).toBe('4/4')
+    await elsewhere(v)
+    await end.waitFor({ timeout: 5000 })
+    await elsewhere(v)
+    await ended(v)
+    await start(v)
+    await keys(v, 'End', 'Space', 'Space')
+    await ended(v)
+  })
+
+  test('the wheel goes on and back, a slide for each turn', async () => {
+    const v = await running()
+    await v.page.mouse.move(800, 500)
+    for (let i = 0; i < 5; i++) await v.page.mouse.wheel(0, 100)
+    expect(await n(v)).toBe('2/4')
+    await v.page.waitForTimeout(400)
+    await v.page.mouse.wheel(0, -100)
+    await v.page.waitForFunction(() => document.querySelector('.de-present-n')?.textContent?.startsWith('1'))
+  })
+
+  test('the pointer and the controls show when the pointer moves, and hide when it rests', async () => {
+    const v = await running()
+    const look = () => v.page.evaluate(() => [getComputedStyle(document.querySelector('.de-present')!).cursor, getComputedStyle(document.querySelector('.de-show-ctls')!).opacity])
+    await v.page.mouse.move(700, 400)
+    await v.page.mouse.move(800, 500)
+    await v.page.waitForTimeout(300)
+    expect(await look()).toEqual(['default', '1'])
+    await v.page.waitForTimeout(3300)
+    expect(await look()).toEqual(['none', '0'])
+    await v.page.mouse.move(810, 505)
+    await v.page.getByRole('button', { name: 'Next slide' }).click()
+    expect(await n(v)).toBe('2/4')
+    await v.page.getByRole('button', { name: 'Previous slide' }).click()
+    expect(await n(v)).toBe('1/4')
+    // (Space after a click on a button goes on, it does not press the button again)
+    await keys(v, 'Space')
+    expect(await n(v)).toBe('2/4')
+    await v.page.getByRole('button', { name: 'End show' }).focus()
+    await keys(v, 'Enter')
+    await ended(v)
+  })
+
+  for (const editable of [false, true]) {
+    test(`after the show the ${editable ? 'editor' : 'viewer'} is on the slide last shown and takes the keys`, async () => {
+      const v = await running({ editable })
+      await keys(v, '4', 'Enter', 'Escape')
+      await ended(v)
+      const at = (i: number) => v.page.waitForFunction((t) => document.querySelector('.de-bar')?.textContent?.includes(t), `Slide ${i} of 5`, { timeout: 5000 })
+      await at(4)
+      await keys(v, 'PageDown')
+      await at(5)
+      await keys(v, 'Shift+F5')
+      expect(await n(v)).toBe('4/4')
+    })
+  }
+
+  test('by touch: taps go on and, on the left, back; swipes; the controls and the way out', async () => {
+    const v = await deck({}, { touch: true, viewport: { width: 390, height: 844 } })
+    const present = v.page.locator('.de-present-btn')
+    await present.tap()
+    await v.page.locator('.de-present .de-slide-inner').waitFor()
+    // (the current slide of a tall window may not be the first: see the start from there)
+    const counter = async () => Number((await n(v)).split('/')[0])
+    const tap = (x: number) => v.page.touchscreen.tap(x, 200)
+    const cdp = await v.ctx.newCDPSession(v.page)
+    const swipe = async (from: number, to: number) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from, y: 300 }] })
+      for (let k = 1; k <= 5; k++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from + ((to - from) * k) / 5, y: 300 }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await v.page.waitForTimeout(100)
+    }
+    const first = await counter()
+    await tap(300)
+    expect(await counter()).toBe(first + 1)
+    await v.page.waitForTimeout(400)
+    await tap(50)
+    expect(await counter()).toBe(first)
+    await swipe(300, 80)
+    expect(await counter()).toBe(first + 1)
+    await swipe(80, 300)
+    expect(await counter()).toBe(first)
+    for (const name of ['Previous slide', 'Next slide', 'End show']) {
+      const box = (await v.page.getByRole('button', { name }).boundingBox())!
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+    }
+    await v.page.getByRole('button', { name: 'Next slide' }).tap()
+    expect(await counter()).toBe(first + 1)
+    await v.page.getByRole('button', { name: 'Previous slide' }).tap()
+    expect(await counter()).toBe(first)
+    await v.page.getByRole('button', { name: 'End show' }).tap()
+    await ended(v)
+  })
+})
+
+describe('the slide show: hot spots that draw nothing, and the keyboard', () => {
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const emu = (px: number) => px * 9525
+  const click = (to: string) => `<a:hlinkClick r:id="" action="ppaction://hlinkshowjump?jump=${to}"/>`
+  const xfrm = (w: number, h: number) => `<a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm>`
+  /** a shape over the whole slide with no fill, line or text */
+  const spot = (onShape = '') => `<p:sp><p:nvSpPr><p:cNvPr id="90" name="spot">${onShape}</p:cNvPr><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(1280, 720)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr></p:sp>`
+  const link = `<p:sp><p:nvSpPr><p:cNvPr id="91" name="link"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm(200, 40)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="1200"><a:hlinkClick r:id="rId91"/></a:rPr><a:t>web text</a:t></a:r></a:p></p:txBody></p:sp>`
+  /** slide 1: a link under a hot spot (to the next slide); slide 2: a hot spot whose action is its group's (to the last) */
+  const file = (() => {
+    const z = unzipSync(new Uint8Array(readFileSync('playground/public/samples/sample.pptx')))
+    const edit = (path: string, from: string, to: string) => (z[path] = strToU8(strFromU8(z[path]).replace(from, to)))
+    edit('ppt/slides/_rels/slide1.xml.rels', '</Relationships>', `<Relationship Id="rId91" Type="${R}/hyperlink" Target="https://example.com/a" TargetMode="External"/></Relationships>`)
+    edit('ppt/slides/slide1.xml', '</p:spTree>', link + spot(click('nextslide')) + '</p:spTree>')
+    const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="92" name="G">${click('lastslide')}</p:cNvPr><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${spot()}</p:grpSp>`
+    edit('ppt/slides/slide2.xml', '</p:spTree>', group + '</p:spTree>')
+    return Buffer.from(zipSync(z))
+  })()
+
+  const deck = async (params: Record<string, boolean> = {}) => {
+    const v = await viewer({ src: 'gen/spots.pptx', ...params }, { setup: (v) => v.page.route('**/gen/spots.pptx', (r) => r.fulfill({ body: file })) })
+    await v.page.locator('.de-present-btn, .de-ebar').first().waitFor()
+    return v
+  }
+  const running = async () => {
+    const v = await deck()
+    await v.page.keyboard.press('F5')
+    await v.page.locator('.de-present .de-slide-inner').waitFor()
+    return v
+  }
+  const n = async (v: Viewer) => (await v.page.locator('.de-present-n').innerText()).replace(/\s/g, '')
+  const keys = async (v: Viewer, ...all: string[]) => {
+    for (const k of all) await v.page.keyboard.press(k)
+  }
+  const elsewhere = (v: Viewer) => v.page.locator('.de-present').click({ position: { x: 800, y: 500 } })
+  /** a click where the text is, whatever lies over it */
+  const clickAt = async (v: Viewer, at: Locator) => {
+    const b = (await at.boundingBox())!
+    await v.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+  }
+
+  test('in the editor the text under a hot spot is edited by a click', async () => {
+    const v = await deck({ editable: true })
+    await clickAt(v, slide1(v).getByText('office-engine').first())
+    await v.page.locator('.de-txt-edit').waitFor({ timeout: 5000 })
+    expect(await v.page.locator('.de-txt-edit').innerText()).toContain('office-engine')
+  })
+
+  test('in the view a link under a hot spot is followed', async () => {
+    const v = await deck()
+    await v.ctx.route('https://example.com/**', (r) => r.fulfill({ body: 'there' }))
+    const opened = v.ctx.waitForEvent('page', { timeout: 5000 })
+    await clickAt(v, slide1(v).getByText('web text'))
+    expect((await opened).url()).toBe('https://example.com/a')
+  })
+
+  test('in the show a hot spot takes the click, also one that has its action from its group', async () => {
+    const v = await running()
+    // over the link: the hot spot lies above it
+    await clickAt(v, v.page.locator('.de-present').getByText('web text'))
+    expect(await n(v)).toBe('2/5')
+    expect(v.ctx.pages().length).toBe(1)
+    await elsewhere(v)
+    expect(await n(v)).toBe('5/5')
+  })
+
+  test('a number typed is forgotten by a move that is not a key', async () => {
+    const v = await running()
+    const moves: [string, () => Promise<unknown>][] = [
+      ['a right click', () => v.page.locator('.de-present').click({ button: 'right', position: { x: 800, y: 500 } })],
+      ['the wheel', async () => (await v.page.mouse.move(800, 500), v.page.mouse.wheel(0, -100))],
+      ['a button', async () => (await v.page.mouse.move(700, 500), await v.page.mouse.move(800, 500), v.page.getByRole('button', { name: 'Previous slide' }).click())],
+    ]
+    for (const [what, move] of moves) {
+      await keys(v, 'End', '1')
+      await move()
+      await v.page.waitForFunction(() => document.querySelector('.de-present-n')?.textContent?.startsWith('4'))
+      await keys(v, 'Enter')
+      expect([what, await n(v)]).toEqual([what, '5/5'])
+    }
+    await keys(v, '3', 'Enter', '1')
+    await elsewhere(v)
+    await keys(v, 'Enter')
+    expect(await n(v)).toBe('5/5')
+  })
+
+  test('on the end screen keys the show does not use do nothing and stay the browser\'s', async () => {
+    const v = await running()
+    await v.page.evaluate(() => {
+      ;(window as any).taken = []
+      window.addEventListener('keydown', (e) => e.defaultPrevented && (window as any).taken.push(e.key))
+    })
+    await keys(v, 'End', 'ArrowRight')
+    await v.page.evaluate(() => ((window as any).taken = []))
+    await keys(v, 'CapsLock', 'F11', 'F12', 'ScrollLock', 'ContextMenu', 'MediaPlayPause')
+    // (the menu the menu key asks for comes with no mouse button)
+    await v.page.locator('.de-present').dispatchEvent('contextmenu', { button: 0 })
+    await v.page.getByText('End of slide show, click to exit').waitFor({ timeout: 2000 })
+    expect(await v.page.evaluate(() => (window as any).taken)).toEqual([])
+    await keys(v, 'x')
+    await v.page.locator('.de-present').waitFor({ state: 'detached', timeout: 5000 })
+  })
+
+  test('the show keeps the keyboard when the link that had it leaves with its slide', async () => {
+    const v = await running()
+    await v.page.locator('.de-present a').focus()
+    await keys(v, 'ArrowRight', 'ArrowRight')
+    expect(await n(v)).toBe('3/5')
+  })
+
+  test('after a link the next loss of full screen passes, however late; a later one ends the show', async () => {
+    const v = await running()
+    await v.page.waitForFunction(() => !!document.fullscreenElement)
+    // (headless Chromium stays full screen when a tab opens: left by hand, as late as a user back from the tab)
+    await v.page.evaluate(() => {
+      window.open = () => null
+      const a = document.querySelector<HTMLElement>('.de-present a')!
+      a.addEventListener('click', (e) => e.preventDefault())
+      a.click()
+    })
+    await v.page.waitForTimeout(1500)
+    await v.page.evaluate(() => document.exitFullscreen())
+    await v.page.waitForTimeout(300)
+    expect(await v.page.locator('.de-present').count()).toBe(1)
+    // a click on the slide, and the next leaving is the user's
+    await elsewhere(v)
+    await v.page.waitForFunction(() => !!document.fullscreenElement)
+    await v.page.evaluate(() => document.exitFullscreen())
+    await v.page.locator('.de-present').waitFor({ state: 'detached', timeout: 5000 })
   })
 })

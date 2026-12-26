@@ -78,9 +78,9 @@ export function useBrowser(opts: { args?: string[] } = {}) {
 export type Params = Record<string, string | number | boolean>
 
 /** Opens the fixture with DocViewer props from `params` and waits for the document; `setup` runs before the page loads (routes, init scripts). */
-export async function viewer(params: Params, opts: { wait?: boolean; page?: string; viewport?: { width: number; height: number }; locale?: string; setup?: (v: Viewer) => Promise<unknown> } = {}) {
+export async function viewer(params: Params, opts: { wait?: boolean; page?: string; viewport?: { width: number; height: number }; locale?: string; touch?: boolean; setup?: (v: Viewer) => Promise<unknown> } = {}) {
   if (!shared) throw new Error('useBrowser() missing')
-  const options = { viewport: opts.viewport ?? { width: 1600, height: 1000 }, acceptDownloads: true, locale: opts.locale }
+  const options = { viewport: opts.viewport ?? { width: 1600, height: 1000 }, acceptDownloads: true, locale: opts.locale, ...(opts.touch ? { hasTouch: true } : {}) }
   // a test past its time has its processes killed by bun, the browser of the file with them: the next test, or the same
   // one run again (--retry), starts another instead of failing at once. (Playwright may not know it is gone yet.)
   const ctx = await shared.browser.newContext(options).catch(async (e: Error) => {
