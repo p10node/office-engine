@@ -20,7 +20,7 @@ import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type Place
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
 import { FindBar, type Match } from './FindBar'
-import { findAll } from './find'
+import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
