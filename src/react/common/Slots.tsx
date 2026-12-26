@@ -11,6 +11,11 @@ export interface FileOps {
   flush?(): Promise<void>
   /** all pages, for PDF / print and HTML (a view without it offers neither) */
   printable?(): Promise<Printable>
+  /**
+   * File → Print and Download as PDF, when their pages are not `printable`'s: the pages for paper, or, asked with
+   * `pdf`, the PDF file itself where the view can write it (else the pages are printed)
+   */
+  paper?(pdf: boolean, title: string): Promise<Printable | Blob>
   /** File → Print, when the view prints otherwise than through `printable` (a PDF file: the file itself) */
   print?(): Promise<void>
   /** text formats: 'txt' / 'md' / 'html' (documents; 'txt' for presentations), 'csv' / 'tsv' (current sheet; a Blob, as a sheet can be large). `base`: the Markdown / HTML source the document was opened from, which what was not edited is kept from */

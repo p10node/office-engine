@@ -10,7 +10,7 @@ import { decodeGif, decodePng, jpegInfo, sniffImage, type Pixels } from '../draw
 import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
-import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StdFont, Stop } from '../draw/types'
+import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Rgba, type Seg, type StdFont, type Stop } from '../draw/types'
 
 export interface PdfOptions {
   /** the document's title (the file's metadata) */
@@ -23,6 +23,8 @@ export interface PdfOptions {
   outline?: boolean
   /** told of what could not be drawn as it is (a picture of a format that is not read, a font that may not be embedded) */
   onWarning?: (text: string) => void
+  /** told of a font file that is not embedded after all (its license, or a damaged file): its text is in Helvetica */
+  onRefused?: (font: Font) => void
 }
 
 /** px (1/96 in) to points */
@@ -161,6 +163,7 @@ class PdfWriter {
       } catch (e) {
         // a damaged font (or one that cannot be embedded whole) takes its text to Helvetica, not the file down
         this.refused.add(font)
+        this.opts.onRefused?.(font)
         this.warn(`The font ${font.names.family} could not be embedded (${(e as Error).message}): its text is set in Helvetica`)
       }
     }
@@ -274,8 +277,13 @@ class PdfWriter {
       if (it.t === 'group') this.collect(it.items)
       else if (it.t === 'text' && typeof it.font !== 'string') {
         const font = it.font
+        if (isPlatformFont(font)) {
+          this.warn(`Text in a font of the platform (${font.css}) cannot be embedded: it is set in Helvetica`)
+          continue
+        }
         if (!this.refused.has(font) && (!font.embeddable || font.fsType & 0x0200)) {
           this.refused.add(font)
+          this.opts.onRefused?.(font)
           this.warn(`The font ${font.names.family} may not be embedded${font.embeddable ? ' but as bitmaps' : ''}: its text is set in Helvetica`)
         }
         if (this.refused.has(font)) continue
@@ -570,7 +578,7 @@ class PdfWriter {
 
   private text(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
     if (!it.glyphs.length || it.fill.a <= 0) return
-    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it), ctx)
+    if (typeof it.font !== 'string' && (isPlatformFont(it.font) || this.refused.has(it.font))) return this.stdText(asStd(it), ctx)
     if (typeof it.font === 'string') return this.stdText(it as StdText, ctx)
     const use = this.fonts.get(it.font)!
     const ref = this.fontRef(use.name)
@@ -697,9 +705,9 @@ interface Ctx {
   res: Set<string>
 }
 
-/** text of a font that may not be embedded, set in Helvetica: each cluster's characters where its glyphs were */
+/** text of a font that is not embedded, set in Helvetica: each cluster's characters where its glyphs were */
 function asStd(it: Extract<DrawItem, { t: 'text' }>): StdText {
-  const font = it.font as Font
+  const font = it.font as Font | PlatformFont
   const std = font.weight >= 600 ? (font.italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : font.italic ? 'Helvetica-Oblique' : 'Helvetica'
   const bold = isBold(std)
   const glyphs: number[] = []

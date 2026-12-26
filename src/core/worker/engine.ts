@@ -26,9 +26,12 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { ApplyKind } from '../../collab/session'
 import { PptxCollabWorker, pptxDigest } from '../../collab/pptx-worker'
 import type { POp } from '../../collab/pptx-ops'
-import type { Events, FileKind, MeasuredText, Methods, OpenParams, OpenResult, PdfExport } from './protocol'
+import type { Events, FileKind, MeasuredText, Methods, OpenParams, OpenResult, PdfExport, SvgPages } from './protocol'
 import type { FontSource } from '../fonts'
 import { FontBook, type TextSpec } from '../font/book'
+import type { Font } from '../font/font'
+import { canvasMeasurer, type PlatformMeasurer } from '../font/platform'
+import { isPlatformFont } from '../draw/types'
 import type { Shaper } from '../font/text'
 import { checkedComment, type CommentStore } from '../comments'
 import { notesPage, slidePage, slideShare, type SlideShare } from '../pptx/draw'
@@ -53,6 +56,9 @@ const WRITES = new Set<string>([
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
+
+/** pages `pages.svg` answers as pictures, at most: a browser holds each as elements of the page it prints */
+const MAX_PAINTED_PAGES = 2000
 
 /** Format-agnostic engine; runs inside the worker (or directly, e.g. in tests). */
 export class Engine {
@@ -315,6 +321,8 @@ export class Engine {
         return this.measure(args[0] as TextSpec[])
       case 'pdf':
         return this.pdf((args[0] ?? {}) as PdfExport)
+      case 'pages.svg':
+        return this.svgPages((args[0] ?? {}) as PdfExport & { pdf?: boolean })
       case 'pages':
         return toPortable(await this.pages((args[0] ?? {}) as PdfExport))
       case 'pptx.svg':
@@ -401,10 +409,10 @@ export class Engine {
   }
 
   /** a slide laid out as a page, its text in the font files of `fonts.set` */
-  private slidePage(slide: SlideModel, share?: SlideShare): Promise<Page> {
+  private slidePage(slide: SlideModel, share?: SlideShare, fonts = this.fonts): Promise<Page> {
     const pkg = this.need(this.pkg)
     return slidePage(slide, {
-      fonts: this.fonts,
+      fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(share ? { share } : {}),
@@ -423,11 +431,11 @@ export class Engine {
   }
 
   /** how the pages of a sheet are drawn: in the font files of `fonts.set`, their pictures read from the package */
-  private sheetDrawOptions(timeZone?: string): SheetDrawOptions {
+  private sheetDrawOptions(timeZone?: string, fonts = this.fonts): SheetDrawOptions {
     const pkg = this.need(this.pkg)
     return {
       ...(timeZone ? { timeZone } : {}),
-      fonts: this.fonts,
+      fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(this.fileName ? { file: this.fileName.replace(/^.*[\\/]/, '') } : {}),
@@ -435,7 +443,7 @@ export class Engine {
   }
 
   /** a workbook's sheets as pages (#47): the sheets and pages asked for, numbered through */
-  private async sheetPages(wb: XlsxWorkbook, opts: PdfExport): Promise<Page[]> {
+  private async sheetPages(wb: XlsxWorkbook, opts: PdfExport, fonts: FontBook): Promise<Page[]> {
     const all = wb.sheets
     const asked = opts.sheets ?? 'all'
     if (asked !== 'all' && asked !== 'active' && !Array.isArray(asked)) throw new Error('`sheets` is a list of sheet indices, \'active\' or \'all\'')
@@ -451,7 +459,7 @@ export class Engine {
       for (const p of opts.pages) if (!Number.isInteger(p) || p < 0) throw new Error(`No page ${p}: pages are counted from 0`)
     }
     const wanted = opts.pages ? new Set(opts.pages) : undefined
-    const { pages, count } = await workbookPages(wb, [...new Set(which)], this.sheetDrawOptions(opts.timeZone), wanted ? (i) => wanted.has(i) : undefined)
+    const { pages, count } = await workbookPages(wb, [...new Set(which)], this.sheetDrawOptions(opts.timeZone, fonts), wanted ? (i) => wanted.has(i) : undefined)
     if (wanted) for (const p of wanted) if (p >= count) throw new Error(`No page ${p + 1}: the sheets are printed on ${count}`)
     // nothing to print (empty sheets): one empty page, as a printer gives
     if (!count) {
@@ -465,11 +473,11 @@ export class Engine {
    * the pages of `pdf`: a document's pages (`documentPages`), a workbook's (`sheetPages`), or the slides asked for,
    * their notes pages, links between slides as links between pages
    */
-  private async pages(opts: PdfExport): Promise<Page[]> {
+  private async pages(opts: PdfExport, fonts = this.fonts): Promise<Page[]> {
     // (a zone the runtime does not know is the request's mistake, whatever the file is)
     if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
-    if (this.docx) return this.documentPages(opts)
-    if (this.xlsx) return this.sheetPages(this.xlsx, opts)
+    if (this.docx) return this.documentPages(opts, fonts)
+    if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
     const all = pres.meta.slides
@@ -487,10 +495,10 @@ export class Engine {
     const now = opts.timeZone ? inTimeZone(new Date(), opts.timeZone) : new Date()
     for (const i of which) {
       const model = await pres.slide(i, now)
-      const page = await this.slidePage(model, share)
+      const page = await this.slidePage(model, share, fonts)
       if (opts.notes !== 'only') slides.push({ ...page, items: retarget(page.items, at) })
       if (opts.notes) {
-        const np = await notesPage(page, model.notes, { fonts: this.fonts, w: pres.meta.notesW, h: pres.meta.notesH, onWarning: (text) => this.warn(text) })
+        const np = await notesPage(page, model.notes, { fonts, w: pres.meta.notesW, h: pres.meta.notesH, onWarning: (text) => this.warn(text) })
         // after the slides, a notes page is no second bookmark of its slide's title: the slide's own page has it
         notes.push(opts.notes === 'only' ? np : untitled(np))
       }
@@ -499,22 +507,72 @@ export class Engine {
   }
 
   private async pdf(opts: PdfExport): Promise<Blob> {
-    const pages = await this.pages(opts)
-    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text) }
+    return this.pdfFileOf(await this.pages(opts), opts)
+  }
+
+  private async pdfFileOf(pages: Page[], opts: PdfExport, onRefused?: () => void): Promise<Blob> {
+    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text), ...(onRefused ? { onRefused } : {}) }
     const bytes = this.pdfBackend ? await this.pdfBackend(pages, info) : await writePdf(pages, info)
     return bytes instanceof Blob ? (bytes.type ? bytes : new Blob([bytes], { type: 'application/pdf' })) : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+  }
+
+  /** the canvas that measures text no file serves (none on a server), made when first asked for, its cache kept */
+  private measurer?: { measure: PlatformMeasurer | undefined }
+
+  /**
+   * `pages.svg`: one layout, with the platform measuring what no file serves. The PDF file is written from these same
+   * pages only when font files serve all the text: a browser gives no bytes of its installed fonts.
+   */
+  private async svgPages(opts: PdfExport & { pdf?: boolean }): Promise<SvgPages | { pdf: Blob }> {
+    const fonts = this.fonts.forPlatform((this.measurer ??= { measure: canvasMeasurer() }).measure)
+    let pages = await this.pages(opts, fonts)
+    if (!opts.pdf && pages.length > MAX_PAINTED_PAGES) pages = this.firstPainted(pages)
+    /** each file's name in the pictures: its own, as an installed font or another file may have the file's family */
+    const files = new Map<Font, string>()
+    const platform = new Set<string>()
+    let builtIn = false
+    const look = (items: DrawItem[]) => {
+      for (const it of items) {
+        if (it.t === 'group') look(it.items)
+        else if (it.t !== 'text') continue
+        else if (typeof it.font === 'string') builtIn = true
+        // (the family the text asked for, as the document names it: the first of the list)
+        else if (isPlatformFont(it.font)) platform.add(it.font.css.split(',')[0].replace(/["']/g, '').trim())
+        else if (!files.has(it.font)) files.set(it.font, `de-pf${files.size}`)
+      }
+    }
+    for (const p of pages) look(p.items)
+    if (opts.pdf) {
+      // (text a shaper is needed for reads wrong from the glyphs of a file: the browser draws it)
+      let exact = !builtIn && !platform.size && !fonts.unshaped && [...files.keys()].every((f) => f.embeddable && !(f.fsType & 0x0200))
+      if (exact) {
+        const pdf = await this.pdfFileOf(pages, opts, () => (exact = false))
+        if (exact) return { pdf }
+      }
+      if (pages.length > MAX_PAINTED_PAGES) pages = this.firstPainted(pages)
+    }
+    return {
+      pages: pages.map((p, i) => ({ w: p.w, h: p.h, svg: pageToSvg(p, { words: true, fontFamily: (f) => files.get(f)!, idPrefix: `p${i}-` }) })),
+      fonts: [...files].map(([f, family]) => ({ family, bytes: f.sfnt(), weight: f.weight, italic: f.italic })),
+      platform: [...platform],
+    }
+  }
+
+  private firstPainted(pages: Page[]): Page[] {
+    this.warn(`Only the first ${MAX_PAINTED_PAGES} pages are printed: a browser cannot paint more at once`)
+    return pages.slice(0, MAX_PAINTED_PAGES)
   }
 
   /**
    * A document's pages for its PDF (#48): laid out by the library, its text in the font files of `fonts.set`. Read
    * again from the file as it would be saved, so the view's own state is not touched.
    */
-  private async documentPages(opts: PdfExport): Promise<Page[]> {
+  private async documentPages(opts: PdfExport, fonts: FontBook): Promise<Page[]> {
     const doc = this.need(this.docx)
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
     const all = await docxPages(await readDocx(copy), {
-      fonts: this.fonts,
+      fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),

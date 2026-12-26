@@ -37,10 +37,28 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
 }
 
 
+/**
+ * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
+ * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print.
+ */
+export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string): Promise<Printable | Blob> {
+  // (the sheet on screen is printed, also one of a file whose sheets are all hidden)
+  const out = await client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  if ('pdf' in out) return out.pdf
+  // (one sheet, one paper: its pages' size is the paper's, and they hold their own margins)
+  const { w, h } = out.pages[0]
+  return {
+    node: out.pages.map((p, i) => <div key={i} className="de-print-page" style={{ width: p.w, height: p.h }} dangerouslySetInnerHTML={{ __html: p.svg }} />),
+    size: `${w}px ${h}px`,
+    margin: '0',
+    fonts: out.fonts,
+  }
+}
+
 /** Shown values of the sheet as CSV / TSV (UTF-8 BOM for CSV so Excel reads accents). */
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
-/** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
+/** The sheet as a table (used range, hidden rows / columns left out), for a web page. */
 export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   const data = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))

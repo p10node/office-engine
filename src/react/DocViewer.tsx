@@ -276,6 +276,15 @@ function Viewer(props: DocViewerProps) {
   /** an error as the user reads it: a protected file's in the viewer's language (`onError` gets the error itself) */
   const errorText = (e: Error) => (e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e.message)
   const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts, password: opened?.password }, !!opened?.live, askPassword)
+  // The host's font files measure and draw the engine's own pages too (paper, PDF). A host that names none may have
+  // set fonts on the client itself: they are left as they are.
+  const fontsIn = useRef<DocumentClient | null>(null)
+  useEffect(() => {
+    if (!client || (!fonts.length && fontsIn.current !== client)) return
+    fontsIn.current = fonts.length ? client : null
+    // (a client already closed has no pages to write)
+    client.call('fonts.set', [...fonts]).catch(() => {})
+  }, [client, fonts])
   // Save ownership follows the document, including a source change before its client is ready.
   const saveSession = useMemo(() => ({ live: true, saving: false, revision: 0 }), [client, src, opened])
   useEffect(() => {

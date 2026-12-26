@@ -43,6 +43,18 @@ export interface StrokeStyle {
 /** the fonts a PDF has without a file: text no declared file serves is set in these (characters of Windows-1252 only) */
 export type StdFont = 'Helvetica' | 'Helvetica-Bold' | 'Helvetica-Oblique' | 'Helvetica-BoldOblique'
 
+/**
+ * A font of the platform, with no file: text no declared file serves, on pages a browser paints (measured by its
+ * canvas). Plain data: the CSS font-family list, the weight and the style.
+ */
+export interface PlatformFont {
+  css: string
+  weight: 400 | 700
+  italic: boolean
+}
+
+export const isPlatformFont = (f: object | string): f is PlatformFont => typeof f === 'object' && 'css' in f
+
 /** a picture's bytes: JPEG and PNG are drawn; another format is skipped by the backend that cannot draw it */
 export interface ImageData {
   bytes: Uint8Array
@@ -61,8 +73,11 @@ export type DrawItem =
       y: number
       /** px */
       size: number
-      /** a font file, or a PDF's own font for text no file serves (then `glyphs` are Windows-1252 codes) */
-      font: Font | StdFont
+      /**
+       * a font file, a PDF's own font for text no file serves (then `glyphs` are Windows-1252 codes), or a font of
+       * the platform (then there is one glyph to a cluster, and `glyphs` is not read)
+       */
+      font: Font | StdFont | PlatformFont
       glyphs: number[]
       /** how far the pen moves after each glyph, px */
       advances: number[]

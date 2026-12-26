@@ -29,7 +29,7 @@ const fileTexts = { file: { menu: 'Files' } }
 | Save (`Ctrl+S`)           | ✓                          | ✓                              | ✓                          |
 | Rename…                   | ✓                          | ✓                              | ✓                          |
 | Download as (native)      | `.docx`                    | `.xlsx`                        | `.pptx`                    |
-| PDF                       | pages as shown             | current sheet, fit to width    | one slide per page         |
+| PDF                       | pages as shown             | current sheet, by page set-up  | one slide per page         |
 | Web page                  | `.html`, images inlined    | `.html`                        | `.html`, images inlined    |
 | Text                      | `.txt`, `.md`              | `.csv`, `.tsv` (current sheet) | `.txt` (incl. notes)       |
 | Document details          | pages, words, characters   | sheets, used range             | slides, slide size         |
@@ -40,7 +40,9 @@ Open converts other formats: `.csv` / `.tsv` → workbook, `.txt` / `.md` / `.ht
 New / Open replace the shown document until the host passes another `src` (unsaved changes are confirmed first; both are hidden during collaboration).
 Rename changes the shown name and the name used by Save / Download (`onRename` receives it); it does not reload the document.
 Document details also lists the file's core properties (title, author, created, modified…).
-PDF goes through the browser print dialog ("Save as PDF"), so text stays selectable. `allowDownload={false}` also hides Download as / Print and blocks `Ctrl+P`.
+PDF goes through the browser print dialog ("Save as PDF"), so text stays selectable.
+A workbook's Print and PDF are the current sheet on the pages its page set-up gives, laid out by the library (see [PDF output](#pdf-output), "Sheets"). Its PDF is downloaded as a `.pdf` file written by the library itself, without the dialog, when font files declared in [`fonts`](#fonts) serve all the text of those pages: declare the files for the families the documents use (or their fallbacks: Carlito for Calibri), with their bold and italic. If some text has no file (or a file may not be embedded, or the text needs a shaping engine, as Arabic, Hebrew, Indic scripts and decomposed accents do), the same pages go to the print dialog, the text drawn by the browser.
+`allowDownload={false}` also hides Download as / Print and blocks `Ctrl+P`.
 A PDF file has a shorter menu: Download as gives the file itself and its plain text, Document details its title, author, pages, page size and producer, and Print prints the file (see [PDF files](#pdf-files)).
 
 ```tsx
@@ -500,7 +502,7 @@ const fonts: FontSource[] = [
 
 - **Which name**: under a fallback's name (`Carlito`), the file is used where the original is not installed, and a machine that has Calibri keeps it. Under the document's own name (`Calibri`), it is used everywhere, before an installed font of that name.
 - **When**: a file is fetched when a document whose text is set in its family is shown (through the fallback list too: a declared `Carlito` is fetched for a document in Calibri), not before. Nothing is fetched when no font is declared. The faces are added to the page's `document.fonts` (the `FontFace` API, no stylesheet) and shared by the viewers on the page that declare the same file; they are removed when no viewer declares them any more.
-- **Layout**: a document is measured and paginated once the fonts it uses are loaded. A file that fails to load is reported to `onError` and in the console, and the text is shown in the next font of its list; one that takes more than 3 s is not waited for any longer: the document is laid out without it, and again when it arrives (the page in view and the caret stay where they are). A font the page provides itself (an `@font-face` of the host page) that arrives late also has the document laid out again. Spreadsheets fit numbers to their columns again; slides are laid out by the browser and follow by themselves. Printing and *Download as PDF* use the same files.
+- **Layout**: a document is measured and paginated once the fonts it uses are loaded. A file that fails to load is reported to `onError` and in the console, and the text is shown in the next font of its list; one that takes more than 3 s is not waited for any longer: the document is laid out without it, and again when it arrives (the page in view and the caret stay where they are). A font the page provides itself (an `@font-face` of the host page) that arrives late also has the document laid out again. Spreadsheets fit numbers to their columns again; slides are laid out by the browser and follow by themselves. Printing and *Download as PDF* use the same files. The viewer also gives the list to its worker (`fonts.set`), so that a workbook's pages on paper, and `pdf` called on the viewer's client, are measured and drawn from them (a viewer without `fonts` leaves the worker's fonts as they are).
 - **Only from the host**: fonts are taken from this list only. A document's font names pick among them, and fonts embedded in a document (`word/fontTable.xml`) are not read.
 
 ### PDF files
@@ -739,6 +741,8 @@ const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG pict
 // a workbook: every sheet shown (default), 'active', or a list; hidden ones only with `hidden: true`
 await doc.call('pdf', { sheets: [0, 2], pages: [0, 1] }) // `pages`: by their place among all the sheets' pages, from 0
 const page = await doc.call('xlsx.svg', 0, 1)          // the second page of sheet 0 (printed alone) as an SVG picture
+// in a browser: the pages to paint or print, or the PDF file when the font files serve all the text
+const out = await doc.call('pages.svg', { sheets: [0], pdf: true })
 
 // without a document: pages of drawing commands, and the backends that paint them
 import { slidePage, slideShare, notesPage, writePdf, pageToSvg, svgItems, FontBook } from '@p10node/office-engine/core'
@@ -758,6 +762,7 @@ const pages = await docxPages(await readDocx(docxDocument), { fonts: new FontBoo
 - **Fonts' licenses**: a font that may not be embedded, or only as bitmaps, has its text set in Helvetica with a warning; one that may not be subset is embedded whole (but a CJK font keyed by CID, whose glyphs are not its characters, is set in Helvetica too). A damaged font file falls back the same way and the rest of the file is written.
 - **Pictures**: JPEG copied as it is, PNG and GIF with their transparency (as a soft mask), SVG as shapes and text. EMF, WMF, TIFF, BMP and WebP are left out with a warning. A picture is unpacked to at most 64 million pixels, an SVG picture draws at most 100,000 elements and 1,000,000 path segments (counted as drawn, references included); one past them, or one that cannot be read, is left out with a warning.
 - **The file**: PDF 1.7, streams packed with the runtime's `CompressionStream`, fonts embedded as subsets with a `ToUnicode` map, links as link annotations, an outline. Pages can carry nested bookmarks (`Page.outline`: `{ title, level, y }`, as a document's headings will) and links to other pages (a link item's `dest: { page, y }`).
+- **Pages a browser paints** (`pages.svg`, the options of `pdf` and `pdf: boolean`): `{ pages: { w, h, svg }[], fonts, platform }`. Each page is an SVG picture to set inline in a page, its text written word by word. Text in a font file is written in the family named for it in `fonts` (`{ family, bytes, weight, italic }`): add each with the `FontFace` API to the document that paints the pages. Text no file serves is measured by the engine's canvas and keeps its characters and font list (`platform`: the families asked for); an engine with no canvas (a server) sets it in Helvetica. With `pdf: true` the answer is `{ pdf: Blob }` instead when every text is in a font file that can be embedded and needs no shaping engine. Pictures hold at most 2,000 pages, with a warning past them. Links are not drawn, and documents still set the text no file serves in Helvetica.
 - **A backend of your own**: the pages `pdf` writes, as plain objects that cross to the main thread (`doc.call('pages', opts)`: text items name their font by an index into `fonts`, each font file given once), for a canvas, a PDF library of your own or a raster renderer; `fromPortable` reads them back as pages `writePdf` and `pageToSvg` take. On an engine that runs where its host does (a server), `engine.pdfBackend = (pages, info) => bytes` writes the file of `pdf` instead of the library's writer, as `engine.readFont` reads its font files.
 
 ```ts

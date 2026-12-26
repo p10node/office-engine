@@ -34,7 +34,7 @@ import { useDocFonts } from '../common/fonts'
 import { htmlToTsv } from './html'
 import { MAX_FIT_ROW } from '../../core/xlsx/rowfit'
 import { fontOf, rotatedHeight, textWidth, wrapHeight } from './measure'
-import { sheetPrintable } from './print'
+import { sheetPaper, sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -473,6 +473,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: () => flushGrid.current(),
     printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str),
+    paper: (pdf, title) => sheetPaper(client, store.indexOf(curId), pdf, title),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
       const s = store.sheet(cur)

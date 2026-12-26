@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { Font, FontBook, subsetFont } from '../src/core/font'
+import { canvasMeasurer, Font, FontBook, subsetFont, type PlatformMeasurer, type PlatformText } from '../src/core/font'
 import { decodeGif, decodePng, jpegInfo } from '../src/core/draw/image'
 import { ellipsePath, parseColor, parsePath, rectPath } from '../src/core/draw/path'
+import { fromPortable, toPortable } from '../src/core/draw/portable'
 import { pageToSvg } from '../src/core/draw/svg'
 import { parseTransform, svgItems } from '../src/core/draw/svg-in'
 import { layoutParagraphs, type ParaSpec, type RunStyle } from '../src/core/draw/text'
@@ -738,5 +739,106 @@ describe('final check: precision, reuse, edges', () => {
     const warnings: string[] = []
     await slidePage({ index: 0, w: 10, h: 10, els: [{ t: 'pic', box: { x: 0, y: 0, w: 5, h: 5 }, target: 'a.png' }] }, { fonts: book(), part: () => Promise.reject(Object.create(null)), onWarning: (w) => warnings.push(w) })
     expect(warnings).toEqual(['A picture could not be read: an error'])
+  })
+})
+
+describe('text no file serves, on a page the platform paints', () => {
+  const style = (over: Partial<RunStyle> = {}): RunStyle => ({ font: 'Test Em', size: 10, color: BLACK, ...over })
+  const para = (runs: ParaSpec['runs']): ParaSpec => ({ runs, align: 'left', marL: 0, indent: 0, before: 0, after: 0, emptySize: 10 })
+  /** every UTF-16 unit that starts a code point is a cluster 10 px wide; a line of 8 + 2 px */
+  const fake = (asked: PlatformText[] = []): PlatformMeasurer => (t) => {
+    asked.push(t)
+    const clusters: number[] = []
+    for (let i = 0; i < t.text.length; i += t.text.codePointAt(i)! > 0xffff ? 2 : 1) clusters.push(i)
+    return Promise.resolve({ clusters, advances: clusters.map(() => 10), ascent: 8, descent: 2 })
+  }
+  const viet = 'Tiếng Việt ờ'
+  const lay = async (measurer: PlatformMeasurer | undefined, width = 1000) => {
+    const missing: string[] = []
+    const out = await layoutParagraphs(book().forPlatform(measurer), [para([{ text: viet, style: style({ font: '"Nothing", sans-serif', bold: true }) }])], width, { onMissing: (f) => missing.push(f) })
+    return { out, missing, items: out.items.filter((i): i is Extract<DrawItem, { t: 'text' }> => i.t === 'text') }
+  }
+
+  test('its own characters in the platform font, at the measured advances, with lines broken by them', async () => {
+    const asked: PlatformText[] = []
+    const { items, missing, out } = await lay(fake(asked), 70)
+    expect(asked[0]).toMatchObject({ text: viet, font: '"Nothing", sans-serif', weight: 700, italic: false })
+    // 10 px a character: "Tiếng " | "Việt ờ"
+    expect(items.map((i) => i.text)).toEqual(['Tiếng ', 'Việt ờ'])
+    expect(items[0].font).toEqual({ css: '"Nothing", sans-serif', weight: 700, italic: false })
+    expect(items[1].advances).toEqual([10, 10, 10, 10, 10, 10])
+    expect(out.width).toBe(60)
+    // not "set in Helvetica"
+    expect(missing).toEqual([])
+  })
+
+  test('without a measurer it is Helvetica, as before', async () => {
+    const { items, missing } = await lay(undefined)
+    expect(items[0].font).toBe('Helvetica-Bold')
+    expect(missing).toEqual(['"Nothing", sans-serif'])
+  })
+
+  test('the view of a book shares its files, and text a file serves stays in the file', async () => {
+    const base = book()
+    const out = await layoutParagraphs(base.forPlatform(fake()), [para([{ text: 'abc', style: style() }])], 100)
+    const same = await layoutParagraphs(base, [para([{ text: 'abc', style: style() }])], 100)
+    expect((out.items[0] as Extract<DrawItem, { t: 'text' }>).font).toBe((same.items[0] as Extract<DrawItem, { t: 'text' }>).font)
+    expect(base.platform).toBeUndefined()
+  })
+
+  test('SVG: a tspan for each word, where the advances put it, in the family, weight and style', () => {
+    const page: Page = { w: 100, h: 20, items: [{ t: 'text', x: 5, y: 15, size: 10, font: { css: '"Arial", sans-serif', weight: 700, italic: true }, glyphs: [0, 0, 0, 0, 0, 0], advances: [10, 10, 4, 4, 10, 10], text: 'ờ<  cd', clusters: [0, 1, 2, 3, 4, 5], fill: BLACK }] }
+    const svg = pageToSvg(page)
+    expect(svg).toContain('font-family="&quot;Arial&quot;, sans-serif" font-size="10" font-weight="bold" font-style="italic"')
+    expect(svg).toContain('<tspan x="5">ờ&lt;</tspan><tspan x="33">cd</tspan></text>')
+  })
+
+  test('SVG: a font file under the family named for it, word by word so that the browser can join a ligature; names of clips take a prefix', async () => {
+    const font = await Font.open(EM)
+    const text: DrawItem = { t: 'text', x: 0, y: 15, size: 10, font, glyphs: [1, 2, 3], advances: [8, 5, 6], text: 'fi a', clusters: [0, 2, 3], fill: BLACK }
+    const page: Page = { w: 100, h: 20, items: [{ t: 'group', clip: rectPath(0, 0, 10, 10), items: [text] }] }
+    const svg = pageToSvg(page, { words: true, fontFamily: () => 'de-pf0', idPrefix: 'p3-' })
+    expect(svg).toContain(`font-family="'de-pf0', sans-serif"`)
+    expect(svg).toContain('<tspan x="0">fi</tspan><tspan x="13">a</tspan>')
+    // one word is written without an element of its own
+    expect(pageToSvg({ ...page, items: [{ ...text, text: 'fi', glyphs: [1], advances: [8], clusters: [0] }] }, { words: true })).toContain('<text x="0" y="15"')
+    // the clip stays: the text reaches past it; one that the text stays inside is left out, with its group
+    const wide: Page = { w: 100, h: 40, items: [{ t: 'group', clip: rectPath(0, 0, 100, 20), items: [text] }] }
+    expect(pageToSvg(wide, { words: true })).not.toContain('<g')
+    expect(pageToSvg(wide)).toContain('clip-path')
+    expect(svg).toContain('<clipPath id="p3-c1">')
+    expect(svg).toContain('clip-path="url(#p3-c1)"')
+    // as before without them: the file's own name, a place for each character
+    expect(pageToSvg(page)).toContain(`<text x="0 0 8 13" y="15" font-family="'Test Em'"`)
+  })
+
+  test('the platform font crosses as it is, and a PDF file writes it in Helvetica with a warning', async () => {
+    const { items } = await lay(fake())
+    const page: Page = { w: 200, h: 50, items }
+    const portable = toPortable([page])
+    expect(portable.fonts).toEqual([])
+    expect(await fromPortable(structuredClone(portable))).toEqual([page])
+    const warnings: string[] = []
+    const pdf = await writePdf([page], { onWarning: (w) => warnings.push(w) })
+    expect(latin1(pdf).startsWith('%PDF')).toBe(true)
+    expect(latin1(pdf)).toContain('/BaseFont/Helvetica-Bold')
+    expect(warnings).toEqual(['Text in a font of the platform ("Nothing", sans-serif) cannot be embedded: it is set in Helvetica'])
+  })
+
+  test('the canvas measurer: graphemes, a word measured by its prefixes (cut at 32), white space one by one, each once', async () => {
+    const measured: string[] = []
+    // (a kerned pair: "AV" is 2 px narrower than A and V)
+    const ctx = { font: '', measureText: (t: string) => (measured.push(t), { width: [...t.replace(/\p{M}/gu, '')].length * 10 - (t.includes('AV') ? 2 : 0), fontBoundingBoxAscent: 9, fontBoundingBoxDescent: 3 }) }
+    const m = canvasMeasurer(ctx)!
+    const one = await m({ text: 'AV e\u0301', font: 'serif', size: 10, weight: 400, italic: false })
+    expect(one).toEqual({ clusters: [0, 1, 2, 3], advances: [10, 8, 10, 10], ascent: 9, descent: 3 })
+    expect(ctx.font).toBe('400 10px serif')
+    const before = measured.length
+    await m({ text: 'AV AV', font: 'serif', size: 10, weight: 400, italic: false })
+    expect(measured.length).toBe(before)
+    const long = await m({ text: 'x'.repeat(100), font: 'serif', size: 10, weight: 400, italic: false })
+    expect(long.advances).toEqual(Array(100).fill(10))
+    expect(Math.max(...measured.map((t) => t.length))).toBe(32)
+    expect(canvasMeasurer()).toBeUndefined()
   })
 })
