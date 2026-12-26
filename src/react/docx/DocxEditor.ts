@@ -556,6 +556,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean; want?: boolean } = {}): void {
     const before = pas.map((pa) => this.para(pa)!)
     if (before.some((b) => !b)) return
+    // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
+    const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1]
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
     if (this.tracking && opts.history !== false && !UNTRACKED.has(opts.label ?? '')) {
       const r = trackEdit(before, next, pas[0], sel, this.input.caret, { k: 'ins', author: this.author(), date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') })
@@ -585,8 +587,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const selBefore = this.input.caret ?? sel
       // same paragraph, not just same address: a collaborator's edit above can bring another paragraph to that address
       const typing = label === 'type' && last?.label === 'type' && pas.length === 1 && next.length === 1 && last.after.length === 1
+      // (a caret moved to another place starts another step, as in Word)
+      const goesOn = end === undefined || end === last?.selAfter.f.o
       // (not one step with typing a collaborator's edit of the paragraph came after: undoing it would take theirs along)
-      if (typing && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
+      if (typing && goesOn && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
         last.after = next
         last.selAfter = sel
         last.t = now
