@@ -67,6 +67,29 @@ describe('color-mix compatibility', () => {
   })
 })
 
+describe('host page inheritance', () => {
+  test('the root resets the text properties a host page can inherit', () => {
+    const lines = block('.de-root').split('\n').map((line) => line.trim())
+    const initial = {
+      direction: 'ltr',
+      'unicode-bidi': 'normal',
+      'letter-spacing': 'normal',
+      'word-spacing': 'normal',
+      'text-transform': 'none',
+      'text-indent': '0',
+      'text-align-last': 'auto',
+      'white-space': 'normal',
+      'word-break': 'normal',
+      hyphens: 'manual',
+      'font-variant': 'normal',
+      'text-shadow': 'none',
+    }
+    for (const [property, value] of Object.entries(initial)) {
+      expect(lines).toContain(`${property}: ${value};`)
+    }
+  })
+})
+
 describe('themeStyle', () => {
   const theme = {
     mode: 'auto' as const,

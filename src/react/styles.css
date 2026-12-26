@@ -137,6 +137,20 @@
   font: var(--de-font-size)/1.4 var(--de-font);
   text-align: left;
   isolation: isolate;
+  /* inherited text properties go back to their initial values, so a host page's text styles do not restyle the
+     document, sheet or slide (its content sets its own); <office-viewer> gets the same, its shadow root holds this sheet */
+  direction: ltr;
+  unicode-bidi: normal;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-transform: none;
+  text-indent: 0;
+  text-align-last: auto;
+  white-space: normal;
+  word-break: normal;
+  hyphens: manual;
+  font-variant: normal;
+  text-shadow: none;
 }
 .de-root *,
 .de-root *::before,
