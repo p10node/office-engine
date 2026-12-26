@@ -6,7 +6,7 @@ import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, namedPdf } from '../filetype'
-import { decodeText, HAS_SOURCE, isMhtml, mayBePlain, mhtmlToHtml, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { decodeText, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
 import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
@@ -130,7 +130,7 @@ export class Engine {
     // a web page saved as one file (MHTML, often named .doc): its HTML
     if (imported === 'html' && text && isMhtml(text)) text = mhtmlToHtml(text)
     // kept for the source view: formats whose text is worth reading next to the document
-    this.plainText = imported && HAS_SOURCE.has(imported) ? text : null
+    this.plainText = imported && HAS_SOURCE.has(imported) && !(imported === 'html' && isExcelHtml(name, source.type)) ? text : null
     // a source file: its language (the host's hint, else its name, else its type) and its bytes, saved as they are when not edited
     const hint = params.language?.trim()
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
@@ -140,7 +140,7 @@ export class Engine {
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language)))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type)))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {

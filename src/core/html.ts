@@ -405,6 +405,127 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout = false): Pasted
   )
 }
 
+export interface HtmlSheetMerge {
+  r0: number
+  c0: number
+  r1: number
+  c1: number
+}
+
+export interface HtmlSheet {
+  name?: string
+  rows: string[][]
+  merges: HtmlSheetMerge[]
+}
+
+/** plain text of an HTML subtree (cell, caption, or fallback body), keeping <br> and block breaks as newlines */
+function plainCellText(root: HNode): string {
+  const parts: string[] = []
+  const walk = (n: HNode, depth: number) => {
+    if (depth > MAX_HTML_DEPTH) return
+    if (n.nodeType === 3) {
+      if (n.textContent) parts.push(n.textContent)
+      return
+    }
+    if (n.nodeType !== 1) return
+    const tag = (n as HElement).tagName
+    if (SKIP.has(tag)) return
+    if (tag === 'BR') {
+      parts.push('\n')
+      return
+    }
+    if (tag === 'TR') {
+      if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
+      let firstCell = true
+      for (const k of Array.from(n.childNodes)) {
+        if (k.nodeType === 1 && ((k as HElement).tagName === 'TD' || (k as HElement).tagName === 'TH')) {
+          if (!firstCell) parts.push('\t')
+          firstCell = false
+          for (const child of Array.from(k.childNodes)) walk(child, depth + 2)
+        } else if (k.nodeType !== 3 || k.textContent?.trim()) {
+          walk(k, depth + 1)
+        }
+      }
+      if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
+      return
+    }
+    const block = BLOCK.has(tag)
+    if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
+    for (const k of Array.from(n.childNodes)) walk(k, depth + 1)
+    if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
+  }
+  for (const k of Array.from(root.childNodes)) walk(k, 0)
+  return parts
+    .join('')
+    .replace(/[ \r\f\u00a0]+/g, ' ')
+    .replace(/ *\t */g, '\t')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n+/g, '\n')
+    .trim()
+}
+
+/** Extracts top-level HTML tables into spreadsheet sheets (one sheet per <table>, with colspan/rowspan merges). */
+export function htmlToSheets(html: string): HtmlSheet[] {
+  const root = parseHtml(html)
+  const tables: HElement[] = []
+  const findTables = (n: HNode, depth: number) => {
+    if (depth > MAX_HTML_DEPTH) return
+    for (const k of Array.from(n.childNodes)) {
+      if (k.nodeType !== 1) continue
+      const el = k as HElement
+      if (SKIP.has(el.tagName)) continue
+      if (el.tagName === 'TABLE') {
+        // unwrap single-column layout wrapper tables so inner data tables become proper sheets
+        if (laysOut(el)) findTables(el, depth + 1)
+        else tables.push(el)
+      } else {
+        findTables(el, depth + 1)
+      }
+    }
+  }
+  findTables(root, 0)
+  if (!tables.length) {
+    const lines = plainCellText(root).split('\n').filter(Boolean)
+    return [{ rows: lines.map((l) => [l]), merges: [] }]
+  }
+  return tables.map((table) => {
+    const caption = Array.from(table.childNodes).find((k): k is HElement => k.nodeType === 1 && (k as HElement).tagName === 'CAPTION')
+    const name = (caption ? plainCellText(caption) : table.getAttribute('data-sheet-name') ?? table.getAttribute('title') ?? '').trim() || undefined
+    const trs = tableRows(table)
+    const rows: string[][] = []
+    const merges: HtmlSheetMerge[] = []
+    // exclusive row index until which column c is covered by a rowspan from above
+    const coveredUntil: number[] = []
+    trs.forEach((tr, r) => {
+      const row: string[] = []
+      let c = 0
+      const skipCovered = () => {
+        while ((coveredUntil[c] ?? 0) > r) {
+          row[c] = ''
+          c++
+        }
+      }
+      for (const td of cellsOf(tr)) {
+        skipCovered()
+        const wantAcross = Math.max(1, Math.min(100, parseInt(td.getAttribute('colspan') ?? '1', 10) || 1))
+        // stop before any column already covered by a rowspan above so emitted merges never overlap
+        let across = 1
+        while (across < wantAcross && !((coveredUntil[c + across] ?? 0) > r)) across++
+        const wantDown = Math.max(1, Math.min(10_000, parseInt(td.getAttribute('rowspan') ?? '1', 10) || 1))
+        const down = Math.min(wantDown, trs.length - r)
+        row[c] = plainCellText(td)
+        for (let i = 1; i < across; i++) row[c + i] = ''
+        if (down > 1) for (let i = 0; i < across; i++) coveredUntil[c + i] = r + down
+        if (across > 1 || down > 1) merges.push({ r0: r, c0: c, r1: r + down - 1, c1: c + across - 1 })
+        c += across
+      }
+      skipCovered()
+      rows.push(row)
+    })
+    return { ...(name ? { name } : {}), rows, merges }
+  })
+}
+
 // ---------------------------------------------------------------- DOM-free parser (worker)
 
 interface LElement extends HElement {

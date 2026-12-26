@@ -179,12 +179,15 @@ const RAW = /inflate|zlib|Trailing junk|unexpected end of file|TypeError|end of 
 describe('P3-029 / N3-005: a file that is not what its name says', () => {
   const table = '<html><body><table><tr><td>Name</td><td>Amount</td></tr><tr><td>Café</td><td>12.5</td></tr></table></body></html>'
 
-  test('a web page named .xls / .doc opens as a web page', async () => {
-    for (const name of ['report.xls', 'report.doc', 'report.xlt']) {
+  test('a web page named .xls / .xlt opens as a workbook, .doc as a document', async () => {
+    for (const name of ['report.xls', 'report.xlt']) {
       const { info } = await openAs(table, name)
       expect(info.imported).toBe('html')
-      expect(info.kind).toBe('docx')
+      expect(info.kind).toBe('xlsx')
     }
+    const { info } = await openAs(table, 'report.doc')
+    expect(info.imported).toBe('html')
+    expect(info.kind).toBe('docx')
   })
 
   test('CSV and TSV named .xls open as a sheet, text named .doc as a document', async () => {

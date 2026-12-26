@@ -166,6 +166,135 @@ describe('plain sources open as Office files', () => {
     expect(info.kind).toBe('xlsx')
     expect(info.imported).toBeUndefined()
   })
+
+  test('HTML table saved as .xls or served with Excel MIME opens as a workbook', async () => {
+    const html = '<html><body><table><tr><th>Name</th><th>Qty</th></tr><tr><td>Alpha</td><td>1234.5</td></tr></table></body></html>'
+    const byName = await open(enc(html), 'export.xls')
+    expect(byName.info).toMatchObject({ kind: 'xlsx', imported: 'html', name: 'export.xls' })
+    expect(byName.info.xlsx!.sheets.map((s) => s.name)).toEqual(['export'])
+    expect(await cells(byName.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+    // number recognition keeps Qty numeric in the generated sheet
+    const saved = (await byName.engine.call('save', [])) as Blob
+    const again = await open(saved)
+    expect(again.info.kind).toBe('xlsx')
+    expect(await cells(again.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+
+    // served with Excel MIME type and no extension
+    const byMime = await open(new Blob([html], { type: 'application/vnd.ms-excel' }))
+    expect(byMime.info).toMatchObject({ kind: 'xlsx', imported: 'html' })
+    expect(await cells(byMime.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+
+    // bare <table> (including larger than the 4 KB sniff head)
+    const bigBare = '<table><tr><th>K</th><th>V</th></tr>' + '<tr><td>row</td><td>42</td></tr>'.repeat(200) + '</table>'
+    const bare = await open(enc(bigBare), 'bare.xls')
+    expect(bare.info).toMatchObject({ kind: 'xlsx', imported: 'html' })
+    expect((await cells(bare.engine)).slice(0, 2)).toEqual([
+      ['K', 'V'],
+      ['row', '42'],
+    ])
+
+    // multiple tables become multiple sheets, and colspan/rowspan become merged cells
+    const multi =
+      '<table><caption>Summary</caption><tr><th colspan="2">Totals</th></tr><tr><td rowspan="2">North</td><td>10</td></tr><tr><td>20</td></tr></table>' +
+      '<table><tr><td>Second</td><td>99</td></tr></table>'
+    const wb = await open(enc(multi), 'report.xls')
+    expect(wb.info.kind).toBe('xlsx')
+    expect(wb.info.xlsx!.sheets.map((s) => s.name)).toEqual(['Summary', 'Sheet2'])
+    await wb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const block0: any = await wb.engine.call('xlsx.block', [0, 0, 10])
+    expect(block0.rows.map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([
+      ['Totals'],
+      ['North', '10'],
+      ['20'],
+    ])
+    const progress0 = wb.events.filter((e) => e.event === 'xlsx:progress' && e.data.merges).at(-1)
+    expect(progress0?.data.merges).toEqual([
+      { r0: 0, c0: 0, r1: 0, c1: 1 },
+      { r0: 1, c0: 0, r1: 2, c1: 0 },
+    ])
+    await wb.engine.call('xlsx.load', [1])
+    await sleep(50)
+    const block1: any = await wb.engine.call('xlsx.block', [1, 0, 10])
+    expect(block1.rows.map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([['Second', '99']])
+
+    // malformed overlapping rowspan + colspan never emits overlapping merges
+    const overlap = await open(enc('<table><tr><td>a</td><td rowspan="2">b</td></tr><tr><td colspan="2">c</td></tr></table>'), 'overlap.xls')
+    await overlap.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const overlapProgress = overlap.events.filter((e) => e.event === 'xlsx:progress' && e.data.merges).at(-1)
+    expect(overlapProgress?.data.merges).toEqual([{ r0: 0, c0: 1, r1: 1, c1: 1 }])
+
+    // HTML named .doc still opens as a document, and HTML named .xlsx is still refused
+    expect((await open(enc(html), 'page.doc')).info).toMatchObject({ kind: 'docx', imported: 'html' })
+    await expect(open(enc(html), 'page.xlsx')).rejects.toThrow(/web page/)
+  })
+
+  test('HTML .xls handles short rows under rowspans and nested tables', async () => {
+    // short row under a rowspan does not leak coverage into the following row
+    const shortRowHtml =
+      '<table><tr><td>a</td><td>b</td><td rowspan="2">c</td></tr><tr><td>x</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>'
+    const shortWb = await open(enc(shortRowHtml), 'short-row.xls')
+    await shortWb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const shortBlock: any = await shortWb.engine.call('xlsx.block', [0, 0, 10])
+    expect(shortBlock.rows.map((r: any) => r.cells.map((c: any) => [c[0], c[1]]))).toEqual([
+      [
+        [0, 'a'],
+        [1, 'b'],
+        [2, 'c'],
+      ],
+      [[0, 'x']],
+      [
+        [0, '1'],
+        [1, '2'],
+        [2, '3'],
+      ],
+    ])
+
+    // empty row under mixed rowspans advances every active span
+    const emptyRowHtml =
+      '<table><tr><td rowspan="3">a</td><td>b</td><td rowspan="2">c</td></tr><tr></tr><tr><td>1</td><td>2</td></tr></table>'
+    const emptyWb = await open(enc(emptyRowHtml), 'empty-row.xls')
+    await emptyWb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const emptyBlock: any = await emptyWb.engine.call('xlsx.block', [0, 0, 10])
+    expect(emptyBlock.rows.map((r: any) => r.cells.map((c: any) => [c[0], c[1]]))).toEqual([
+      [
+        [0, 'a'],
+        [1, 'b'],
+        [2, 'c'],
+      ],
+      [
+        [1, '1'],
+        [2, '2'],
+      ],
+    ])
+
+    // single-column layout table wrapping a data table unwraps the inner table into columns
+    const layoutHtml =
+      '<table><tr><td><table><tr><th>Name</th><th>Qty</th></tr><tr><td>Alpha</td><td>12</td></tr></table></td></tr></table>'
+    const layoutWb = await open(enc(layoutHtml), 'layout.xls')
+    expect(await cells(layoutWb.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '12'],
+    ])
+
+    // nested table inside a multi-column cell keeps tab/newline separators (compact and indented)
+    const nestedHtml =
+      '<table><tr><td>Order 1</td><td><table>\n  <tr>\n    <td>Name</td>\n    <td>Qty</td>\n  </tr>\n  <tr>\n    <td>Alpha</td>\n    <td>12</td>\n  </tr>\n</table></td></tr></table>'
+    const nestedWb = await open(enc(nestedHtml), 'nested.xls')
+    expect(await cells(nestedWb.engine)).toEqual([['Order 1', 'Name\tQty\nAlpha\t12']])
+  })
 })
 
 describe('large plain documents', () => {
