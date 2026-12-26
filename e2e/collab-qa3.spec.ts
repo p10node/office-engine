@@ -1,6 +1,7 @@
 /** QA round 3, collaboration in the browser: text being typed in a slide while a collaborator changes the slide list */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { book } from '../test/xlsx-builder'
 import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -223,6 +224,81 @@ describe('QA 3: the sheet list changed by a collaborator (#429)', () => {
     expect(await tabs(a)).toEqual(['Sales', 'Sheet4', 'Notes', 'Data'])
     expect(await current(a)).toBe('Notes')
     expect(await a.shown('B5')).toBe('')
+    expect(a.errors).toEqual([])
+  })
+
+  /** two in a room with a sheet of wrapped rows, Ann scrolled down it; `setup`: run on her page before it loads */
+  async function wrappedRoom(setup?: (v: Viewer) => Promise<unknown>) {
+    const styles =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf/><xf><alignment wrapText="1"/></xf></cellXfs></styleSheet>'
+    const data = Array.from({ length: 200 }, (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" s="1" t="inlineStr"><is><t>n${i + 1} a text long enough to take several lines of its column</t></is></c></row>`).join('')
+    const id = 'qa3-' + Math.random().toString(36).slice(2, 8)
+    await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: await (await book({ sheets: [{ name: 'W', rows: data }], styles })).arrayBuffer(), headers: { 'X-File-Name': 'wrapped.xlsx' } })
+    const a = await viewer({ src: `${HTTP}/rooms/${id}/file?seq=0`, name: 'wrapped.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true }, { setup })
+    const b = await join(id, 'Bob', 'wrapped.xlsx')
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    const g = (await a.page.locator('.de-grid').boundingBox())!
+    await a.page.mouse.move(g.x + 300, g.y + 300)
+    for (let i = 0; i < 15; i++) {
+      await a.page.mouse.wheel(0, 300)
+      await a.page.waitForTimeout(80)
+    }
+    await a.page.waitForTimeout(800)
+    /** the first cell that starts in view, and where */
+    const top = () =>
+      a.page.evaluate(() => {
+        const g = document.querySelector('.de-grid')!.getBoundingClientRect()
+        const cells = [...document.querySelectorAll<HTMLElement>('.de-cell')].map((e) => ({ t: e.textContent!.split(' ')[0], y: Math.round(e.getBoundingClientRect().top - g.top) }))
+        return cells.filter((c) => c.y > 30).sort((x, y) => x.y - y.y)[0]
+      })
+    return { a, b, top }
+  }
+  /** Bob inserts a row above all that Ann sees */
+  const insert = async (b: Viewer) => {
+    await b.clickCell('A3')
+    await b.pick('Insert, delete or hide rows & columns', 'Insert row above')
+  }
+
+  test('rows fitted to wrapped text: a row a collaborator inserts above the view does not move what is read (#178)', async () => {
+    const { a, b, top } = await wrappedRoom()
+    const before = await top()
+    await insert(b)
+    await a.page.waitForTimeout(1500)
+    expect(await top()).toEqual(before)
+    expect(a.errors).toEqual([])
+    expect(b.errors).toEqual([])
+  })
+
+  test('a second row inserted before the rows of the first are read does not move it either (#178)', async () => {
+    type Held = { __hold?: boolean; __held: (() => void)[] }
+    const { a, b, top } = await wrappedRoom((v) =>
+      v.page.addInitScript(() => {
+        // Ann's requests for rows are kept back on demand
+        const w = window as unknown as Held
+        w.__held = []
+        const post = Worker.prototype.postMessage
+        Worker.prototype.postMessage = function (this: Worker, message: { method?: string }, ...rest: unknown[]) {
+          const send = () => (post as (...x: unknown[]) => void).call(this, message, ...rest)
+          if (w.__hold && message?.method === 'xlsx.block') w.__held.push(send)
+          else send()
+        } as typeof post
+      }),
+    )
+    const before = await top()
+    await a.page.evaluate(() => ((window as unknown as Held).__hold = true))
+    await insert(b)
+    await a.page.waitForTimeout(1000)
+    await insert(b)
+    await a.page.waitForTimeout(1000)
+    expect(await a.page.evaluate(() => (window as unknown as Held).__held.length)).toBeGreaterThan(0)
+    await a.page.evaluate(() => {
+      const w = window as unknown as Held
+      w.__hold = false
+      for (const send of w.__held.splice(0)) send()
+    })
+    await a.page.waitForTimeout(1500)
+    expect(await top()).toEqual(before)
     expect(a.errors).toEqual([])
   })
 })

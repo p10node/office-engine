@@ -22,6 +22,7 @@ import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { rowKeepsHeight } from './rowfit'
 import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
@@ -244,6 +245,8 @@ export class SheetData implements MarkHolder {
   colInfo: ColInfo[] = []
   defaultColW = 64
   defaultRowH = 20
+  /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
+  customRowH = false
   frozen = { rows: 0, cols: 0 }
   gridLines = true
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
@@ -456,6 +459,7 @@ class SheetHandler implements SaxHandler {
       case 'sheetFormatPr': {
         const h = ooxmlNumber(a.defaultRowHeight, 0, MAX_ROW_HEIGHT_PT)
         if (h) this.d.defaultRowH = Math.max(1, Math.round((h * 4) / 3))
+        this.d.customRowH = a.customHeight === '1' || a.customHeight === 'true'
         const w = ooxmlNumber(a.defaultColWidth, 0, MAX_COL_WIDTH)
         const base = ooxmlInt(a.baseColWidth, 0, MAX_COL_WIDTH)
         if (w) this.d.defaultColW = Math.max(1, Math.round(w * 7))
@@ -1218,11 +1222,12 @@ export class XlsxWorkbook {
             cells.push([c, '', s, 0])
         }
       }
-      rows.push(own ? { r, cells, s: own } : { r, cells })
+      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
+      rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
-    return { sheet, r0, r1, rows, complete: d.done || r1 <= known }
+    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}) }
   }
 
   /**

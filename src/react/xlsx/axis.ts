@@ -1,6 +1,8 @@
 /** Variable-size axis (rows or columns): default size + sparse overrides, O(log n) lookups. */
 export class Axis {
   count = 0
+  /** how many sizes were set: what was found from the sizes is found again when it moves on */
+  version = 0
   private custom = new Map<number, number>()
   private keys: number[] = []
   private cum: number[] = [] // cumulative delta (size - def) up to and including keys[i]
@@ -9,6 +11,7 @@ export class Axis {
   constructor(public def: number) {}
 
   set(i: number, size: number) {
+    this.version++
     if (size === this.def) this.custom.delete(i)
     else this.custom.set(i, size)
     this.dirty = true

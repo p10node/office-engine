@@ -8,6 +8,7 @@ import type { DrawItem, Page } from '../src/core/draw/types'
 import { MAX_COL, MAX_ROWS } from '../src/core/xlsx/limits'
 import { hfFor, nameAreas, pageSetup, pageSize, parseHeaderFooter, printNames } from '../src/core/xlsx/pagesetup'
 import { MergeIndex, SheetDrawer, workbookPages } from '../src/core/xlsx/draw'
+import { cellAsks, oneLineAt } from '../src/core/xlsx/rowfit'
 import { FontBook } from '../src/core/font/book'
 import { Engine } from '../src/core/worker/engine'
 import { parseXml } from '../src/core/xml'
@@ -285,6 +286,81 @@ describe('cells drawn as the grid draws them', () => {
     expect(colors(gpaths, 'stroke')).toContain('166,166,166')
     const words = texts(grid.page).map((t) => t.text)
     for (const w of ['A', 'B', 'E', '1', '3', '10']) expect(words).toContain(w)
+  })
+
+  test('a row without a height is as high as its wrapped text; a row with a height and a merged cell are left as they are', async () => {
+    const long = 'Taxi from the airport to the customer office and back again'
+    const rows =
+      row(1, ['top']) +
+      row(2, [{ s: S.wrap, v: long }]) +
+      row(3, [{ s: S.wrap, v: 'One\nTwo\nThree' }]) +
+      row(4, ['No wrap\nwith a break']) +
+      // grown for its 16 pt font when read, and then for its two lines
+      row(5, [{ s: S.bigWrap, v: 'Big\nfont' }]) +
+      row(6, [{ s: S.wrap, v: 'stored height keeps it' }], ' ht="15"') +
+      row(7, [{ s: S.wrap, v: 'merged cells ask for nothing' }]) +
+      row(8, ['end'])
+    const { wb } = await open([{ name: 'W', rows, head: '<cols><col min="1" max="1" width="20" customWidth="1"/></cols>', tail: '<mergeCells count="1"><mergeCell ref="A7:B7"/></mergeCells>' }])
+    const { pages } = await workbookPages(wb, [0], opts())
+    // the clip of each cell's text: its box, top and height
+    const boxes: { text: string; top: number; h: number; base: number }[] = []
+    const walk = (items: DrawItem[], m: number[] = [0, 0], clip?: { top: number; h: number }) => {
+      for (const it of items) {
+        if (it.t === 'group') {
+          const t = [m[0] + (it.transform?.[4] ?? 0), m[1] + (it.transform?.[5] ?? 0)]
+          const c = it.clip as { x: number; y: number }[] | undefined
+          walk(it.items, t, c ? { top: m[1] + c[0].y, h: c[2].y - c[0].y } : clip)
+        } else if (it.t === 'text' && clip) boxes.push({ text: it.text, ...clip, base: m[1] + it.y })
+      }
+    }
+    walk(pages[0].items)
+    const box = (part: string) => boxes.find((b) => b.text.includes(part))!
+    // every line of a wrapped cell is inside its row
+    const fitted = new Set(['top', 'Taxi', 'One', 'No wrap', 'Big'].map((t) => box(t).top))
+    for (const b of boxes.filter((b) => fitted.has(b.top))) {
+      expect(b.base).toBeLessThan(b.top + b.h)
+      expect(b.base - 12).toBeGreaterThanOrEqual(b.top)
+    }
+    // lines of 1.2 of the font and 1 px
+    expect(box('Taxi').h).toBeGreaterThanOrEqual(4 * 17.6 + 1)
+    expect(box('One').h).toBe(Math.ceil(3 * 17.6) + 1)
+    expect(box('No wrap').h).toBe(20)
+    expect(boxes.filter((b) => b.text.includes('wrap')).map((b) => b.text).join('')).toContain('No wrapwith a break')
+    expect(box('Big').h).toBe(Math.ceil(2 * 1.2 * (16 * 4) / 3) + 1)
+    expect(box('stored').h).toBe(20)
+    expect(box('merged').h).toBe(20)
+  })
+
+  /** where the text `below` starts under the top margin, px */
+  const startOf = async (sheet: PrintSheet, below: string) => {
+    const { wb } = await open([sheet])
+    const { pages } = await workbookPages(wb, [0], opts())
+    return texts(pages[0]).find((t) => t.text === below)!.y - 0.75 * 96
+  }
+
+  test('a turned heading merged across columns grows its row, one merged over rows does not', async () => {
+    const rows = row(1, [{ s: S.up, v: 'abcdefghij' }]) + row(2, ['x'])
+    // ten letters of 14.667 px turned a quarter, and 3 of padding
+    expect(await startOf({ name: 'T', rows, tail: '<mergeCells count="1"><mergeCell ref="A1:B1"/></mergeCells>' }, 'x')).toBeGreaterThan(150)
+    // over two rows: the first stays 20 px, and x (in B2) starts under it
+    expect(await startOf({ name: 'T', rows: row(1, [{ s: S.up, v: 'abcdefghij' }]) + row(2, [null, 'x']), tail: '<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>' }, 'x')).toBeLessThan(45)
+  })
+
+  test('a sheet whose default row height was set by hand: its rows are not fitted to wrapped text, as they are to turned text', async () => {
+    const wrapped = row(1, [{ s: S.wrap, v: 'a\nb\nc' }]) + row(2, ['x'])
+    const head = (custom: string) => `<sheetFormatPr defaultRowHeight="15"${custom}/>`
+    const free = await startOf({ name: 'F', rows: wrapped, head: head('') }, 'x')
+    const set = await startOf({ name: 'F', rows: wrapped, head: head(' customHeight="1"') }, 'x')
+    expect(Math.round(free - set)).toBe(54 - 20)
+    const turned = row(1, [{ s: S.up, v: 'abcdefghij' }]) + row(2, ['x'])
+    expect(await startOf({ name: 'F', rows: turned, head: head(' customHeight="1"') }, 'x')).toBeGreaterThan(150)
+  })
+
+  test('the rule: which cells ask their row for height, and where a character stands in a text on one line', () => {
+    const merge = (r1: number, c1: number) => ({ r0: 0, c0: 0, r1, c1 })
+    expect([cellAsks('wrapped', undefined, false), cellAsks('wrapped', merge(0, 1), false), cellAsks('wrapped', undefined, true)]).toEqual([true, false, false])
+    expect([cellAsks('turned', undefined, true), cellAsks('turned', merge(0, 1), false), cellAsks('turned', merge(1, 0), false)]).toEqual([true, true, false])
+    expect([oneLineAt('ab\r\ncd', 1), oneLineAt('ab\r\ncd', 4), oneLineAt('a\nb\nc', 4)]).toEqual([1, 2, 2])
   })
 
   test('wrapped, shrunk, turned and stacked text', async () => {

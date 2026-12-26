@@ -115,6 +115,8 @@ export interface RowOut {
   cells: CellOut[]
   /** the format (style index) of the row itself, when it has one: what its places without a cell show */
   s?: number
+  /** the row's height is the file's, or it is hidden: the view does not fit it to its text (`rowfit.ts`) */
+  fixed?: boolean
 }
 
 export interface BlockOut {
@@ -123,6 +125,8 @@ export interface BlockOut {
   r1: number
   rows: RowOut[]
   complete: boolean
+  /** the sheet's default row height was set by hand: its rows are not fitted to wrapped text (`rowfit.ts`) */
+  setRows?: boolean
 }
 
 export interface CellDetail {

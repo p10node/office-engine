@@ -32,6 +32,7 @@ export const S = {
   thick: 17,
   tiltWrap: 18,
   thinRed: 19,
+  bigWrap: 20,
 } as const
 
 /** fonts, fills, borders and the cell formats of `S` */
@@ -46,7 +47,7 @@ export const STYLES =
   '<border diagonalUp="1"><diagonal style="thin"><color rgb="FF000000"/></diagonal></border>' +
   '<border><left style="thick"><color rgb="FFC00000"/></left><right style="thick"><color rgb="FFC00000"/></right><top style="thick"><color rgb="FFC00000"/></top><bottom style="thick"><color rgb="FFC00000"/></bottom></border>' +
   '<border><left style="thin"><color rgb="FFC00000"/></left><right style="thin"><color rgb="FFC00000"/></right><top style="thin"><color rgb="FFC00000"/></top><bottom style="thin"><color rgb="FFC00000"/></bottom></border></borders>' +
-  '<cellXfs count="20"><xf/>' +
+  '<cellXfs count="21"><xf/>' +
   '<xf fontId="1" fillId="3" borderId="1"><alignment horizontal="center"/></xf>' +
   '<xf borderId="1"/>' +
   '<xf numFmtId="164" borderId="1"/>' +
@@ -66,6 +67,7 @@ export const STYLES =
   '<xf borderId="5"/>' +
   '<xf><alignment textRotation="45" wrapText="1"/></xf>' +
   '<xf borderId="6"/>' +
+  '<xf fontId="2"><alignment wrapText="1"/></xf>' +
   '</cellXfs></styleSheet>'
 
 /** a 2 × 2 RGB PNG (red, green / blue, white) */

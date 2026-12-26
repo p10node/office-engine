@@ -1190,6 +1190,273 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     expect(v.errors).toEqual([])
   })
 
+  const WRAP =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+    '<fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="2"><xf/><xf><alignment wrapText="1"/></xf></cellXfs></styleSheet>'
+  /** a workbook with column A 20 characters wide and rows that say no height */
+  async function wrapped(data: string) {
+    const blob = await book({ sheets: [{ name: 'W', rows: data, head: '<cols><col min="1" max="1" width="20" customWidth="1"/></cols>' }], styles: WRAP })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'wrapped.xlsx', editable: true, onSave: true })
+    await v.page.locator('.de-cell').first().waitFor()
+    return v
+  }
+  const text = (r: number, v: string, s = 1, attrs = '') => `<row r="${r}"${attrs}><c r="A${r}" s="${s}" t="inlineStr"><is><t>${v}</t></is></c></row>`
+
+  test('a row without a height is as high as its wrapped text when the file opens (#178)', async () => {
+    const long = 'Taxi from the airport to the customer office and back again'
+    const v = await wrapped(text(2, long) + text(3, 'Line one\nLine two\nLine three') + text(4, 'No wrap\nwith a break', 0) + text(5, long, 1, ' ht="15"') + text(6, 'x'.repeat(60)))
+    await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 20)
+    const look = (start: string) =>
+      v.page.evaluate((t) => {
+        const cell = [...document.querySelectorAll<HTMLElement>('.de-cell')].find((c) => c.textContent!.startsWith(t))!
+        const c = cell.getBoundingClientRect()
+        const s = cell.querySelector('span')!.getBoundingClientRect()
+        return { h: c.height, textH: s.height, above: c.top - s.top, below: s.bottom - c.bottom, wider: s.width - c.width, text: cell.textContent }
+      }, start)
+    for (const t of ['Taxi', 'Line one', 'No wrap', 'xxx']) {
+      const x = await look(t)
+      if (t === 'Taxi' && x.h === 20) continue // (the second such cell has a height of its own)
+      expect(x.above).toBeLessThanOrEqual(0.5)
+      expect(x.below).toBeLessThanOrEqual(0.5)
+      expect(x.wider).toBeLessThanOrEqual(0.5)
+    }
+    const height = async (r: number) => (await v.page.locator(`[data-row="${r - 1}"]`).boundingBox())!.height
+    expect(await height(2)).toBeGreaterThanOrEqual(70)
+    expect(await height(3)).toBeGreaterThanOrEqual(53)
+    expect(await height(4)).toBe(20)
+    expect((await look('No wrap')).text).toBe('No wrapwith a break')
+    expect((await look('No wrap')).textH).toBeLessThan(20)
+    // a height the file says stays
+    expect(await height(5)).toBe(20)
+    // a word with no space breaks in its cell, as on paper
+    expect(await height(6)).toBeGreaterThanOrEqual(53)
+    // nothing is written: the file still leaves the heights to who opens it
+    await v.typeCell('C1', '1')
+    const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+    expect(xml).toMatch(/<row r="2"(?![^>]* ht=)[^>]*>/)
+    // a text taken out: the row is low again
+    await v.clickCell('A3')
+    await v.page.keyboard.press('Delete')
+    await v.page.waitForFunction(() => document.querySelector('[data-row="2"]')!.getBoundingClientRect().height === 20)
+    expect(v.errors).toEqual([])
+  })
+
+  test('rows fitted above the view do not move it, and a cell gone to far away stays in view (#178)', async () => {
+    const long = 'Taxi from the airport to the customer office and back again'
+    const v = await wrapped(Array.from({ length: 300 }, (_, i) => text(i + 1, `${i + 1} ${long}`)).join(''))
+    const grid = v.page.locator('.de-grid')
+    const settle = () => v.page.waitForTimeout(300)
+    await v.page.waitForFunction(() => document.querySelector('[data-row="0"]')!.getBoundingClientRect().height > 20)
+    await grid.evaluate((e) => (e.scrollTop = 8_000))
+    await settle()
+    /** where the row headers are, by row */
+    const places = () => v.page.evaluate(() => Object.fromEntries([...document.querySelectorAll<HTMLElement>('.de-head-r')].map((e) => [e.dataset.row!, e.getBoundingClientRect().top])))
+    const b = (await grid.boundingBox())!
+    await v.page.mouse.move(b.x + 200, b.y + 200)
+    for (let i = 0; i < 12; i++) {
+      const before = await places()
+      await v.page.mouse.wheel(0, -300)
+      await settle()
+      const after = await places()
+      const both = Object.keys(before).filter((r) => r in after)
+      // the rows still in view have moved down by what was scrolled, no more
+      expect(both.length).toBeGreaterThan(3)
+      for (const r of both) expect(Math.abs(after[r] - before[r] - 300)).toBeLessThan(2)
+    }
+    // Ctrl+End: the last cell is in view once its neighbours are read and fitted
+    await v.page.mouse.click(b.x + 200, b.y + 200)
+    await v.page.keyboard.press('ControlOrMeta+End')
+    await settle()
+    await settle()
+    const seen = await v.page.evaluate(() => {
+      const g = document.querySelector('.de-grid')!.getBoundingClientRect()
+      const s = document.querySelector('.de-sel')?.getBoundingClientRect()
+      return s && { top: s.top - g.top, bottom: g.bottom - s.bottom }
+    })
+    expect(seen).toBeDefined()
+    expect(seen!.top).toBeGreaterThanOrEqual(0)
+    expect(seen!.bottom).toBeGreaterThanOrEqual(-1)
+    expect(v.errors).toEqual([])
+  })
+
+  const ALL =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><sz val="24"/><name val="Calibri"/></font></fonts>' +
+    '<fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellXfs count="4"><xf/><xf><alignment wrapText="1"/></xf><xf fontId="1"/><xf><alignment textRotation="90"/></xf></cellXfs></styleSheet>'
+  /** a workbook of these rows, given to an editable viewer as bytes (a large one does not fit in an address) */
+  async function sheetOf(data: string, extra: { head?: string; tail?: string } = {}) {
+    const blob = await book({ sheets: [{ name: 'W', rows: data, ...extra }], styles: ALL })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ editable: true, onSave: true }, { wait: false })
+    await v.page.waitForFunction(() => !!window.__setProps)
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'w.xlsx' }), b64)
+    await v.page.locator('.de-cell').first().waitFor()
+    return v
+  }
+  const at = (ref: string, v: string, s = 0) => `<c r="${ref}" s="${s}" t="inlineStr"><is><t>${v}</t></is></c>`
+  const line = (r: number, cells: string, attrs = '') => `<row r="${r}"${attrs}>${cells}</row>`
+  const rowHeight = async (v: Viewer, r: number) => (await v.page.locator(`[data-row="${r - 1}"]`).boundingBox())!.height
+  const savedRow = async (v: Viewer, r: number) => (await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')).match(new RegExp(`<row r="${r}"[^>]*>`))![0]
+
+  test('a row is measured once: a key press that brings no new row measures nothing (#178)', async () => {
+    const col = (c: number) => (c < 26 ? '' : String.fromCharCode(64 + Math.floor(c / 26))) + String.fromCharCode(65 + (c % 26))
+    const v = await sheetOf(Array.from({ length: 80 }, (_, r) => line(r + 1, Array.from({ length: 400 }, (_, c) => at(`${col(c)}${r + 1}`, `item ${r}-${c} ok`, 1)).join(''))).join(''))
+    await v.page.waitForFunction(() => document.querySelector('[data-row="0"]')!.getBoundingClientRect().height > 20)
+    await v.clickCell('A1')
+    await v.page.waitForTimeout(1000)
+    // every element the view puts in the page to measure text, and those inside it
+    await v.page.evaluate(() => {
+      const w = window as unknown as { __measured: number }
+      w.__measured = 0
+      const append = document.body.appendChild.bind(document.body)
+      document.body.appendChild = <T extends Node>(n: T) => {
+        const el = n as unknown as HTMLElement
+        if (el.style?.visibility === 'hidden') w.__measured += Math.max(1, el.childElementCount)
+        return append(n) as T
+      }
+    })
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp']) {
+      await v.page.keyboard.press(key)
+      await v.page.waitForTimeout(150)
+    }
+    expect(await v.page.evaluate(() => (window as unknown as { __measured: number }).__measured)).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Wrap text and a double click on the edge of a row count merged cells as before the view fitted rows (#178)', async () => {
+    const long = 'a long text in a merged cell that does not fit in one line of its two columns, so it wraps'
+    const v = await sheetOf(line(2, at('A2', long)) + line(3, at('A3', 'A title', 2)), { tail: '<mergeCells count="2"><mergeCell ref="A2:B2"/><mergeCell ref="A3:C3"/></mergeCells>' })
+    const title = await rowHeight(v, 3)
+    expect(title).toBeGreaterThan(40)
+    await v.clickCell('A2')
+    await v.btn('Wrap text').click()
+    await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 60)
+    const grip = (await v.page.locator('.de-grip-r[data-grip-row="2"]').boundingBox())!
+    await v.page.mouse.dblclick(grip.x + 5, grip.y + grip.height / 2)
+    await v.page.waitForTimeout(500)
+    // the title's row is as high as its font, as a double click made it before
+    expect(await rowHeight(v, 3)).toBe(42)
+    expect(await savedRow(v, 2)).toContain('ht="146.25" customHeight="1"')
+    expect(await savedRow(v, 3)).toContain('ht="31.5"')
+    expect(v.errors).toEqual([])
+  })
+
+  test('PageDown and PageUp go a view of rows as high as they are, and pass none over (#178)', async () => {
+    const v = await sheetOf(Array.from({ length: 300 }, (_, i) => line(i + 1, at(`A${i + 1}`, Array.from({ length: 1 + ((i * 7) % 6) }, (_, k) => `line ${k}`).join('\n'), 1))).join(''))
+    await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 20)
+    await v.clickCell('A1')
+    /** the rows that show whole */
+    const whole = () =>
+      v.page.evaluate(() => {
+        const g = document.querySelector('.de-grid')!.getBoundingClientRect()
+        return [...document.querySelectorAll<HTMLElement>('.de-head-r')].filter((e) => e.getBoundingClientRect().top >= g.top + 21 && e.getBoundingClientRect().bottom <= g.bottom).map((e) => Number(e.dataset.row)).sort((a, b) => a - b)
+      })
+    for (const key of ['PageDown', 'PageDown', 'PageDown', 'PageDown', 'PageUp', 'PageUp', 'PageUp']) {
+      const before = await whole()
+      await v.page.keyboard.press(key)
+      await v.page.waitForTimeout(300)
+      const after = await whole()
+      // the next row not yet seen whole is at most the first of those in view now
+      if (key === 'PageDown') expect(after[0]).toBeLessThanOrEqual(before[before.length - 1] + 1)
+      else expect(after[after.length - 1]).toBeGreaterThanOrEqual(before[0] - 1)
+    }
+    expect(v.errors).toEqual([])
+  })
+
+  test('a turned heading merged across columns grows its row (#178)', async () => {
+    const v = await sheetOf(line(1, at('A1', 'x')) + line(6, at('A6', 'A heading turned up', 3)) + line(7, at('A7', 'x')), { tail: '<mergeCells count="1"><mergeCell ref="A6:B6"/></mergeCells>' })
+    await v.page.waitForFunction(() => document.querySelector('[data-row="5"]')!.getBoundingClientRect().height > 100)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a sheet whose default row height was set by hand is not fitted to wrapped text (#178)', async () => {
+    const data = line(1, at('A1', 'one\ntwo\nthree', 1)) + line(2, at('A2', 'turned up', 3))
+    const v = await sheetOf(data, { head: '<sheetFormatPr defaultRowHeight="15" customHeight="1"/>' })
+    await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 40)
+    expect(await rowHeight(v, 1)).toBe(20)
+    expect(v.errors).toEqual([])
+  })
+
+  test('the underline of an address in an unwrapped cell ends where the address does, at its line break (#178)', async () => {
+    const v = await sheetOf(line(1, at('A1', 'http://x.com/a\nmore')))
+    const cell = v.page.locator('.de-cell').first()
+    expect(await cell.textContent()).toBe('http://x.com/amore')
+    expect(await cell.locator('span span').allTextContents()).toEqual(['http://x.com/a'])
+  })
+
+  test('rows deleted so that the row the view holds is past the end: the sheet scrolls to its ends again (#178)', async () => {
+    const v = await sheetOf(Array.from({ length: 1200 }, (_, i) => line(i + 1, at(`A${i + 1}`, `${i + 1} one\ntwo\nthree\nfour`, 1))).join(''))
+    await v.page.waitForFunction(() => document.querySelector('[data-row="1"]')!.getBoundingClientRect().height > 20)
+    /** the first row (from 1) that starts in view */
+    const first = () =>
+      v.page.evaluate(() => {
+        const top = document.querySelector('.de-grid')!.getBoundingClientRect().top + 21
+        return Math.min(...[...document.querySelectorAll<HTMLElement>('.de-head-r')].filter((e) => e.getBoundingClientRect().top >= top).map((e) => Number(e.dataset.row) + 1))
+      })
+    // the rows from 2 to one far down are selected
+    await v.clickCell('A2')
+    await v.page.locator('.de-grid').evaluate((e) => (e.scrollTop = e.scrollHeight * 0.66))
+    await v.page.waitForTimeout(800)
+    await v.page.keyboard.down('Shift')
+    const far = (await v.page.locator('.de-grid').boundingBox())!
+    await v.page.mouse.click(far.x + 80, far.y + 300)
+    await v.page.keyboard.up('Shift')
+    const g = (await v.page.locator('.de-grid').boundingBox())!
+    await v.page.mouse.move(g.x + 300, g.y + 300)
+    const wheel = async (dy: number) => {
+      await v.page.mouse.wheel(0, dy)
+      await v.page.waitForTimeout(250)
+    }
+    for (let i = 0; i < 4; i++) await wheel(40_000)
+    expect(await first()).toBeGreaterThan(1180)
+    await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+    await v.page.waitForTimeout(800)
+    await v.page.mouse.move(g.x + 300, g.y + 300)
+    for (let i = 0; i < 40 && (await first()) > 1; i++) await wheel(-1500)
+    expect(await first()).toBe(1)
+    await v.page.keyboard.press('ControlOrMeta+Home')
+    await v.page.waitForTimeout(300)
+    let was = 1
+    for (let i = 0; i < 14; i++) {
+      await wheel(600)
+      const now = await first()
+      expect(now).toBeGreaterThan(was)
+      was = now
+    }
+    expect(was).toBeGreaterThan(100)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a press on the edge of a row or a column that does not move writes nothing (#178)', async () => {
+    const v = await sheetOf(line(1, at('A1', 'one\ntwo\nthree', 1)) + line(2, at('A2', 'x')))
+    await v.page.waitForFunction(() => document.querySelector('[data-row="0"]')!.getBoundingClientRect().height > 20)
+    for (const grip of ['.de-grip-r[data-grip-row="0"]', '.de-grip-r[data-grip-row="1"]', '.de-grip-c[data-grip-col="0"]']) {
+      const b = (await v.page.locator(grip).boundingBox())!
+      await v.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+      await v.page.waitForTimeout(300)
+    }
+    // something to save
+    await v.typeCell('B2', '1')
+    const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+    expect(xml).not.toMatch(/<row [^>]*ht=/)
+    expect(xml).not.toContain('<col ')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a double click on the edge of a row fits a word wider than its cell as the grid breaks it (#178)', async () => {
+    const v = await sheetOf(line(1, at('A1', `ABC-${'1234567890'.repeat(6)}`, 1), ' ht="60" customHeight="1"') + line(2, at('A2', 'x')))
+    const b = (await v.page.locator('.de-grip-r[data-grip-row="0"]').boundingBox())!
+    await v.page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2)
+    await v.page.waitForFunction(() => document.querySelector('[data-row="0"]')!.getBoundingClientRect().height !== 60)
+    await v.page.waitForTimeout(500)
+    const cut = await v.page.evaluate(() => {
+      const cell = document.querySelector<HTMLElement>('.de-cell')!
+      return cell.getBoundingClientRect().top - cell.querySelector('span')!.getBoundingClientRect().top
+    })
+    expect(cut).toBeLessThanOrEqual(0.5)
+    expect(v.errors).toEqual([])
+  })
+
   test('N1-023: double click on the edge of a column fits it to its text', async () => {
     const v = await open()
     await v.typeCell('K5', 'fit this column to the text in it')
