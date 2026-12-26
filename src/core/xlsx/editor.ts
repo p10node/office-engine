@@ -62,6 +62,8 @@ export interface Change {
   sheet: number
   cells: CellChange[]
   range: Range
+  /** `range` stands for the sheet or its filter, not for cells that changed (see `XlsxEditResult.sheetwide`) */
+  sheetwide?: boolean
   /**
    * what the change did to the layout (merges, sizes, hidden rows, panes, filter): only the keys it touched, each with its
    * value before and after (see `layout.ts`: undoing puts back those keys and leaves what others set on the others)
@@ -105,6 +107,7 @@ export type XEntry = [type: number, value: unknown, style: number, text?: string
 export interface XRec {
   sheet: string
   range: Range
+  sheetwide?: boolean
   cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean }[]
   lay?: LayoutDelta
   rules?: { sheet: string; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
@@ -1286,7 +1289,7 @@ export class XlsxEditor {
     this.apply(d, ch.cells, which)
     if (ch.lay) applyDelta(d, ch.lay, which)
     const recalc = ch.full || ch.others?.length || ch.sort ? this.recalcAll() : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
-    return { sheet: ch.sheet, range: ch.range, layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   undo(): XlsxEditResult | null {
@@ -1358,6 +1361,7 @@ export class XlsxEditor {
       sheet: ch.sheet,
       cells,
       range: ch.range,
+      sheetwide: ch.sheetwide,
       // (only the keys the change touched, and only those that still hold what it left there: see `restoreDelta`)
       lay: ch.lay && restoreDelta(d, ch.lay, which),
       full: ch.full ? { before: snapshot(d), after: which === 'prev' ? ch.full.before : ch.full.after } : undefined,
@@ -1467,6 +1471,7 @@ export class XlsxEditor {
     if (ch.sort) out.sort = ch.sort
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
+    if (ch.sheetwide) out.sheetwide = true
     return out
   }
 
@@ -1621,6 +1626,7 @@ export class XlsxEditor {
       ch.cm = { before: was, after: now }
     }
     if (x.filtered) ch.filtered = true
+    if (x.sheetwide) ch.sheetwide = true
     if (!ok) return undefined
     // (a sheet read by pages: the rows of the change are in memory before it is applied)
     const d = this.sheet(sheet)
@@ -1714,9 +1720,9 @@ export class XlsxEditor {
     const lay = (fn: () => void, range = all): XlsxEditResult => {
       const before = layoutState(d)
       fn()
-      const ch: Change = { sheet, cells: [], range, lay: layoutDelta(before, layoutState(d)) }
+      const ch: Change = { sheet, cells: [], range, ...(range === all ? { sheetwide: true } : {}), lay: layoutDelta(before, layoutState(d)) }
       this.newStep(ch)
-      return { sheet, range, layout: this.layout(sheet) }
+      return { sheet, range, ...(range === all ? { sheetwide: true } : {}), layout: this.layout(sheet) }
     }
     switch (op.op) {
       case 'insertRows':
@@ -1746,7 +1752,7 @@ export class XlsxEditor {
         const cm = this.shiftComments(this.wb.sheets[sheet].path, axis, op.at, delta)
         this.formulaTouched = true
         const recalc = this.recalcAll()
-        const ch: Change = { sheet, cells: [], range: all, full: { before, after: snapshot(d) }, cm }
+        const ch: Change = { sheet, cells: [], range: all, sheetwide: true, full: { before, after: snapshot(d) }, cm }
         // the lists of the other sheets that name cells of this one
         for (const o of others) {
           if (o.d === d || !o.d.validations.length) continue
@@ -1764,7 +1770,7 @@ export class XlsxEditor {
           ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
         }
         this.newStep(ch)
-        return { sheet, range: all, layout: this.layout(sheet), recalc }
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc }
       }
       case 'merge':
       case 'unmerge': {
@@ -1932,7 +1938,7 @@ export class XlsxEditor {
     d.filter = next && { ...next }
     d.filterCols = cols
     d.dirtyFilter = true
-    this.newStep({ sheet, cells: [], range, lay: layoutDelta(before, layoutState(d)), filtered: true })
+    this.newStep({ sheet, cells: [], range, sheetwide: true, lay: layoutDelta(before, layoutState(d)), filtered: true })
     const filtered: [number, number][] = []
     for (let i = 0; i < n && filtered.length <= FILTER_RUNS_MAX; i++) {
       if (!hide[i]) continue

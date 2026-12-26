@@ -270,6 +270,8 @@ export interface RangeStats {
 export interface XlsxEditResult {
   sheet: number
   range: Range
+  /** undo and redo: `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for the cells that changed */
+  sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
   styles?: { index: number; css: CellCss; format: string }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
