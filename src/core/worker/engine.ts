@@ -32,6 +32,7 @@ import { FontBook, type TextSpec } from '../font/book'
 import type { Font } from '../font/font'
 import { canvasMeasurer, type PlatformMeasurer } from '../font/platform'
 import { isPlatformFont } from '../draw/types'
+import { RTL } from '../draw/glyphs'
 import type { Shaper } from '../font/text'
 import { checkedComment, type CommentStore } from '../comments'
 import { notesPage, slidePage, slideShare, type SlideShare } from '../pptx/draw'
@@ -59,6 +60,40 @@ type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
 
 /** pages `pages.svg` answers as pictures, at most: a browser holds each as elements of the page it prints */
 const MAX_PAINTED_PAGES = 2000
+
+/** which of the pages a browser is to paint are drawn, and how many there are in all (a sheet's) */
+interface Paint {
+  take: () => boolean
+  total: number
+}
+
+/** what the text of pages is set in */
+interface PagesText {
+  /** each file's name in the pictures: its own, as an installed font or another file may have the file's family */
+  files: Map<Font, string>
+  /** the families of the text no file serves, painted by the platform */
+  platform: Set<string>
+  /** some text is in a PDF's built-in font */
+  builtIn: boolean
+  rtl: boolean
+}
+
+function pagesText(pages: Page[]): PagesText {
+  const out: PagesText = { files: new Map(), platform: new Set(), builtIn: false, rtl: false }
+  const look = (items: DrawItem[]) => {
+    for (const it of items) {
+      if (it.t === 'group') look(it.items)
+      if (it.t !== 'text') continue
+      out.rtl ||= RTL.test(it.text)
+      if (typeof it.font === 'string') out.builtIn = true
+      // (the family the text asked for, as the document names it: the first of the list)
+      else if (isPlatformFont(it.font)) out.platform.add(it.font.css.split(',')[0].replace(/["']/g, '').trim())
+      else if (!out.files.has(it.font)) out.files.set(it.font, `de-pf${out.files.size}`)
+    }
+  }
+  for (const p of pages) look(p.items)
+  return out
+}
 
 /** Format-agnostic engine; runs inside the worker (or directly, e.g. in tests). */
 export class Engine {
@@ -443,7 +478,7 @@ export class Engine {
   }
 
   /** a workbook's sheets as pages (#47): the sheets and pages asked for, numbered through */
-  private async sheetPages(wb: XlsxWorkbook, opts: PdfExport, fonts: FontBook): Promise<Page[]> {
+  private async sheetPages(wb: XlsxWorkbook, opts: PdfExport, fonts: FontBook, paint?: Paint): Promise<Page[]> {
     const all = wb.sheets
     const asked = opts.sheets ?? 'all'
     if (asked !== 'all' && asked !== 'active' && !Array.isArray(asked)) throw new Error('`sheets` is a list of sheet indices, \'active\' or \'all\'')
@@ -459,7 +494,8 @@ export class Engine {
       for (const p of opts.pages) if (!Number.isInteger(p) || p < 0) throw new Error(`No page ${p}: pages are counted from 0`)
     }
     const wanted = opts.pages ? new Set(opts.pages) : undefined
-    const { pages, count } = await workbookPages(wb, [...new Set(which)], this.sheetDrawOptions(opts.timeZone, fonts), wanted ? (i) => wanted.has(i) : undefined)
+    const { pages, count } = await workbookPages(wb, [...new Set(which)], this.sheetDrawOptions(opts.timeZone, fonts), wanted || paint ? (i) => (!wanted || wanted.has(i)) && (!paint || paint.take()) : undefined)
+    if (paint) paint.total = wanted ? wanted.size : count
     if (wanted) for (const p of wanted) if (p >= count) throw new Error(`No page ${p + 1}: the sheets are printed on ${count}`)
     // nothing to print (empty sheets): one empty page, as a printer gives
     if (!count) {
@@ -473,11 +509,11 @@ export class Engine {
    * the pages of `pdf`: a document's pages (`documentPages`), a workbook's (`sheetPages`), or the slides asked for,
    * their notes pages, links between slides as links between pages
    */
-  private async pages(opts: PdfExport, fonts = this.fonts): Promise<Page[]> {
+  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint): Promise<Page[]> {
     // (a zone the runtime does not know is the request's mistake, whatever the file is)
     if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
     if (this.docx) return this.documentPages(opts, fonts)
-    if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts)
+    if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts, paint)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
     const all = pres.meta.slides
@@ -524,43 +560,39 @@ export class Engine {
    * pages only when font files serve all the text: a browser gives no bytes of its installed fonts.
    */
   private async svgPages(opts: PdfExport & { pdf?: boolean }): Promise<SvgPages | { pdf: Blob }> {
-    const fonts = this.fonts.forPlatform((this.measurer ??= { measure: canvasMeasurer() }).measure)
-    let pages = await this.pages(opts, fonts)
-    if (!opts.pdf && pages.length > MAX_PAINTED_PAGES) pages = this.firstPainted(pages)
-    /** each file's name in the pictures: its own, as an installed font or another file may have the file's family */
-    const files = new Map<Font, string>()
-    const platform = new Set<string>()
-    let builtIn = false
-    const look = (items: DrawItem[]) => {
-      for (const it of items) {
-        if (it.t === 'group') look(it.items)
-        else if (it.t !== 'text') continue
-        else if (typeof it.font === 'string') builtIn = true
-        // (the family the text asked for, as the document names it: the first of the list)
-        else if (isPlatformFont(it.font)) platform.add(it.font.css.split(',')[0].replace(/["']/g, '').trim())
-        else if (!files.has(it.font)) files.set(it.font, `de-pf${files.size}`)
-      }
-    }
-    for (const p of pages) look(p.items)
+    const { measure } = (this.measurer ??= { measure: canvasMeasurer() })
+    let measured = false
+    const fonts = this.fonts.forPlatform(measure && ((t) => ((measured = true), measure(t))))
+    // a sheet's pages past what a browser can paint are drawn only while a PDF file may still come of them all
+    let drawn = 0
+    const paint: Paint = { take: () => drawn++ < MAX_PAINTED_PAGES || (!!opts.pdf && !measured && !fonts.unshaped), total: 0 }
+    let pages = await this.pages(opts, fonts, paint)
     if (opts.pdf) {
-      // (text a shaper is needed for reads wrong from the glyphs of a file: the browser draws it)
-      let exact = !builtIn && !platform.size && !fonts.unshaped && [...files.keys()].every((f) => f.embeddable && !(f.fsType & 0x0200))
-      if (exact) {
-        const pdf = await this.pdfFileOf(pages, opts, () => (exact = false))
-        if (exact) return { pdf }
+      const exact = (text: PagesText) =>
+        // (text a shaper is needed for reads wrong from the glyphs of a file, right-to-left words are out of order:
+        // the browser draws both)
+        !text.builtIn && !text.platform.size && !text.rtl && !fonts.unshaped && [...text.files.keys()].every((f) => f.embeddable && !(f.fsType & 0x0200))
+      let file = exact(pagesText(pages))
+      // (the platform measured text that is on no page: the pages left out are drawn after all)
+      if (file && pages.length < paint.total) {
+        pages = await this.pages(opts, fonts)
+        file = exact(pagesText(pages))
       }
-      if (pages.length > MAX_PAINTED_PAGES) pages = this.firstPainted(pages)
+      if (file) {
+        const pdf = await this.pdfFileOf(pages, opts, () => (file = false))
+        if (file) return { pdf }
+      }
     }
+    const total = Math.max(paint.total, pages.length)
+    pages = pages.slice(0, MAX_PAINTED_PAGES)
+    const { files, platform, rtl } = pagesText(pages)
     return {
       pages: pages.map((p, i) => ({ w: p.w, h: p.h, svg: pageToSvg(p, { words: true, fontFamily: (f) => files.get(f)!, idPrefix: `p${i}-` }) })),
       fonts: [...files].map(([f, family]) => ({ family, bytes: f.sfnt(), weight: f.weight, italic: f.italic })),
       platform: [...platform],
+      rtl,
+      total,
     }
-  }
-
-  private firstPainted(pages: Page[]): Page[] {
-    this.warn(`Only the first ${MAX_PAINTED_PAGES} pages are printed: a browser cannot paint more at once`)
-    return pages.slice(0, MAX_PAINTED_PAGES)
   }
 
   /**

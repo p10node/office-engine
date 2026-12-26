@@ -43,6 +43,7 @@ export interface SvgOptions {
 
 /** white space a line may break at (a no-break space is part of its word) */
 const SPACE = /^[\t\n\v\f\r \u2000-\u200a\u3000]+$/
+const SPACE_END = /[\t\n\v\f\r \u2000-\u200a\u3000]+$/
 
 /** true when `items` are text that stays inside the rectangle `clip`, so that clipping them cuts nothing */
 function inside(items: DrawItem[], clip: Seg[], dx = 0, dy = 0): boolean {
@@ -75,7 +76,7 @@ function words(it: Extract<DrawItem, { t: 'text' }>): { x: number; text: string 
   let at = 0
   const flush = () => {
     // (in the order of the text: a shaper's glyphs of a right-to-left word are in the order drawn)
-    const text = word.sort((a, b) => it.clusters[a] - it.clusters[b]).map((i) => texts[i]).join('')
+    const text = word.sort((a, b) => it.clusters[a] - it.clusters[b]).map((i) => texts[i]).join('').replace(SPACE_END, '')
     if (text) out.push({ x: at, text })
     word = []
   }
@@ -84,6 +85,8 @@ function words(it: Extract<DrawItem, { t: 'text' }>): { x: number; text: string 
     else {
       if (!word.length) at = x
       word.push(i)
+      // (a tab has no glyph of its own: it is in the text, and the advance, of the one before it)
+      if (SPACE_END.test(texts[i])) flush()
     }
     x += it.advances[i]
   })

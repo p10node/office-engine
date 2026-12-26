@@ -39,12 +39,14 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
 
 /**
  * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
- * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print.
+ * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print. Null for a
+ * sheet whose pages hold right-to-left text, which the layout cannot order: it is printed as `sheetPrintable` has it.
  */
-export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string): Promise<Printable | Blob> {
+export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string, t: Strings): Promise<Printable | Blob | null> {
   // (the sheet on screen is printed, also one of a file whose sheets are all hidden)
   const out = await client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
   if ('pdf' in out) return out.pdf
+  if (out.rtl) return null
   // (one sheet, one paper: its pages' size is the paper's, and they hold their own margins)
   const { w, h } = out.pages[0]
   return {
@@ -52,6 +54,7 @@ export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boo
     size: `${w}px ${h}px`,
     margin: '0',
     fonts: out.fonts,
+    notice: out.total > out.pages.length ? t.xlsx.printOnlyFirstPages(out.pages.length, t.locale) : undefined,
   }
 }
 

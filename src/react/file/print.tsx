@@ -5,6 +5,7 @@ import { stylesText } from '../injectStyles'
 import { copyFonts } from '../common/fonts'
 import { layoutTabs } from '../docx/tabs'
 import type { SvgPages } from '../../core/worker/protocol'
+import { RTL } from '../../core/draw/glyphs'
 
 /** Content laid out for paper: PDF / print and standalone HTML. */
 export interface Printable {
@@ -101,8 +102,6 @@ async function settle(doc: Document, host: HTMLElement) {
   await Promise.race([Promise.all(loads), sleep(10_000)])
   await Promise.race([doc.fonts?.ready, sleep(3000)])
 }
-
-const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 
 /** first index in [lo, hi) where `ok` holds (`ok` false then true), hi when none */
 function search(lo: number, hi: number, ok: (i: number) => boolean) {

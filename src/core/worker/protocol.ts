@@ -63,6 +63,13 @@ export interface SvgPages {
   fonts: { family: string; bytes: Uint8Array; weight: number; italic: boolean }[]
   /** the families of the text no file serves */
   platform: string[]
+  /**
+   * some text item of the pages has a character of a right-to-left script: the layout has no bidirectional
+   * ordering and sets its words from left to right, so these pages read wrong (the viewer prints a table instead)
+   */
+  rtl: boolean
+  /** how many pages there are in all: `pages` holds the first 2,000 of them at most */
+  total: number
 }
 
 export interface OpenParams {
@@ -247,7 +254,8 @@ export interface Methods {
    * The pages `pdf` would write, for a browser to paint or print: each an SVG picture. Text in a declared font file is
    * written in a family named in `fonts` (register each with FontFace before painting); text no file serves is measured
    * and drawn in the platform's own fonts (`platform` lists their families), or in Helvetica where the engine has no
-   * canvas. With `pdf: true`, the PDF file instead when the font files serve all the text.
+   * canvas. With `pdf: true`, the PDF file instead when the font files serve all the text and none of it is right to
+   * left.
    */
   'pages.svg'(opts?: PdfExport & { pdf?: boolean }): SvgPages | { pdf: Blob }
   /** a slide as an SVG picture, drawn as the PDF draws it */

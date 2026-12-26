@@ -623,6 +623,39 @@ describe('pages a browser paints (`pages.svg`)', () => {
     }
   })
 
+  test('pages no PDF file can come of are not drawn past the 2,000 that are answered', async () => {
+    const breaks = Array.from({ length: 2000 }, (_, i) => `<brk id="${i + 1}" man="1"/>`).join('')
+    const rows = Array.from({ length: 2001 }, (_, i) => row(i + 1, ['đ'])).join('')
+    const { engine } = await open([{ name: 'Long', rows, tail: `<rowBreaks count="2000" manualBreakCount="2000">${breaks}</rowBreaks>` }])
+    const draw = SheetDrawer.prototype.page
+    let drawn = 0
+    SheetDrawer.prototype.page = function (i, num) {
+      drawn++
+      return draw.call(this, i, num)
+    }
+    try {
+      await withCanvas(async () => {
+        const out = await ask(engine, { pdf: true })
+        expect([out.pages.length, out.total, drawn]).toEqual([2000, 2001, 2000])
+      })
+    } finally {
+      SheetDrawer.prototype.page = draw
+    }
+  }, 30_000)
+
+  test('right-to-left text is told of, and gives no PDF file, also with a file for all of it', async () => {
+    const { engine } = await open([{ name: 'One', rows: row(1, ['שלום עולם', 'Total']) }])
+    // (a file with every character of the text, and a shaper: nothing but the direction stands against a PDF file)
+    const chars = [...new Set('שלום עולםTotal')].map((c): [number, number] => [c.codePointAt(0)!, 1]).sort((a, b) => a[0] - b[0])
+    engine.shaper = { shape: (_, text) => [...text].map((_, i) => ({ glyph: 1, cluster: i, advance: 600, dx: 0, dy: 0 })) }
+    await engine.call('fonts.set', [[{ family: 'Calibri', src: buildFont({ family: 'Calibri', advances: [500, 600], chars }) }]])
+    const out = await ask(engine, { pdf: true })
+    expect([out.pdf, out.rtl, out.platform, out.fonts.length]).toEqual([undefined, true, [], 1])
+    expect(out.pages[0].svg).not.toContain('Helvetica')
+    const { engine: latin } = await open([{ name: 'One', rows: row(1, ['Total']) }])
+    expect((await ask(latin)).rtl).toBe(false)
+  })
+
   test('the pages show the workbook as edited; `pdf` and `pages` are as before', async () => {
     const { engine } = await open([{ name: 'One', rows: row(1, ['before']) }])
     await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: 'after' }]])
@@ -634,8 +667,10 @@ describe('pages a browser paints (`pages.svg`)', () => {
     const breaks = Array.from({ length: 2000 }, (_, i) => `<brk id="${i + 1}" man="1"/>`).join('')
     const rows = Array.from({ length: 2001 }, (_, i) => row(i + 1, ['x'])).join('')
     const { engine, warnings } = await open([{ name: 'Long', rows, tail: `<rowBreaks count="2000" manualBreakCount="2000">${breaks}</rowBreaks>` }])
-    expect((await ask(engine)).pages.length).toBe(2000)
-    expect(warnings).toEqual(['Only the first 2000 pages are printed: a browser cannot paint more at once'])
+    const cut = await ask(engine)
+    expect([cut.pages.length, cut.total]).toEqual([2000, 2001])
+    // (the viewer tells it, each time: a warning of the engine is told once a document)
+    expect(warnings).toEqual([])
     // (a PDF file the engine writes itself is not held by a browser as elements: all its pages)
     const { pdf } = await ask(engine, { pdf: true })
     expect(await pdf!.text()).toContain('/Count 2001')

@@ -812,6 +812,15 @@ describe('text no file serves, on a page the platform paints', () => {
     expect(pageToSvg(page)).toContain(`<text x="0 0 8 13" y="15" font-family="'Test Em'"`)
   })
 
+  test('SVG: a tab ends a word, and the next one is written at the tab stop', async () => {
+    const out = await layoutParagraphs(book().forPlatform(fake()), [para([{ text: 'a\tb \t\tc', style: style({ font: 'Nothing' }) }])], 1000)
+    const text = out.items[0] as Extract<DrawItem, { t: 'text' }>
+    // (the tab's advance is the glyph's before it: stops are 96 px apart)
+    expect(text.advances[0]).toBe(96)
+    const svg = pageToSvg({ w: 400, h: 20, items: out.items })
+    expect(svg).toContain('<tspan x="0">a</tspan><tspan x="96">b</tspan><tspan x="288">c</tspan>')
+  })
+
   test('the platform font crosses as it is, and a PDF file writes it in Helvetica with a warning', async () => {
     const { items } = await lay(fake())
     const page: Page = { w: 200, h: 50, items }

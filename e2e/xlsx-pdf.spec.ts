@@ -217,6 +217,34 @@ describe('File menu: a sheet on paper', () => {
     expect(p.families).toEqual(['"Calibri", Carlito, sans-serif'])
   })
 
+  test('a sheet of more than 2,000 pages: the first 2,000 are printed, and each print says so', async () => {
+    const breaks = Array.from({ length: 2000 }, (_, i) => `<brk id="${i + 1}" man="1"/>`).join('')
+    const rows = Array.from({ length: 2001 }, (_, i) => row(i + 1, ['x'])).join('')
+    const v = await showBook({ sheets: [{ name: 'Long', rows, tail: `<rowBreaks count="2000" manualBreakCount="2000">${breaks}</rowBreaks>` }] })
+    for (const n of [0, 1]) {
+      await v.menu('Print')
+      const notice = v.page.locator('.de-toast', { hasText: 'Only the first 2,000 pages are printed' })
+      await notice.waitFor({ timeout: 60_000 })
+      await v.page.waitForFunction((n) => (window as any).__printed.length > n, n, { timeout: 60_000 })
+      expect(await v.page.evaluate(() => (window as any).__printed.at(-1).pages)).toBe(2000)
+      await notice.waitFor({ state: 'detached', timeout: 15_000 })
+    }
+  })
+
+  test('right-to-left text: the sheet is printed as a table, which the browser orders', async () => {
+    const v = await showBook({ sheets: [{ name: 'One', rows: row(1, ['שלום עולם', 'Total']) }] })
+    for (const [n, label] of ['Print', 'PDF document'].entries()) {
+      await v.menu(label)
+      await v.page.waitForFunction((n) => (window as any).__printed.length > n, n, { timeout: 30_000 })
+      const p = await printed(v)
+      expect([p.svgs, p.tables]).toEqual([0, 1])
+      // the cell's text as one text node, in the order it is written
+      const cells = await v.page.evaluate((html) => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('td')].map((td) => [td.textContent, td.childNodes.length]), p.html)
+      expect(cells).toEqual([['שלום עולם', 1], ['Total', 1]])
+    }
+    expect(v.errors).toEqual([])
+  })
+
   test('PDF: the engine writes the file when declared fonts serve all the text', async () => {
     const v = await showBook({ sheets: [{ name: 'One', rows: row(1, ['Total', 'due']) }] }, FONT)
     const pdf = await v.downloadAs('PDF document')
