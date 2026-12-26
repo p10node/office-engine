@@ -1,6 +1,7 @@
 /** WordprocessingML pieces of the OpenDocument text converter: runs, notes, settings, core properties and the package. */
 import { OoxmlPack, Part, WML_CT as WML, WML_NS as NS, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import { escText } from '../../raw'
+import type { PartData } from '../../zipwrite'
 import { child, children, type ONode, textContent } from './common'
 import type { OdtMedia } from './odt-draw'
 import { tw } from './odt-props'
@@ -23,6 +24,11 @@ export class Runs {
     this.rPr = rPr
     this.buf += t
     if (t) this.last = t
+  }
+
+  /** how much there is so far */
+  get length(): number {
+    return this.out.length + this.buf.length
   }
 
   raw(x: string) {
@@ -78,7 +84,7 @@ export function prependRuns(xml: string, runs: string): string {
 }
 
 /** a cell, text box or note ends with a paragraph */
-export const endWithParagraph = (xml: string) => (/(<\/w:p>|<w:p\/>)$/.test(xml) ? xml : xml + '<w:p/>')
+export const endWithParagraph = (xml: string, last = '<w:p/>') => (/(<\/w:p>|<w:p\/>)$/.test(xml) ? xml : xml + last)
 
 /** an ODF date (time) → W3C date time in UTC, seconds precision ('' when not one) */
 export function isoDate(v: string): string {
@@ -154,8 +160,8 @@ export interface PackPart {
   part?: Part
 }
 
-/** Writes the DOCX package. */
-export function packDocx(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Promise<Blob> {
+/** The files of the DOCX package. */
+export function docxFiles(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Map<string, PartData> {
   const pack = new OoxmlPack('word/document.xml', `${WML}.document`)
   for (const p of parts) {
     pack.add(p.path, p.xml, p.type, p.part)
@@ -168,5 +174,5 @@ export function packDocx(documentXml: string, doc: Part, parts: PackPart[], medi
     pack.add('docProps/core.xml', core, 'application/vnd.openxmlformats-package.core-properties+xml')
     extraRel = '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
   }
-  return pack.pack(extraRel)
+  return pack.parts(extraRel)
 }
