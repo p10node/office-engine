@@ -251,7 +251,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const left = Math.max(PAD, (totalW - slideW) / 2)
   const first = Math.max(0, Math.floor((scroll.y - PAD) / pitch) - 1)
   const last = Math.min(meta.count - 1, Math.floor((scroll.y + size.h) / pitch) + 1)
-  const current = Math.min(meta.count - 1, Math.max(0, Math.floor((scroll.y + size.h / 3 - PAD) / pitch)))
+  // Two slides can be in view at once. Once the user picks one, follow its part through reorders.
+  const [activePath, setActivePath] = useState<string>()
+  const active = useMemo(() => (activePath ? meta.slides.findIndex((s) => s.path === activePath) : -1), [activePath, meta.slides])
+  const visible = Math.min(meta.count - 1, Math.max(0, Math.floor((scroll.y + size.h / 3 - PAD) / pitch)))
+  const current = viewer.editable ? selected?.slide ?? (active >= 0 ? active : visible) : visible
 
   // thumbnails
   const tScale = (THUMB_W - 46) / meta.w
@@ -429,17 +433,20 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     editor.pendingSel = { a: at, f: at }
   }
 
+  const activateSlide = (index: number) => {
+    stopEditing()
+    setSelected(null)
+    setActivePath(meta.slides[index]?.path)
+  }
+
   const onSlideMouseDown = (index: number, e: React.MouseEvent) => {
     if (!viewer.editable || e.button !== 0) return
     const t = e.target as HTMLElement
     if (editor.active && textRoot.current?.contains(t)) return
     const topEl = t.closest('[data-top]') as HTMLElement | null
     const top = topEl ? Number(topEl.dataset.top) : NaN
-    stopEditing()
-    if (!topEl || Number.isNaN(top)) {
-      setSelected(null)
-      return
-    }
+    activateSlide(index)
+    if (!topEl || Number.isNaN(top)) return
     e.preventDefault()
     scrollRef.current?.focus({ preventScroll: true })
     const box = boxOf(modelOf(index), top)
@@ -458,6 +465,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       syncHist()
       if (selectNew) {
         const tops = m.els.map((x) => x.top ?? -1)
+        setActivePath(meta.slides[slide]?.path)
         setSelected({ slide, top: Math.max(...tops) })
       }
       return m
@@ -675,8 +683,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
 
   const go = (i: number) => {
+    const index = Math.max(0, Math.min(meta.count - 1, i))
+    if (viewer.editable) activateSlide(index)
     const el = scrollRef.current
-    if (el) el.scrollTop = PAD + Math.max(0, Math.min(meta.count - 1, i)) * pitch - Math.max(0, (size.h - slideH) / 2)
+    if (el) el.scrollTop = PAD + index * pitch - Math.max(0, (size.h - slideH) / 2)
   }
 
   // ---- controller: zoom, slide, the slides as the outline, undo, slideshow ----
@@ -876,9 +886,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           const t = e.target as HTMLElement
           if (editor.active && textRoot.current?.contains(t)) return
           e.preventDefault()
+          activateSlide(i)
           const topEl = t.closest('[data-top]') as HTMLElement | null
           if (topEl) {
-            stopEditing()
             const sel = { slide: i, top: Number(topEl.dataset.top) }
             selRef.current = sel
             setSelected(sel)
