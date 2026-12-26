@@ -41,7 +41,7 @@ export async function openAsking(src: DocSource, options: OpenOptions & { signal
  */
 export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep = false, ask?: AskPassword): DocumentState {
   const [state, setState] = useState<DocumentState>({ client: null, error: null, loading: !!src, progress: null })
-  const { name, worker, credentials, language, password } = options
+  const { name, worker, credentials, language, password, nativeOdf } = options
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
   const mailKey = options.mail ? JSON.stringify(options.mail) : ''
   const shown = useRef<DocumentClient | null>(null)
@@ -51,6 +51,9 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   mailRef.current = mailKey
   const openedMail = useRef(mailKey)
   const [mailReload, setMailReload] = useState(0)
+  // how OpenDocument files are saved is settled when one is opened: a change opens nothing again (its edits would be lost)
+  const odfRef = useRef(nativeOdf)
+  odfRef.current = nativeOdf
   const keepRef = useRef(keep)
   keepRef.current = keep
   const askRef = useRef(ask)
@@ -86,6 +89,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       worker,
       credentials,
       language,
+      nativeOdf: odfRef.current,
       headers: headersKey ? JSON.parse(headersKey) : undefined,
       mail: mail ? JSON.parse(mail) : undefined,
       password: typed.current?.password ?? password,

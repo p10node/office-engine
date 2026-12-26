@@ -51,7 +51,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * `<office-viewer src="/file.xlsx" style="height:600px"></office-viewer>`
  * Rendered inside a shadow root so host page CSS cannot leak in.
  * Attributes: src, name, language (a source file's: "typescript", "py"…), editable, toolbar / thumbnails / save / download /
- * file-menu / open / capture-select-all ("false" to turn off), theme ("light" | "dark" | "auto"),
+ * file-menu / open / capture-select-all ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
  * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at).
@@ -61,7 +61,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * DocViewer's `pdfjs`: the module, a function importing it, `{ module, assets }`; over the attribute).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'theme', 'collab', 'room', 'user', 'base', 'comments', 'locale', 'fonts', 'headless', 'pdfjs']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'theme', 'collab', 'room', 'user', 'base', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
   private viewer?: MountedViewer
   private _file?: Blob | ArrayBuffer
   private _icons?: Icons
@@ -147,6 +147,7 @@ export class OfficeViewerElement extends ElementBase {
       fileMenu: this.getAttribute('file-menu') !== 'false',
       allowOpen: this.getAttribute('open') !== 'false',
       captureSelectAll: this.getAttribute('capture-select-all') !== 'false',
+      nativeOdf: this.hasAttribute('native-odf') ? this.getAttribute('native-odf') !== 'false' : undefined,
       theme: THEMES.find((t) => t === this.getAttribute('theme')),
       icons: this._icons,
       locale: this.getAttribute('locale') ?? undefined,
