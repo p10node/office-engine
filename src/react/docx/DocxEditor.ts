@@ -586,11 +586,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const label = opts.label ?? 'edit'
       const selBefore = this.input.caret ?? sel
       // same paragraph, not just same address: a collaborator's edit above can bring another paragraph to that address
-      const typing = label === 'type' && last?.label === 'type' && pas.length === 1 && next.length === 1 && last.after.length === 1
-      // (a caret moved to another place starts another step, as in Word)
-      const goesOn = end === undefined || end === last?.selAfter.f.o
+      // (and where the last letter left the caret: moved to another place, it starts another step, as in Word)
+      const typing = label === 'type' && last?.label === 'type' && pas.length === 1 && next.length === 1 && last.after.length === 1 && (end === undefined || end === last.selAfter.f.o)
       // (not one step with typing a collaborator's edit of the paragraph came after: undoing it would take theirs along)
-      if (typing && goesOn && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
+      if (typing && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
         last.after = next
         last.selAfter = sel
         last.t = now

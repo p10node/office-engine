@@ -107,6 +107,7 @@ export type XEntry = [type: number, value: unknown, style: number, text?: string
 export interface XRec {
   sheet: string
   range: Range
+  sheetwide?: boolean
   cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean }[]
   lay?: LayoutDelta
   rules?: { sheet: string; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
@@ -1470,6 +1471,7 @@ export class XlsxEditor {
     if (ch.sort) out.sort = ch.sort
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
+    if (ch.sheetwide) out.sheetwide = true
     return out
   }
 
@@ -1624,6 +1626,7 @@ export class XlsxEditor {
       ch.cm = { before: was, after: now }
     }
     if (x.filtered) ch.filtered = true
+    if (x.sheetwide) ch.sheetwide = true
     if (!ok) return undefined
     // (a sheet read by pages: the rows of the change are in memory before it is applied)
     const d = this.sheet(sheet)
