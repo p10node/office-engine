@@ -96,6 +96,37 @@ const LINE = 1.2
 const MAX_CACHED_ROWS = 20_000
 /** columns looked at beside a page for text running over it from a cell off it */
 const SPILL_COLS = 64
+/** rows and columns cut into pages for a sheet, at most, with the pages that hold nothing: a sheet has a million rows */
+const MAX_BANDS = 100_000
+
+/** the band of `bands` (in order, end to end) that holds `i`; past them all, their number */
+function bandOf(bands: [number, number][], i: number): number {
+  let lo = 0
+  let hi = bands.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (bands[mid][1] < i) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** an area's rows and columns cut into pages, and which of the sheet's pages each crossing with something on it is */
+interface Grid {
+  area: Merge
+  rows: [number, number][]
+  cols: [number, number][]
+  at: Map<number, number>
+}
+
+/** a text that may run over the cells beside it, with the columns of the texts before and after it in its row */
+interface LongText {
+  r: number
+  cell: CellOut
+  prev: number
+  next: number
+}
+
 /** where a cell of the workbook is printed: a page (among all of them) and how far down it */
 type PlaceOf = (to: NonNullable<CellLink['goto']>) => { page: number; y: number } | undefined
 
@@ -384,11 +415,13 @@ export class SheetDrawer {
   private usedTotal = false
   private pageCut = false
   private setup!: PageSetup
+  /** what puts something on a page: cells with text, a fill or a border, merged cells, pictures and charts */
+  private ink: Merge[] = []
+  private longTexts: LongText[] = []
+  private grids: Grid[] = []
   /** the file's links by the cells they are on */
   private links = new Map<Merge, CellLink>()
   private linkIndex?: MergeIndex
-  /** the cells each page prints as its own, to find the page of a link's target (built on the first such link) */
-  private bodies?: { index: MergeIndex; page: Map<Merge, number> }
   /** where the target of a link to a cell is printed (set by the one who knows all the pages) */
   placeOf?: PlaceOf
   /** true once a page drawn links to another */
@@ -458,7 +491,7 @@ export class SheetDrawer {
         areas.push({ r0: a.r0, c0: a.c0, r1, c1 })
       }
     } else if (used) areas = [used]
-    dr.plan = dr.layout(info.name, setup, areas, max, names.titleRows, names.titleCols)
+    dr.plan = await dr.layout(info.name, setup, areas, max, names.titleRows, names.titleCols)
     return dr
   }
 
@@ -529,6 +562,13 @@ export class SheetDrawer {
     return [cell[0], errors === 'dash' ? '--' : errors === 'NA' ? '#N/A' : '', cell[2], cell[3], cell[4]]
   }
 
+  /** a style puts ink on a place without a value: in black and white, its lines only */
+  private inks(si: number | undefined): boolean {
+    if (!this.setup.blackAndWhite) return this.shows(si)
+    const css = si ? this.styles[si] : undefined
+    return !!css && (css.borderTop !== undefined || css.borderBottom !== undefined || css.borderLeft !== undefined || css.borderRight !== undefined || /transparent calc/.test(String(css.backgroundImage)))
+  }
+
   /** the cells the sheet uses: those with a value or a fill or border, its merged cells, its pictures and charts */
   private async usedRange(): Promise<Merge | undefined> {
     let r0 = Infinity
@@ -546,6 +586,23 @@ export class SheetDrawer {
     const tails: { r: number; cell: CellOut }[] = []
     const byRow = [...this.merges].sort((a, b) => a.r0 - b.r0)
     const turned = new MergeSweep(byRow)
+    const anchored = new Map(this.merges.map((m) => [m.r0 * MAX_COL + m.c0, m]))
+    /** the runs of inked cells of the row before, by their columns: a row with the same ones makes them taller */
+    let open = new Map<number, Merge>()
+    const inkRow = (r: number, cols: number[]) => {
+      const runs = new Map<number, Merge>()
+      cols.sort((a, b) => a - b)
+      for (let i = 0; i < cols.length; i++) {
+        const c0 = cols[i]
+        while (cols[i + 1] === cols[i] + 1) i++
+        const key = c0 * MAX_COL + cols[i]
+        let run = open.get(key)
+        if (run && run.r1 === r - 1) run.r1 = r
+        else this.ink.push((run = { r0: r, c0, r1: r, c1: cols[i] }))
+        runs.set(key, run)
+      }
+      open = runs
+    }
     for (let a = 0; a <= last; a += 2000) {
       const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1)
       for (const row of block.rows) {
@@ -559,6 +616,24 @@ export class SheetDrawer {
           }
         }
         if (rot) await this.fitTurned(row.r, rot, turned)
+        const inked: number[] = []
+        const texts = row.cells.filter((c) => c[1] !== '')
+        for (const c of row.cells) {
+          if (this.printed(c)[1] === '' && !this.inks(c[2])) continue
+          inked.push(c[0])
+          const merge = anchored.get(row.r * MAX_COL + c[0])
+          if (merge) this.ink.push(merge)
+        }
+        inkRow(row.r, inked)
+        if (row.s && this.inks(row.s)) this.ink.push({ r0: row.r, c0: 0, r1: row.r, c1: MAX_COL - 1 })
+        texts.forEach((c, k) => {
+          const cell = this.printed(c)
+          const css = this.styles[cell[2]] ?? {}
+          // (only one line of text that is not a number, turned or shrunk runs over its cell; most fit, and are not measured)
+          if (cell[3] === 1 || css.whiteSpace === 'pre-wrap' || css.textRotate || css.shrinkToFit) return
+          if (cell[1].length * fontPx(css.fontSize, this.basePx) * 0.7 <= this.colAxis.size(cell[0]) - 2 * PAD_X) return
+          this.longTexts.push({ r: row.r, cell, prev: texts[k - 1]?.[0] ?? -1, next: texts[k + 1]?.[0] ?? MAX_COL })
+        })
         // (text not shown, in a hidden row or column, runs over nothing)
         if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail })
       }
@@ -572,7 +647,10 @@ export class SheetDrawer {
       if (!box) continue
       add(this.rowAt(box.y), this.colAt(box.x))
       add(this.rowAt(box.y + box.h - 0.5), this.colAt(box.x + box.w - 0.5))
+      this.ink.push({ r0: this.rowAt(box.y), c0: this.colAt(box.x), r1: this.rowAt(box.y + box.h - 0.5), c1: this.colAt(box.x + box.w - 0.5) })
     }
+    // (a column with a style of its own shows it down every page)
+    for (const [c, s] of this.colStyles) if (this.inks(s)) this.ink.push({ r0: 0, c0: c, r1: MAX_ROWS - 1, c1: c })
     // text running on past the last column is printed whole, as Excel prints it: the columns it runs over are printed
     const over = new MergeSweep(byRow)
     tails.sort((x, y) => x.r - y.r)
@@ -711,7 +789,65 @@ export class SheetDrawer {
     return last < titles[0] ? undefined : [titles[0], last]
   }
 
-  private layout(name: string, setup: PageSetup, areas: Merge[], max: number, titleRows?: [number, number], titleCols?: [number, number]): SheetPlan {
+  /**
+   * The crossings of an area's bands of rows and columns that have something to print, numbered in the order of the
+   * pages: a page that holds nothing is not printed (gridlines, headings, repeated titles, the header are not
+   * something). `cut`: there are more than are looked for.
+   */
+  private async filledPages(area: Merge, rows: [number, number][], cols: [number, number][], down: boolean, ink: MergeIndex): Promise<{ found: number[]; cut: boolean }> {
+    const found = new Set<number>()
+    const number = (ri: number, ci: number) => (down ? ci * rows.length + ri : ri * cols.length + ci)
+    let cut = false
+    const mark = (m: Merge) => {
+      const r0 = Math.max(m.r0, area.r0)
+      const r1 = Math.min(m.r1, area.r1)
+      const c0 = Math.max(m.c0, area.c0)
+      const c1 = Math.min(m.c1, area.c1)
+      if (r0 > r1 || c0 > c1) return
+      const across: number[] = []
+      for (let ci = bandOf(cols, c0); ci < cols.length && cols[ci][0] <= c1; ci++) if (this.span(this.colAxis, Math.max(c0, cols[ci][0]), Math.min(c1, cols[ci][1])) > 0) across.push(ci)
+      if (!across.length) return
+      for (let ri = bandOf(rows, r0); ri < rows.length && rows[ri][0] <= r1; ri++) {
+        if (this.span(this.rowAxis, Math.max(r0, rows[ri][0]), Math.min(r1, rows[ri][1])) <= 0) continue
+        if (found.size >= 4 * MAX_PAGES) return void (cut = true)
+        for (const ci of across) found.add(number(ri, ci))
+      }
+    }
+    for (const m of ink.over(area.r0, area.r1)) mark(m)
+    // text running on from its cell is something on the page it reaches: measured only where that page has nothing else
+    let lo = 0
+    let hi = this.longTexts.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.longTexts[mid].r < area.r0) lo = mid + 1
+      else hi = mid
+    }
+    for (let i = lo; i < this.longTexts.length && this.longTexts[i].r <= area.r1; i++) {
+      const { r, cell, prev, next } = this.longTexts[i]
+      const c = cell[0]
+      const h = this.rowAxis.size(r)
+      const w = this.colAxis.size(c)
+      if (c < area.c0 || c > area.c1 || h <= 0 || w <= 0) continue
+      let left = Math.max(area.c0, prev + 1, c - SPILL_COLS)
+      let right = Math.min(area.c1, next - 1, c + SPILL_COLS)
+      const ri = bandOf(rows, r)
+      let empty = false
+      for (let ci = bandOf(cols, left); !empty && ci < cols.length && cols[ci][0] <= right; ci++) empty = !found.has(number(ri, ci))
+      if (ri >= rows.length || !empty) continue
+      const merges = this.mergesOver(r, r)
+      if (merges.some((m) => m.c0 <= c && m.c1 >= c)) continue
+      for (const m of merges) {
+        if (m.c1 < c) left = Math.max(left, m.c1 + 1)
+        if (m.c0 > c) right = Math.min(right, m.c0 - 1)
+      }
+      const x = this.colAxis.pos(c)
+      const { reach } = await this.cellText(cell, this.styles[cell[2]] ?? {}, x, 0, w, h, { x0: this.colAxis.pos(left), x1: this.colAxis.pos(right + 1) })
+      if (reach) mark({ r0: r, c0: this.colAt(reach[0]), r1: r, c1: this.colAt(reach[1] - 0.5) })
+    }
+    return { found: [...found].sort((a, b) => a - b), cut }
+  }
+
+  private async layout(name: string, setup: PageSetup, areas: Merge[], max: number, titleRows?: [number, number], titleCols?: [number, number]): Promise<SheetPlan> {
     const headW = setup.headings ? this.headingWidth(areas) : 0
     const headH = setup.headings ? this.rowAxis.def : 0
     // (at the scale the sheet is set at, or 100 %, the least a fit to pages gives: the room is only larger at the others)
@@ -751,34 +887,35 @@ export class SheetDrawer {
     const colBreaks = manual ? new Set(setup.colBreaks) : noBreaks
     const pages: PagePlan[] = []
     let cut = false
-    // the areas one by one, each split no further than the pages left (one more tells that there are more)
+    // the areas one by one, their pages with something on them, no more than the pages left
+    const ink = new MergeIndex(this.ink)
+    let spare = MAX_BANDS
     for (const area of areas) {
+      if (!ink.over(area.r0, area.r1).some((m) => m.c0 <= area.c1 && m.c1 >= area.c0)) continue
       const left = max - pages.length
-      if (left <= 0) {
+      if (left <= 0 || spare <= 0) {
         cut = true
         break
       }
-      const rows = this.bands(this.rowAxis, area.r0, area.r1, room.h, titleRows, rowBreaks, left + 1)
-      const cols = this.bands(this.colAxis, area.c0, area.c1, room.w, titleCols, colBreaks, left + 1)
-      const one = (rb: [number, number], cb: [number, number]): PagePlan => ({
-        area,
-        body: { r0: rb[0], r1: rb[1], c0: cb[0], c1: cb[1] },
-        ...(titleRows && rb[0] > titleRows[1] ? { titleRows } : {}),
-        ...(titleCols && cb[0] > titleCols[1] ? { titleCols } : {}),
-      })
-      const across = setup.order === 'down' ? cols : rows
-      const down = setup.order === 'down' ? rows : cols
-      for (const a of across) {
-        for (const b of down) {
-          if (pages.length >= max) {
-            cut = true
-            break
-          }
-          pages.push(setup.order === 'down' ? one(b, a) : one(a, b))
-        }
-        if (cut) break
+      const rows = this.bands(this.rowAxis, area.r0, area.r1, room.h, titleRows, rowBreaks, spare)
+      spare -= rows.length
+      const cols = this.bands(this.colAxis, area.c0, area.c1, room.w, titleCols, colBreaks, MAX_COL)
+      const down = setup.order === 'down'
+      const filled = await this.filledPages(area, rows, cols, down, ink)
+      if (filled.cut || filled.found.length > left || rows[rows.length - 1][1] < area.r1) cut = true
+      const grid: Grid = { area, rows, cols, at: new Map() }
+      this.grids.push(grid)
+      for (const k of filled.found.slice(0, left)) {
+        const rb = rows[down ? k % rows.length : Math.floor(k / cols.length)]
+        const cb = cols[down ? Math.floor(k / rows.length) : k % cols.length]
+        grid.at.set(k, pages.length)
+        pages.push({
+          area,
+          body: { r0: rb[0], r1: rb[1], c0: cb[0], c1: cb[1] },
+          ...(titleRows && rb[0] > titleRows[1] ? { titleRows } : {}),
+          ...(titleCols && cb[0] > titleCols[1] ? { titleCols } : {}),
+        })
       }
-      if (cut) break
     }
     return { sheet: this.sheet, name, setup, scale: s, pages, ...(cut ? { cut } : {}) }
   }
@@ -798,15 +935,20 @@ export class SheetDrawer {
    * sheet's cells begin further on. undefined: the sheet has no pages
    */
   locate(r: number, c: number): { i: number; y: number } | undefined {
-    const { setup, scale: s, pages } = this.plan
-    this.bodies ??= { index: new MergeIndex(pages.map((p) => p.body)), page: new Map(pages.map((p, i) => [p.body, i])) }
-    const body = this.bodies.index.over(r, r).find((b) => c >= b.c0 && c <= b.c1)
-    if (!body) return pages.length ? { i: 0, y: this.topOf(pages[0]) } : undefined
-    const i = this.bodies.page.get(body)!
-    const p = pages[i]
-    const tr = p.titleRows
-    const above = (setup.headings ? this.rowAxis.def : 0) + (tr ? this.span(this.rowAxis, tr[0], tr[1]) : 0) + this.span(this.rowAxis, body.r0, r - 1)
-    return { i, y: this.topOf(p) + s * above }
+    const { setup, scale: s } = this.plan
+    for (const { area, rows, cols, at } of this.grids) {
+      if (r < area.r0 || r > area.r1 || c < area.c0 || c > area.c1) continue
+      const ri = bandOf(rows, r)
+      const ci = bandOf(cols, c)
+      if (ri >= rows.length || ci >= cols.length) continue
+      const i = at.get(setup.order === 'down' ? ci * rows.length + ri : ri * cols.length + ci)
+      if (i === undefined) continue
+      const p = this.plan.pages[i]
+      const tr = p.titleRows
+      const above = (setup.headings ? this.rowAxis.def : 0) + (tr ? this.span(this.rowAxis, tr[0], tr[1]) : 0) + this.span(this.rowAxis, p.body.r0, r - 1)
+      return { i, y: this.topOf(p) + s * above }
+    }
+    return this.plan.pages.length ? { i: 0, y: this.topOf(this.plan.pages[0]) } : undefined
   }
 
   /** page `i` of the sheet, drawn */

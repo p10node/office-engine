@@ -478,7 +478,7 @@ describe('cells drawn as the grid draws them', () => {
   })
 })
 
-describe('cell links, black and white, errors (#338)', () => {
+describe('cell links, black and white, errors and empty pages (#338)', () => {
   type Link = Extract<DrawItem, { t: 'link' }>
   /** the links of a page, each with its box on the page */
   const links = (page: Page) =>
@@ -557,6 +557,43 @@ describe('cell links, black and white, errors (#338)', () => {
     expect(await shown('dash')).toEqual(['--', '#REF!', 'TRUE'])
     expect(await shown('NA')).toEqual(['#N/A', '#REF!', 'TRUE'])
     expect(await shown('blank')).toEqual(['#REF!', 'TRUE'])
+  })
+
+  const bodies = async (sheet: PrintSheet, names?: string) => {
+    const { wb } = await open([sheet], names)
+    const d = await SheetDrawer.open(wb, 0, opts())
+    return d.plan.pages.map((p) => [p.body.r0, p.body.c0])
+  }
+
+  test('a page with nothing on it is not printed, and the page numbers count those printed', async () => {
+    const rows = row(1, ['a']) + row(200, ['b'])
+    const tail = '<printOptions gridLines="1" headings="1"/><headerFooter><oddFooter>&amp;CPage &amp;P of &amp;N</oddFooter></headerFooter>'
+    const { wb } = await open([{ name: 'S', rows, tail }])
+    const { pages, count } = await workbookPages(wb, [0], opts())
+    expect(count).toBe(2)
+    expect(pages.map((p) => texts(p).map((t) => t.text).join('').match(/Page \d of \d/)![0])).toEqual(['Page 1 of 2', 'Page 2 of 2'])
+    // repeated rows and columns alone are nothing
+    expect(await bodies({ name: 'S', rows }, '<definedName name="_xlnm.Print_Titles" localSheetId="0">S!$1:$1</definedName>')).toEqual([[0, 0], [177, 0]])
+    // across as well as down, in either order; and the last row of all
+    const corners = row(1, ['a', ...Array<null>(25).fill(null), 'z']) + row(200, ['b'])
+    expect(await bodies({ name: 'S', rows: corners })).toEqual([[0, 0], [180, 0], [0, 20]])
+    expect(await bodies({ name: 'S', rows: corners, tail: '<pageSetup pageOrder="overThenDown"/>' })).toEqual([[0, 0], [0, 20], [180, 0]])
+    expect((await bodies({ name: 'S', rows: row(1, ['a']) + row(1_048_576, ['z']) })).length).toBe(2)
+    // an empty print area prints nothing
+    expect(await bodies({ name: 'S', rows }, '<definedName name="_xlnm.Print_Area" localSheetId="0">S!$C$1:$D$300</definedName>')).toEqual([])
+  })
+
+  test('a fill, a border, a picture, a merged cell or text running on is something on a page', async () => {
+    expect(await bodies({ name: 'S', rows: row(1, ['a']) + row(100, [{ s: S.band }]) + row(150, [{ s: S.boxed }]) })).toEqual([[0, 0], [90, 0], [135, 0]])
+    // in black and white a fill is nothing
+    expect(await bodies({ name: 'S', rows: row(1, ['a']) + row(100, [{ s: S.band }]) + row(150, [{ s: S.boxed }]), tail: '<pageSetup blackAndWhite="1"/>' })).toEqual([[0, 0], [135, 0]])
+    expect(await bodies({ name: 'S', rows: row(1, ['a']), picture: { from: [0, 99], to: [2, 102] } })).toEqual([[0, 0], [90, 0]])
+    expect(await bodies({ name: 'S', rows: row(40, ['tall']), tail: '<mergeCells count="1"><mergeCell ref="A40:A100"/></mergeCells>' })).toEqual([[39, 0], [84, 0]])
+    // J is the last column of the first page: its text runs on to the second
+    const over = { name: 'S', rows: row(1, ['a', ...Array<null>(8).fill(null), 'a text much wider than its column']) }
+    expect(await bodies(over)).toEqual([[0, 0], [0, 10]])
+    const { wb } = await open([over])
+    expect(textOf((await workbookPages(wb, [0], opts())).pages[1])).toContain('a text much wider')
   })
 })
 
