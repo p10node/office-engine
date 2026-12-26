@@ -297,7 +297,16 @@ function ToolButton(props: Omit<ButtonProps, 'onMouseDown' | 'className' | 'icon
   return <Button {...rest} icon={icon} className={className} onMouseDown={keep} />
 }
 
-export function Btn(props: { icon?: IconName; label?: ReactNode; title: string; active?: boolean; disabled?: boolean; onClick: () => void; wide?: boolean }) {
+/** closes the "more" menu an item is shown in; null for an item in the row itself */
+const MoreContext = createContext<(() => void) | null>(null)
+
+/**
+ * `leaves`: the command takes the keyboard to another part of the viewer (the Find bar). Chosen in the "more" menu, it
+ * closes the menu, which would lie over where the keyboard went; the other commands leave it open, to be used again.
+ */
+export function Btn(props: { icon?: IconName; label?: ReactNode; title: string; active?: boolean; disabled?: boolean; onClick: () => void; wide?: boolean; leaves?: boolean }) {
+  const closeMore = useContext(MoreContext)
+  const { onClick } = props
   return (
     <ToolButton
       title={props.title}
@@ -305,7 +314,14 @@ export function Btn(props: { icon?: IconName; label?: ReactNode; title: string; 
       label={props.icon ? undefined : props.label}
       active={props.active}
       disabled={props.disabled}
-      onClick={props.onClick}
+      onClick={
+        props.leaves && closeMore
+          ? () => {
+              closeMore()
+              onClick()
+            }
+          : onClick
+      }
       wide={props.wide}
     />
   )
@@ -647,6 +663,7 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   const moreRef = useRef<HTMLSpanElement>(null)
   const moreWidth = useRef(0)
   const onMouseDownCapture = useDismiss(moreRef, more, () => setMore(false))
+  const closeMore = useCallback(() => setMore(false), [])
   const measured = fit.measurement === measurement
   const cut = measured ? fit.cut : items.length
 
@@ -706,11 +723,13 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
           <ToolButton title={t.toolbar.moreTools} iconName="more" expanded={more} onClick={() => setMore((m) => !m)} />
           {more && (
             <PopBox className="de-tb-pop de-ebar-more">
-              {rest.map((el, i) => (
-                <span key={i} className="de-ebar-it">
-                  {el}
-                </span>
-              ))}
+              <MoreContext.Provider value={closeMore}>
+                {rest.map((el, i) => (
+                  <span key={i} className="de-ebar-it">
+                    {el}
+                  </span>
+                ))}
+              </MoreContext.Provider>
             </PopBox>
           )}
         </span>

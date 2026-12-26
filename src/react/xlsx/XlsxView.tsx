@@ -3548,6 +3548,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           editable={editable}
           replace={find.replace}
           placeholder={str.xlsx.findPlaceholder}
+          tick={find.tick}
           onQuery={(q) => setFind((f) => ({ ...f, q, idx: 0 }))}
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
           onClose={() => {

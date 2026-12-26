@@ -1029,13 +1029,17 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* never wider than the view (18px from the right, 10px left of it): on a phone the rows wrap */
+  max-width: calc(100% - 28px);
   padding: 6px;
   background: var(--de-pop);
   border: 1px solid var(--de-border);
   border-radius: var(--de-radius-lg);
   box-shadow: var(--de-shadow);
 }
-.de-find-row { display: flex; align-items: center; gap: 2px; }
+.de-find-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+/* a field gives up width before its buttons wrap */
+.de-find-row > input { flex: 1 1 100px; min-width: 0; max-width: 200px; }
 .de-find input {
   width: 200px;
   height: 28px;
@@ -1406,6 +1410,8 @@
   flex-direction: column;
   gap: 10px;
   width: min(420px, calc(100vw - 32px));
+  /* holds for a dialog that asks for a width of its own too */
+  max-width: calc(100vw - 32px);
   padding: 20px;
   background: var(--de-pop);
   border-radius: var(--de-radius-xl);

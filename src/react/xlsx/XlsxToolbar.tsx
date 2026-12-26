@@ -302,7 +302,7 @@ export function XlsxToolbar(props: {
       />
       <Sep />
       <Btn icon="clear" title={kb(t.edit.clearFormat, shortcut('mod+\\'))} onClick={() => f({ clear: true })} />
-      <Btn icon="search" title={kb(t.edit.findReplace, shortcut('mod+f'))} onClick={props.onFind} />
+      <Btn icon="search" title={kb(t.edit.findReplace, shortcut('mod+f'))} onClick={props.onFind} leaves />
       {props.onValidation && <Btn icon="validation" title={t.xlsx.validation} onClick={props.onValidation} />}
     </EditorBar>
   )
