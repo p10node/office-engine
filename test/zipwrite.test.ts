@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { zipSync } from 'fflate'
 import { BufferSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { crc32, gzipMember, rebuildZip, writeZip, ZIP64, type PartData } from '../src/core/zipwrite'
@@ -263,4 +264,18 @@ describe('ZIP64', () => {
       ZIP64.at = at
     }
   })
+})
+
+test('the entries of folders stay where they are when they are asked for', async () => {
+  const bytes = zipSync({ mimetype: enc.encode('x'), 'Configurations2/': new Uint8Array(0), 'content.xml': enc.encode('<a/>'), 'Thumbnails/': new Uint8Array(0) })
+  const zip = await ZipArchive.open(new BufferSource(bytes))
+  const names = async (opts?: { folders?: boolean }) => {
+    const out = new Uint8Array(await (await rebuildZip(zip, new Map([['content.xml', '<b/>'], ['new.xml', '<c/>']]), undefined, opts)).arrayBuffer())
+    const again = await ZipArchive.open(new BufferSource(out))
+    expect(await again.text('content.xml')).toBe('<b/>')
+    return { files: again.list().map((e) => e.name), folders: again.folders.map((f) => [f.name, f.before]) }
+  }
+  const files = ['mimetype', 'content.xml', 'new.xml']
+  expect(await names({ folders: true })).toEqual({ files, folders: [['Configurations2/', 1], ['Thumbnails/', 2]] })
+  expect(await names()).toEqual({ files, folders: [] })
 })

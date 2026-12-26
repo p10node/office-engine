@@ -140,6 +140,8 @@ function entryName(bytes: Uint8Array, utf8: boolean): string {
 
 export class ZipArchive {
   private entries = new Map<string, ZipEntry>()
+  /** the entries that are folders (an empty one has no other trace), with how many files the directory lists before each */
+  readonly folders: { name: string; time: number; date: number; before: number }[] = []
 
   private constructor(readonly src: ByteSource) {}
 
@@ -233,7 +235,7 @@ export class ZipArchive {
         if (this.entries.has(key)) throw new Error(`The file is damaged: it holds two files named ${name}`)
         if (this.entries.size >= ZIP_LIMITS.entries) throw new Error(`Too many files in the package (over ${ZIP_LIMITS.entries})`)
         this.entries.set(key, { name, method, flags, crc, time, date, compSize, size, localOffset })
-      }
+      } else this.folders.push({ name, time, date, before: this.entries.size })
       p += 46 + nameLen + extraLen + commentLen
     }
   }

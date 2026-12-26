@@ -11,11 +11,13 @@ import { escAttr, escText } from '../../raw'
 import { changeCase, child, children, isEl, type OdfPackage, type ONode, textContent, toHex, toPt } from './common'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
-import { coreXml, endWithParagraph, isoDate, notesXml, NS, packDocx, type PackPart, prependRuns, Runs, settingsXml, WML } from './odt-package'
+import { casePieces, markRPr, mark, OEO_NS, type OdtRecord, SYNTH, SYNTH_PPR } from './odt-record'
+import { coreXml, docxFiles, endWithParagraph, isoDate, notesXml, NS, type PackPart, prependRuns, Runs, settingsXml, WML } from './odt-package'
 import { pPrXml, rPrXml, type RP, tw } from './odt-props'
 import { OdtStyles, type RunCtx } from './odt-styles'
 import { tableXml, type TableHost } from './odt-table'
 import { dict } from '../../dict'
+import { type PartData, writeZip } from '../../zipwrite'
 
 /** nesting of blocks (tables in frames in cells…) followed */
 const MAX_DEPTH = 40
@@ -130,20 +132,21 @@ const safeUri = (href: string) => href.trim().replace(/[\s"<>\\^`{|}]/g, (c) => 
 
 export class OdtConverter implements DrawHost, TableHost {
   private st: OdfPackage['styles']
-  private sty: OdtStyles
+  readonly sty: OdtStyles
 
   private docPart = new Part('word/document.xml')
   part = this.docPart
   readonly media = new OdtMedia()
   private images = new Map<ONode, Uint8Array | undefined>()
   private draw = new OdtDraw(this)
-  private num: OdtNumbering
+  readonly num: OdtNumbering
   columnWidth = 451
   private depth = 0
 
   // bookmarks
   private bmOpen = new Map<string, number>()
-  private bmNames = new Map<string, string>()
+  /** bookmark names of the file → those Word takes */
+  readonly bmNames = new Map<string, string>()
   private bmTaken = new Set<string>()
   private bmNext = 1
 
@@ -181,7 +184,16 @@ export class OdtConverter implements DrawHost, TableHost {
   private hf: { path: string; part: Part; xml: string }[] = []
   private evenOdd = false
 
-  constructor(private pkg: OdfPackage) {
+  // what is noted for a file that is written back (see `OdtRecord`)
+  /** the element around the content being converted (0: none) */
+  private around = 0
+  /** in an element that is kept or dropped as a whole: nothing in it is marked by itself */
+  private whole = false
+
+  constructor(
+    private pkg: OdfPackage,
+    private rec?: OdtRecord,
+  ) {
     this.st = pkg.styles
     this.sty = new OdtStyles(pkg)
     for (const c of children(child(pkg.stylesRoot, 'office:styles'), 'text:notes-configuration')) {
@@ -190,6 +202,76 @@ export class OdtConverter implements DrawHost, TableHost {
     }
     this.num = new OdtNumbering((name) => this.sty.charProps(name))
     this.sect = { master: this.defaultMaster() }
+  }
+
+  // ------------------------------------------------------------ marks
+
+  /** the record, while the body's own content is converted (not that of notes, comments, text boxes, headers) */
+  private get marks(): OdtRecord | undefined {
+    return this.rec && !this.inNote && !this.sty.inMaster && !this.draw.inBox ? this.rec : undefined
+  }
+
+  /** the mark of the table, row or cell an element is */
+  mark(n: ONode): string {
+    return this.marks ? mark(this.marks.id(n)) : ''
+  }
+
+  /** the attribute naming the element an object, a link or a bookmark comes from */
+  private attr(n: ONode): string {
+    return this.marks ? ` oeo:n="${this.marks.inside(n, this.around)}"` : ''
+  }
+
+  /** run properties, with the element around the text */
+  private rPr(rc: RunCtx): string {
+    const x = this.sty.rPr(rc)
+    return this.around ? markRPr(x, this.around) : x
+  }
+
+  /** text as its style shows it; the letters that change are marked with those the file has */
+  private text(t: string, rc: RunCtx, runs: Runs) {
+    const shown = changeCase(t, rc.transform, runs.last)
+    const rPr = this.rPr(rc)
+    const { marks } = this
+    if (!marks || shown === t) {
+      runs.text(shown, rPr)
+      return
+    }
+    const words = t.split(' ')
+    shown.split(' ').forEach((word, i) => {
+      if (i) runs.text(' ', rPr)
+      for (const { text, shown } of casePieces(words[i], word)) runs.text(shown, shown === text ? rPr : markRPr(this.sty.rPr(rc), this.around, marks.cased.push({ text, shown, transform: rc.transform! }) - 1))
+    })
+  }
+
+  /** an element that shows nothing: its place, in a mark the editor keeps between the runs it stands between (or else at the end of the paragraph, where it is the end of something) */
+  private point(n: ONode, runs: Runs) {
+    if (this.marks && !this.whole) runs.raw(`<w:perm${n.name.endsWith('-end') ? 'End' : 'Start'} w:id="0"${this.attr(n)}/>`)
+  }
+
+  /** converts the content of an inline element, marked as coming from it; `whole`: a field, whose text is not edited by itself */
+  private within(n: ONode, runs: Runs, whole: boolean, convert: () => void) {
+    if (!this.marks || this.whole) {
+      convert()
+      return
+    }
+    const around = this.around
+    const length = runs.length
+    this.around = this.marks.inside(n, around, whole)
+    this.whole = whole
+    try {
+      convert()
+    } finally {
+      this.around = around
+      this.whole = false
+    }
+    if (whole && runs.length === length) this.point(n, runs)
+  }
+
+  /** the runs of a drawing object, all marked as it (`draw.mark`) */
+  private drawn(n: ONode, rPr: string): string {
+    const x = this.draw.object(n, rPr)
+    if (this.marks && !this.draw.inBox && this.draw.leaves.length > 1) this.marks.parts.set(this.marks.id(n), this.draw.leaves)
+    return x
   }
 
   // ------------------------------------------------------------ styles
@@ -234,9 +316,11 @@ export class OdtConverter implements DrawHost, TableHost {
           default:
             if (DRAW.has(n.name)) {
               // anchored to the page (or another frame): goes with the next paragraph
-              const x = this.draw.object(n, '')
+              this.draw.mark = this.attr(n)
+              const x = this.drawn(n, '')
+              if (x) this.marks?.loose.add(this.marks.id(n))
               if (ctx.top) this.pendingRuns += x
-              else if (x) out.push(`<w:p>${x}</w:p>`)
+              else if (x) out.push(`<w:p>${this.synth}${x}</w:p>`)
             } else this.blocks(n.kids, out, ctx)
         }
       }
@@ -245,9 +329,14 @@ export class OdtConverter implements DrawHost, TableHost {
     }
   }
 
+  /** the properties of a paragraph the file does not have */
+  private get synth(): string {
+    return this.marks ? SYNTH_PPR : ''
+  }
+
   private push(out: string[], xml: string) {
     // adjacent tables would become one in Word
-    if (xml.startsWith('<w:tbl>') && out[out.length - 1]?.startsWith('<w:tbl>')) out.push('<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>')
+    if (xml.startsWith('<w:tbl>') && out[out.length - 1]?.startsWith('<w:tbl>')) out.push(`<w:p><w:pPr>${this.marks ? SYNTH : ''}<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>`)
     out.push(xml)
   }
 
@@ -264,6 +353,10 @@ export class OdtConverter implements DrawHost, TableHost {
     return false
   }
 
+  private get columnBreak(): string {
+    return `<w:r${this.marks ? ' oeo:n="0"' : ''}><w:br w:type="column"/></w:r>`
+  }
+
   private paragraph(p: ONode, out: string[], ctx: BlockCtx, numbered = false, start?: number) {
     const heading = p.name === 'text:h' ? Math.max(1, Math.min(10, Number(p.attrs['text:outline-level'] ?? 1) || 1)) : undefined
     const info = this.sty.para(p.attrs['text:style-name'] ?? p.attrs['text:cond-style-name'], heading)
@@ -274,7 +367,7 @@ export class OdtConverter implements DrawHost, TableHost {
       if (this.masterBreak(info.master, pp.pageNumber)) pbb = true
       else if (pp.pageNumber && !this.body.length) this.sect.pgStart = pp.pageNumber
       if (this.pendingBreak === 'page') pbb = true
-      else if (this.pendingBreak === 'column') prefix += '<w:r><w:br w:type="column"/></w:r>'
+      else if (this.pendingBreak === 'column') prefix += this.columnBreak
       this.pendingBreak = undefined
       prefix = this.pendingRuns + prefix
       this.pendingRuns = ''
@@ -283,7 +376,7 @@ export class OdtConverter implements DrawHost, TableHost {
       pbb = true
       ctx.pbb.on = false
     }
-    if (pp.breakBefore === 'column') prefix += '<w:r><w:br w:type="column"/></w:r>'
+    if (pp.breakBefore === 'column') prefix += this.columnBreak
     if (pbb && !pp.pbb) pp = { ...pp, pbb: true }
 
     // list label and indent
@@ -328,12 +421,17 @@ export class OdtConverter implements DrawHost, TableHost {
     // a paragraph a condition hides (as last evaluated)
     const hidden = p.kids.some((k) => isEl(k) && k.name === 'text:hidden-paragraph' && k.attrs['text:is-hidden'] === 'true')
     const rc = hidden ? { ...info.rc, rp: { ...info.rc.rp, vanish: true }, x: undefined } : info.rc
+    const { around, whole } = this
+    this.around = 0
+    this.whole = false
     this.inline(p.kids, rc, runs, 0)
+    this.around = around
+    this.whole = whole
     let outline: number | undefined
     if (heading && info.outline !== heading && heading <= 9) outline = heading - 1
     const markRPr = rPrXml(rc.rp)
     const pPr = pPrXml(pp, { style: info.styleId, numPr, ind, markRPr, tabBase, inheritedTabs: info.tabs, sz: info.sz, outline })
-    this.push(out, `<w:p>${pPr}${runs.xml()}</w:p>`)
+    this.push(out, `<w:p>${this.marks ? pPr.replace('<w:pPr>', '<w:pPr>' + this.mark(p)) : pPr}${runs.xml()}</w:p>`)
     if (ctx.top && pp.breakAfter) this.pendingBreak = pp.breakAfter
   }
 
@@ -416,7 +514,7 @@ export class OdtConverter implements DrawHost, TableHost {
       if (bb === 'page' || this.pendingBreak === 'page') pbb = true
       this.pendingBreak = undefined
       if (this.pendingRuns) {
-        this.push(out, `<w:p>${this.pendingRuns}</w:p>`)
+        this.push(out, `<w:p>${this.synth}${this.pendingRuns}</w:p>`)
         this.pendingRuns = ''
       }
     }
@@ -437,17 +535,19 @@ export class OdtConverter implements DrawHost, TableHost {
     } finally {
       this.columnWidth = saved
     }
-    return endWithParagraph(out.join(''))
+    return endWithParagraph(out.join(''), this.marks ? `<w:p>${SYNTH_PPR}</w:p>` : undefined)
   }
 
   boxBlocks(nodes: (ONode | string)[], width: number): string {
     const saved = this.columnWidth
+    const { mark } = this.draw
     this.columnWidth = width
     const out: string[] = []
     try {
       this.blocks(nodes, out, { top: false })
     } finally {
       this.columnWidth = saved
+      this.draw.mark = mark
     }
     return out.length ? endWithParagraph(out.join('')) : ''
   }
@@ -488,7 +588,7 @@ export class OdtConverter implements DrawHost, TableHost {
       const j = last.indexOf('</w:pPr>')
       this.body[i] = last.slice(0, j) + mark + last.slice(j)
     } else if (last.startsWith('<w:p>')) this.body[i] = `<w:p><w:pPr>${mark}</w:pPr>` + last.slice(5)
-    else this.body.push(`<w:p><w:pPr>${mark}</w:pPr></w:p>`)
+    else this.body.push(`<w:p><w:pPr>${this.marks ? SYNTH : ''}${mark}</w:pPr></w:p>`)
     this.sect = next
     this.sectStart = this.body.length
     this.applyColumnWidth()
@@ -497,40 +597,46 @@ export class OdtConverter implements DrawHost, TableHost {
   // ------------------------------------------------------------ inline content
 
   private inline(nodes: (ONode | string)[], rc: RunCtx, runs: Runs, depth: number) {
-    if (depth > 64) return
+    if (depth > 64) {
+      if (this.rec) this.rec.deep = true
+      return
+    }
     for (const n of nodes) {
       if (typeof n === 'string') {
         let t = n.replace(/[ \t\r\n]+/g, ' ')
         if (runs.space && t.startsWith(' ')) t = t.slice(1)
         if (!t) continue
         runs.space = t.endsWith(' ')
-        runs.text(changeCase(t, rc.transform, runs.last), this.sty.rPr(rc))
+        this.text(t, rc, runs)
         continue
       }
       if (n.name === 'office:annotation' || n.name === 'office:annotation-end') {
         this.annotation(n, runs)
         continue
       }
-      if (SKIP_INLINE.has(n.name) || n.name.startsWith('field:')) continue
+      if (SKIP_INLINE.has(n.name) || n.name.startsWith('field:')) {
+        this.point(n, runs)
+        continue
+      }
       switch (n.name) {
         case 'text:span':
-          this.inline(n.kids, this.sty.span(rc, n.attrs['text:style-name']), runs, depth + 1)
+          this.within(n, runs, false, () => this.inline(n.kids, this.sty.span(rc, n.attrs['text:style-name']), runs, depth + 1))
           break
         case 'text:a':
-          this.hyperlink(n, rc, runs, depth)
+          this.within(n, runs, false, () => this.hyperlink(n, rc, runs, depth))
           break
         case 'text:s': {
           const c = Math.max(1, Math.min(1000, Number(n.attrs['text:c'] ?? 1) || 1))
-          runs.text(' '.repeat(c), this.sty.rPr(rc))
+          runs.text(' '.repeat(c), this.rPr(rc))
           runs.space = false
           break
         }
         case 'text:tab':
-          runs.text('\t', this.sty.rPr(rc))
+          runs.text('\t', this.rPr(rc))
           runs.space = false
           break
         case 'text:line-break':
-          runs.text('\n', this.sty.rPr(rc))
+          runs.text('\n', this.rPr(rc))
           runs.space = true
           break
         case 'text:bookmark':
@@ -544,21 +650,26 @@ export class OdtConverter implements DrawHost, TableHost {
           break
         case 'text:page-number':
         case 'text:page-count':
-          this.field(n, rc, runs)
+          this.within(n, runs, true, () => this.field(n, rc, runs))
           break
         case 'text:hidden-text':
-          if (n.attrs['text:is-hidden'] === 'false' && n.attrs['text:string-value']) runs.text(changeCase(n.attrs['text:string-value'].replace(/[ \t\r\n]+/g, ' '), rc.transform, runs.last), this.sty.rPr(rc))
+          this.within(n, runs, true, () => {
+            if (n.attrs['text:is-hidden'] === 'false' && n.attrs['text:string-value']) this.text(n.attrs['text:string-value'].replace(/[ \t\r\n]+/g, ' '), rc, runs)
+          })
           break
         case 'text:ruby':
-          this.inline(child(n, 'text:ruby-base')?.kids ?? [], rc, runs, depth + 1)
+          this.within(n, runs, true, () => this.inline(child(n, 'text:ruby-base')?.kids ?? [], rc, runs, depth + 1))
           break
         case 'text:sequence-decls':
           break
         default:
           if (DRAW.has(n.name)) {
-            runs.raw(this.draw.object(n, this.sty.rPr(rc)))
+            this.draw.mark = this.attr(n)
+            const x = this.drawn(n, this.sty.rPr(rc))
+            runs.raw(x)
+            if (!x) this.point(n, runs)
             runs.space = false
-          } else this.inline(n.kids, rc, runs, depth + 1)
+          } else this.within(n, runs, true, () => this.inline(n.kids, rc, runs, depth + 1))
       }
     }
   }
@@ -571,7 +682,9 @@ export class OdtConverter implements DrawHost, TableHost {
       return
     }
     const l = this.link(href)
-    runs.raw(l.rid ? `<w:hyperlink r:id="${l.rid}" w:history="1">` : `<w:hyperlink w:anchor="${escAttr(l.anchor!)}" w:history="1">`)
+    // (marked as the link itself, not as something in it)
+    const own = this.marks && !this.whole ? ` oeo:n="${this.marks.link(a)}"` : ''
+    runs.raw(l.rid ? `<w:hyperlink r:id="${l.rid}" w:history="1"${own}>` : `<w:hyperlink w:anchor="${escAttr(l.anchor!)}" w:history="1"${own}>`)
     runs.inLink = true
     try {
       this.inline(a.kids, inner, runs, depth + 1)
@@ -597,20 +710,20 @@ export class OdtConverter implements DrawHost, TableHost {
 
   private bookmark(b: ONode, runs: Runs) {
     const name = b.attrs['text:name']
-    if (!name) return
+    if (!name) return this.point(b, runs)
     if (b.name === 'text:bookmark-end') {
       const id = this.bmOpen.get(name)
-      if (id === undefined) return
+      if (id === undefined) return this.point(b, runs)
       this.bmOpen.delete(name)
-      runs.raw(`<w:bookmarkEnd w:id="${id}"/>`)
+      runs.raw(`<w:bookmarkEnd w:id="${id}"${this.attr(b)}/>`)
       return
     }
     const word = this.bmName(name)
-    if (this.bmTaken.has(word)) return
+    if (this.bmTaken.has(word)) return this.point(b, runs)
     this.bmTaken.add(word)
     const id = this.bmNext++
-    runs.raw(`<w:bookmarkStart w:id="${id}" w:name="${escAttr(word)}"/>`)
-    if (b.name === 'text:bookmark') runs.raw(`<w:bookmarkEnd w:id="${id}"/>`)
+    runs.raw(`<w:bookmarkStart w:id="${id}" w:name="${escAttr(word)}"${this.attr(b)}/>`)
+    if (b.name === 'text:bookmark') runs.raw(`<w:bookmarkEnd w:id="${id}"${this.attr(b)}/>`)
     else this.bmOpen.set(name, id)
   }
 
@@ -626,11 +739,11 @@ export class OdtConverter implements DrawHost, TableHost {
     const shown = textContent(n).trim() || '1'
     const select = n.attrs['text:select-page']
     if (page && select && select !== 'current') {
-      runs.text(shown, this.sty.rPr(rc))
+      runs.text(shown, this.rPr(rc))
       return
     }
     const instr = (page ? 'PAGE' : 'NUMPAGES') + (FIELD_SWITCH[n.attrs['style:num-format'] ?? ''] ?? '')
-    runs.raw(`<w:fldSimple w:instr=" ${instr} "><w:r>${this.sty.rPr(rc)}<w:t>${escText(shown)}</w:t></w:r></w:fldSimple>`)
+    runs.raw(`<w:fldSimple w:instr=" ${instr} "><w:r>${this.rPr(rc)}<w:t>${escText(shown)}</w:t></w:r></w:fldSimple>`)
     runs.space = false
     runs.last = shown
   }
@@ -638,12 +751,16 @@ export class OdtConverter implements DrawHost, TableHost {
   private note(n: ONode, rc: RunCtx, runs: Runs) {
     const cit = child(n, 'text:note-citation')
     const label = cit?.attrs['text:label']
+    const own = this.attr(n)
     const body = child(n, 'text:note-body')
     const sup = (r: RP) => ({ ...r, va: 'superscript' as const })
     if (this.inNote || this.sty.inMaster || this.draw.inBox || !body) {
       // Word has no notes in notes, headers or text boxes: the citation stays
       const t = label ?? textContent(cit ?? '').trim()
-      if (t) runs.text(t, rPrXml(sup(rc.rp), rc.rStyle))
+      this.within(n, runs, true, () => {
+        const x = rPrXml(sup(rc.rp), rc.rStyle)
+        if (t) runs.text(t, this.around ? markRPr(x, this.around) : x)
+      })
       return
     }
     const cls = n.attrs['text:note-class'] === 'endnote' ? 'endnote' : 'footnote'
@@ -670,7 +787,7 @@ export class OdtConverter implements DrawHost, TableHost {
     list.push(`<w:${cls} w:id="${id}">${endWithParagraph(prependRuns(xml || '<w:p/>', mark))}</w:${cls}>`)
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(
-      `<w:r>${rPrXml(sup(bodyStyle ? {} : rc.rp), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
+      `<w:r${own}>${rPrXml(sup(bodyStyle ? {} : rc.rp), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
     )
   }
 
@@ -680,14 +797,16 @@ export class OdtConverter implements DrawHost, TableHost {
     const ref = (id: number) => `<w:r><w:commentReference w:id="${id}"/></w:r>`
     if (n.name === 'office:annotation-end') {
       const id = name === undefined ? undefined : this.commentOpen.get(name)
-      if (id === undefined) return
+      if (id === undefined) return this.point(n, runs)
       this.commentOpen.delete(name!)
+      if (this.marks) this.marks.comments[id].end = this.marks.inside(n, this.around)
       runs.raw(`<w:commentRangeEnd w:id="${id}"/>${ref(id)}`)
       return
     }
     // Word has comments in the body only
     if (this.sty.inMaster || this.inNote || this.draw.inBox) return
     const id = this.comments.length
+    if (this.marks) this.marks.comments[id] = { start: this.marks.inside(n, this.around) }
     const get = (tag: string) => {
       const el = child(n, tag)
       return el ? textContent(el).trim() : ''
@@ -861,7 +980,8 @@ export class OdtConverter implements DrawHost, TableHost {
 
   // ------------------------------------------------------------ document
 
-  async convert(): Promise<Blob> {
+  /** the parts of the DOCX package */
+  async convert(): Promise<Map<string, PartData>> {
     const text = this.pkg.body('text')
     if (!text) {
       // an encrypted content.xml parses to noise without office:body
@@ -893,24 +1013,24 @@ export class OdtConverter implements DrawHost, TableHost {
     this.applyColumnWidth()
 
     this.blocks(text.kids, this.body, { top: true })
-    if (this.pendingRuns) this.body.push(`<w:p>${this.pendingRuns}</w:p>`)
+    if (this.pendingRuns) this.body.push(`<w:p>${this.synth}${this.pendingRuns}</w:p>`)
     // comment ranges never closed end with the document
     const open = [...this.commentOpen.values()]
-    if (open.length) this.body.push(`<w:p>${open.map((id) => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`).join('')}</w:p>`)
+    if (open.length) this.body.push(`<w:p>${this.synth}${open.map((id) => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`).join('')}</w:p>`)
     this.commentOpen.clear()
     const ends = this.closeBookmarks()
     if (ends) this.body.push(ends)
-    if (!this.body.length) this.body.push('<w:p/>')
+    if (!this.body.length) this.body.push(this.marks ? `<w:p>${this.synth}</w:p>` : '<w:p/>')
 
     const all = [...this.sections, this.sect]
     const sectXml = all.map((s, k) => this.sectPrXml(s, all[k - 1]))
     const bodyXml = this.body.join('').replace(/<!--S(\d+)-->/g, (_, k: string) => sectXml[Number(k)])
     const bg = this.layoutOf(all[0].master).bg
-    const doc = `${XML_HEAD}<w:document ${NS}>${bg ? `<w:background w:color="${bg}"/>` : ''}<w:body>${bodyXml}${sectXml[sectXml.length - 1]}</w:body></w:document>`
+    const doc = `${XML_HEAD}<w:document ${NS}${this.rec ? ` ${OEO_NS}` : ''}>${bg ? `<w:background w:color="${bg}"/>` : ''}<w:body>${bodyXml}${sectXml[sectXml.length - 1]}</w:body></w:document>`
     return this.pack(doc, !!bg)
   }
 
-  private pack(documentXml: string, background: boolean): Promise<Blob> {
+  private pack(documentXml: string, background: boolean): Map<string, PartData> {
     const parts: PackPart[] = [
       { path: 'word/styles.xml', xml: this.sty.stylesXml(NS), type: `${WML}.styles+xml`, rel: 'styles' },
       {
@@ -932,7 +1052,7 @@ export class OdtConverter implements DrawHost, TableHost {
     if (this.comments.length)
       parts.push({ path: 'word/comments.xml', xml: `${XML_HEAD}<w:comments ${NS}>${this.comments.join('')}</w:comments>`, type: `${WML}.comments+xml`, rel: 'comments', part: this.commentPart })
     for (const { path, part, xml } of this.hf) parts.push({ path: 'word/' + path, xml, type: `${WML}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part })
-    return packDocx(documentXml, this.docPart, parts, this.media, coreXml(this.pkg.meta))
+    return docxFiles(documentXml, this.docPart, parts, this.media, coreXml(this.pkg.meta))
   }
 }
 
@@ -944,7 +1064,7 @@ function decodeURIComponentSafe(s: string): string {
   }
 }
 
-/** Converts an OpenDocument text document to a DOCX file. */
-export async function odtToDocx(pkg: OdfPackage): Promise<Blob> {
-  return new OdtConverter(pkg).convert()
+/** Converts an OpenDocument text document to a DOCX file. `rec`: one that is written back, marked with what it comes from. */
+export async function odtToDocx(pkg: OdfPackage, rec?: OdtRecord): Promise<Blob> {
+  return writeZip(await new OdtConverter(pkg, rec).convert(), `${WML}.document`)
 }
