@@ -563,6 +563,18 @@ describe('xlsx keyboard focus', () => {
     expect(await v.shown('B2')).toBe('x')
     expect(v.errors).toEqual([])
   })
+
+  test('Ctrl/⌘+A from outside the viewer selects the sheet without taking the focus', async () => {
+    const v = await viewer({ src: 'samples/sample.xlsx', editable: true, onSave: true, hostControls: true })
+    await v.page.locator('.de-ebar').waitFor()
+    // a host button has the focus: Ctrl/⌘+A selects the sheet (captureSelectAll), the focus stays on the button
+    await v.page.getByRole('button', { name: 'Host undo', exact: true }).focus()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
+    expect(await v.page.evaluate(() => document.activeElement?.textContent)).toBe('Host undo')
+    expect(await v.page.evaluate(() => !!document.activeElement?.closest('.de-grid'))).toBe(false)
+    expect(v.errors).toEqual([])
+  })
 })
 
 describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
