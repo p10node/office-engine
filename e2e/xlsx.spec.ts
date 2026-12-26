@@ -1588,3 +1588,38 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     expect(none.errors).toEqual([])
   })
 })
+
+describe('xlsx pointer positions', () => {
+  test('pointer positions inside a scaled and transformed container', async () => {
+    const v = await open()
+    const setRoot = (style: Record<string, string>) =>
+      v.page.evaluate((style) => Object.assign(document.querySelector<HTMLElement>('.de-root')!.style, style), style)
+
+    // scaled to .8 from its top-left corner: the pointer is on screen, the grid's pixels are not
+    await setRoot({ transformOrigin: '0 0', transform: 'scale(0.8)' })
+    for (const ref of ['A2', 'B10', 'B25']) {
+      await v.clickCell(ref)
+      expect(await v.page.locator('.de-fx-ref').innerText()).toBe(ref)
+    }
+    const b8 = await v.shown('B8')
+    await v.typeCell('B10', 'scaled')
+    expect(await v.shown('B10')).toBe('scaled')
+    expect(await v.shown('B8')).toBe(b8)
+
+    // a centred dialog (translate(-50%, -50%)): a menu opened at the pointer stays at the pointer, inside the window
+    await setRoot({ position: 'fixed', left: '50%', top: '50%', width: '900px', height: '600px', transform: 'translate(-50%, -50%)', transformOrigin: '' })
+    await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-root')!.getBoundingClientRect().width === 900)
+    const box = (await v.page.locator('.de-root').boundingBox())!
+    const at = { x: box.x + 120, y: box.y + 120 }
+    await v.page.mouse.click(at.x, at.y, { button: 'right' })
+    const menu = v.page.locator('.de-ctx').first()
+    await menu.waitFor()
+    const m = (await menu.boundingBox())!
+    expect(Math.abs(m.x - at.x)).toBeLessThan(1.5)
+    expect(Math.abs(m.y - at.y)).toBeLessThan(1.5)
+    const view = v.page.viewportSize()!
+    expect(m.x + m.width).toBeLessThanOrEqual(view.width)
+    expect(m.y + m.height).toBeLessThanOrEqual(view.height)
+    expect(v.errors).toEqual([])
+  })
+})
