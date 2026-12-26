@@ -131,7 +131,7 @@ export class OdtStyles {
   }
 
   /** effective font size along a style chain (style first), from the default size */
-  private chainSize(chain: ONode[], base = this.defaultSize): number {
+  chainSize(chain: ONode[], base = this.defaultSize): number {
     let sz = base
     for (const s of [...chain].reverse()) sz = fontSize(child(s, 'style:text-properties')?.attrs['fo:font-size'], sz) ?? sz
     return sz

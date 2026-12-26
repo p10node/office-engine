@@ -34,7 +34,8 @@ DocViewer ─ useDocument ─ DocumentClient ⇄ RPC ⇄ Engine
 ```
 src/core     parsers, DOM-free (runs in worker / Bun)
   crypto     password-protected OOXML: SHA, HMAC and AES decryption, and the two descriptors of [MS-OFFCRYPTO] (no crypto.subtle: it is missing on http://)
-  legacy     .doc / .xls / .ppt (compound file reader + converters), .rtf, OpenDocument → DOCX / XLSX / PPTX
+  legacy     .doc / .xls / .ppt (compound file reader + converters), .rtf, OpenDocument → DOCX / XLSX / PPTX;
+             odf/odt-record.ts + odt-write*.ts write an edited .odt back (`nativeOdf`)
   iwork      Pages / Keynote / Numbers → DOCX / PPTX / XLSX
   visio      Visio drawings (.vsdx) → PPTX
   mail       e-mail messages (.eml, .emlx, .msg, .oft) → DOCX (MIME, Outlook's MAPI properties, compressed RTF)

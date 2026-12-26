@@ -69,6 +69,8 @@ interface AnyAdapter extends Adapter<unknown> {
 const handed = new WeakMap<DocumentClient, Promise<SessionState>>()
 
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
+  // (what such a file is edited as is not the document the others of the room, or its server, have of it)
+  if (client.info?.ext === 'odt') throw new Error('An OpenDocument file opened to be saved in its own format (nativeOdf) cannot be edited in a room: open it without that option')
   const transport = typeof opts.transport === 'string' ? new WebSocketTransport(opts.transport) : opts.transport
   const docx = client.kind === 'docx' ? new DocxCollab(client) : undefined
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter

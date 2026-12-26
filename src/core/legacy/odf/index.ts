@@ -4,6 +4,7 @@ import { OdfPackage } from './common'
 import { odpToPptx } from './odp'
 import { odsToXlsx } from './ods'
 import { odtToDocx } from './odt'
+import { OdtRecord } from './odt-record'
 import { dict } from '../../dict'
 
 export type OdfFormat = 'odt' | 'ods' | 'odp'
@@ -35,6 +36,23 @@ export async function odfFormatOf(src: ZipArchive | string): Promise<OdfFormat |
     if (/manifest:full-path\s*=\s*["']\/["']/.test(e[0])) return ofMime(/manifest:media-type\s*=\s*["']([^"']+)["']/.exec(e[0])?.[1])
   }
   return null
+}
+
+/** a text document in a package, not a template (.ott) or a master document (.odm): what `docxToOdt` writes back */
+const NATIVE = 'application/vnd.oasis.opendocument.text'
+
+/**
+ * A text document (.odt) as the DOCX it is edited as when it is saved as .odt again (see `docxToOdt`), null for a file
+ * that is not: a template, a master document. `odd`: why the file is one that changes cannot be put into.
+ */
+export async function odtToEdit(src: ZipArchive): Promise<{ file: Blob } | { odd: string } | null> {
+  if (!src.has('mimetype') || (await src.text('mimetype')).trim() !== NATIVE) return null
+  const pkg = await OdfPackage.open(src, true)
+  const odd = pkg.source!.content.odd ?? pkg.source!.styles?.odd
+  if (odd) return { odd }
+  const rec = new OdtRecord()
+  const file = await odtToDocx(pkg, rec)
+  return rec.deep ? { odd: 'its text is nested too deep' } : { file }
 }
 
 /** Converts an OpenDocument package (ZIP) or flat XML document to the Office Open XML file it opens as. */

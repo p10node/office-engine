@@ -21,6 +21,8 @@ import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
 import { isVisioZip, openVisio } from '../visio'
 import { isMsg, mailTextFormat, openMail, type OpenedMail } from '../mail'
 import { convertBiff, convertCfb, convertFlatOdf, convertOdfZip, convertRtf, isCfb, legacyFormatOf, type Converted } from '../legacy'
+import { unmarked } from '../legacy/odf/odt-record'
+import { docxToOdt } from '../legacy/odf/odt-write'
 import { XlsxCollabWorker, xlsxDigest } from '../../collab/xlsx-worker'
 import type { XOp } from '../../collab/xlsx-ops'
 import type { ApplyKind } from '../../collab/session'
@@ -68,6 +70,10 @@ export class Engine {
   /** a PDF file: read as the view asks (pdf.js draws it on the main thread) */
   private pdfFile?: ByteSource
   private mail: OpenedMail | null = null
+  /** an OpenDocument text file saved in its own format: the file as opened (`docx` is what it is edited as) */
+  private odt?: Blob
+  /** told once the document is read (nothing listens before) */
+  private notice?: string
 
   constructor(private emit: Emit) {}
 
@@ -144,7 +150,9 @@ export class Engine {
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
-      converted = await convertOdfZip(zip)
+      converted = await convertOdfZip(zip, params.nativeOdf)
+      if (converted?.native) this.odt = new Blob([(await source.read(0, source.size)) as BlobPart])
+      if (converted?.notNative) this.notice = `This OpenDocument file is saved as a Word document: ${converted.notNative}`
       if (converted) zip = await ZipArchive.open(new BlobSource(converted.file))
     }
     let from: OpenResult['from'] = mail?.from
@@ -163,7 +171,7 @@ export class Engine {
     const flavor = await pkg.flavor()
     const res: OpenResult = {
       kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
-      ...(flavor ? { ext: flavor.ext } : {}),
+      ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
     }
@@ -225,6 +233,7 @@ export class Engine {
             onMeta: (m) => this.emit('docx:meta', m),
             onProgress: (loaded, total) => this.emit('progress', { phase: 'parse', loaded, total }),
           })
+          if (this.notice) this.warn(this.notice)
           this.emit('docx:done', {})
         } catch (e) {
           this.emit('docx:done', { error: (e as Error).message })
@@ -232,6 +241,7 @@ export class Engine {
         return
       }
       case 'docx.edit':
+        if (this.odt && JSON.stringify((args[0] as EditOp).list).includes('"tc":')) this.warn('Tracked changes cannot be saved in an OpenDocument file: accept or reject them before saving')
         return applyEdit(this.need(this.docx), args[0] as EditOp)
       case 'docx.table':
         return applyTable(this.need(this.docx), args[0] as TableOp)
@@ -244,8 +254,10 @@ export class Engine {
       case 'docx.styleSet':
         return setStyleLook(this.need(this.docx), args[0] as string, args[1] as StyleLook)
       case 'docx.page':
+        this.notInOdt('The page setup')
         return setPage(this.need(this.docx), args[0] as PageSet)
       case 'docx.hf':
+        this.notInOdt('Headers and footers')
         return setHeaderFooter(this.need(this.docx), args[0] as HFSet)
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
@@ -259,7 +271,7 @@ export class Engine {
         return this.comments().put(id, c)
       }
       case 'save':
-        return this.save()
+        return this.save(args[0] as 'docx' | undefined)
       case 'dirty':
         return this.pdfFile ? false : this.docx ? this.docx.dirty : this.xlsxEd ? this.xlsxEd.dirty : this.pptx ? this.pptx.dirty : this.need(this.pkg).dirty
       case 'xlsx.load': {
@@ -551,13 +563,28 @@ export class Engine {
     return res
   }
 
-  private async save(): Promise<Blob> {
+  private async save(as?: 'docx'): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
+    if (this.docx && this.odt) {
+      const docx = await saveDocx(this.docx)
+      if (as !== 'docx') return docxToOdt(this.odt, docx, (text) => this.warn(text))
+      const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(docx)))
+      pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
+      return pkg.save(docx.type)
+    }
     if (this.docx) return saveDocx(this.docx)
     if (this.xlsx) return this.xed().save()
     if (this.pptx) return this.pptx.save()
     throw new Error('Saving is not supported for this document yet')
+  }
+
+  /** refuses a change that could not be saved in the OpenDocument file, before it is made */
+  private notInOdt(what: string) {
+    if (!this.odt) return
+    const text = `${what} of an OpenDocument file cannot be changed here`
+    this.emit('warning', { text })
+    throw new Error(text)
   }
 
   dispose() {
@@ -568,7 +595,7 @@ export class Engine {
   private forget() {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
     this.plainText = this.original = this.mail = null
-    this.fileName = undefined
+    this.fileName = this.odt = this.notice = undefined
     this.warned.clear()
   }
 

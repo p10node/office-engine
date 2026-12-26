@@ -609,10 +609,11 @@ await doc.call('mail.attachment', 0)       // an attachment's file (a Blob of it
 // open(src, { mail: { texts: { from: 'Von', … }, locale: 'de-DE' } }): the words of a message's header and the locale of its dates
 doc.info.imported                          // 'csv' / 'tsv' / 'text' / 'markdown' / 'html' / 'svg' / 'mermaid' / 'plantuml' / 'graphviz' / 'code': a plain file, built as xlsx / docx (editable)
 doc.info.language                          // 'code' (a source file): its language, 'typescript' / 'python' / 'json'… (the hint's own word when it is not one the highlighter knows)
-doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'odt' / 'ods' / 'odp': converted to docx / xlsx / pptx (editable, saved as such)
+doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'odt' / 'ods' / 'odp': converted to docx / xlsx / pptx (editable, saved as such; an .odt as .odt with `nativeOdf`)
 // open(src, { password }): a .docx / .xlsx / .pptx encrypted with one; without the right one the error has a `code` (see Password-protected files)
 doc.info.encrypted                         // true: it was opened with a password. What 'save' gives has none
-doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx)
+doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx); 'odt': an .odt that is saved as one
+// open(src, { nativeOdf: true }): an .odt is saved as .odt, what was not edited kept as it is in the file (default: saved as .docx)
 doc.on('docx:blocks', (blocks) => {})      // docx: streamed blocks
 await doc.call('docx.start')
 doc.call('xlsx.load', 0)                   // xlsx: stream sheet
@@ -647,6 +648,7 @@ const comments = await doc.call('comments.list')  // DocComment[]: threads are r
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
 const blob = await doc.call('save')        // edited file
+const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as
 await doc.call('plain.source')             // text of a Markdown / HTML / diagram / source file (null for other files)
 await doc.call('plain.original')           // a source file's bytes as opened (null for other files)
 doc.destroy()

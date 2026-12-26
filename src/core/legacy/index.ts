@@ -9,7 +9,7 @@ import type { DocKind } from '../opc'
 import type { ZipArchive } from '../zip'
 import { Cfb, isCfb } from './cfb'
 import { docToDocx } from './doc'
-import { odfToOoxml, odfFormatOf, type OdfFormat } from './odf'
+import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
 import { pptToPptx } from './ppt'
 import { rtfToDocx } from './rtf'
 import { biffToXlsx, xlsToXlsx } from './xls'
@@ -79,7 +79,17 @@ export interface Converted {
   /** the Office Open XML file */
   file: Blob
   format: LegacyFormat
+  /** the file is saved in its own format (`docxToOdt`) */
+  native?: boolean
+  /** why it is not although that was asked for */
+  notNative?: string
 }
+
+/**
+ * Whether an OpenDocument file is saved in its own format when `nativeOdf` is not given. (Off: saving writes the
+ * Office Open XML file, as for the other formats converted here.)
+ */
+export const NATIVE_ODF = false
 
 /** Converts a compound file: a Word, Excel or PowerPoint 97-2003 file (also 95 and older where supported). */
 export async function convertCfb(bytes: Uint8Array): Promise<Converted> {
@@ -108,8 +118,8 @@ export async function convertRtf(bytes: Uint8Array): Promise<Converted> {
   return { file: await rtfToDocx(bytes), format: 'rtf' }
 }
 
-/** Converts an OpenDocument package, or null when the ZIP is not one. */
-export async function convertOdfZip(zip: ZipArchive): Promise<Converted | null> {
+/** Converts an OpenDocument package, or null when the ZIP is not one. `native`: it is to be saved in its own format (text documents). */
+export async function convertOdfZip(zip: ZipArchive, native = NATIVE_ODF): Promise<Converted | null> {
   const format = await odfFormatOf(zip)
   if (!format) {
     // OpenOffice.org 1.x (.sxw, .sxc, .sxi): the format OpenDocument came from
@@ -117,6 +127,11 @@ export async function convertOdfZip(zip: ZipArchive): Promise<Converted | null> 
       throw new Error('OpenOffice.org 1.x documents are not supported (open and save them as OpenDocument first)')
     }
     return null
+  }
+  if (native && format === 'odt') {
+    const own = await odtToEdit(zip)
+    if (own && 'file' in own) return { file: own.file, format, native: true }
+    if (own) return { file: await odfToOoxml(zip, format), format, notNative: own.odd }
   }
   return { file: await odfToOoxml(zip, format), format }
 }

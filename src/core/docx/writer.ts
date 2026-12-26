@@ -244,13 +244,20 @@ function wrapsOf(doc: DocxDocument, src: SrcRef | undefined): RNode[] {
   return (run && p && wrapChains(p).get(run)) || []
 }
 
+/** the mark a converter left on a field (see `legacy/odf/odt-record.ts`): in the properties of its run */
+function sourceMark(n: RNode | undefined): RNode | undefined {
+  const r = n && (local(n.q) === 'r' ? n : kidOf(n, 'r'))
+  return kidOf(r, 'rPr')?.c.find((c): c is RNode => isNode(c) && c.q === 'oeo:src')
+}
+
 function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined {
   if (!src) return undefined
   const p = origPara(doc, src[0])
   if (!p) return undefined
   let runs = runCache.get(p)
   if (!runs) runCache.set(p, (runs = collectRunsRaw(p)))
-  const run = runs[src[1]]
+  // (a reference may come from a peer: the name of something every list has is not a run)
+  const run = Number.isInteger(src[1]) ? runs[src[1]] : undefined
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
@@ -1021,10 +1028,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
         if (run.obj === 'field') {
           let rPr = baseRPr(undefined)
           if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+          const from = origRun(doc, run.src)
+          const mark = sourceMark(from)
+          if (mark) (rPr ??= el(W + 'rPr')).c.push(clone(mark))
           // (the instruction of the file, when it is one of a page number: checked here too, a spec may come from a peer)
           const instr = typeof run.instr === 'string' && PAGE_FIELD.test(run.instr) ? run.instr : run.kind
           body += `<${W}fldSimple ${W}instr=" ${escAttr(instr)} ">${runXml(rPr, `<${W}t>1</${W}t>`)}</${W}fldSimple>`
-          map.push({ d: run.set })
+          map.push({ ...(from ? { src: run.src } : {}), d: run.set })
         } else if (run.obj === 'sym') {
           // (from the clipboard or a peer: checked)
           const y = run.sym
@@ -1954,6 +1964,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('')
       setOrdered(pr, xml ? (parseRaw(`<${W}tcBorders>${xml}</${W}tcBorders>`)[0] as RNode) : undefined, 'tcBorders', TCPR_ORDER)
     }
+    const mark = cell?.made || !src ? kidOf(pr, 'src') : undefined
+    if (mark?.q === 'oeo:src') setAttr(mark, 'oeo:made', '1')
     if (cell?.vAlign) setOrdered(pr, el(W + 'vAlign', { [val]: cell.vAlign === 'middle' ? 'center' : cell.vAlign }), 'vAlign', TCPR_ORDER)
     return serialize(pr)
   }

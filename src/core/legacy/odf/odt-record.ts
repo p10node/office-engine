@@ -1,6 +1,6 @@
 /**
- * What the OpenDocument text converter notes about where things came from, for a file that is to be written back
- * as .odt. The DOCX it makes is the document the editor works on; its paragraphs, runs, tables and
+ * What the OpenDocument text converter notes about where things came from, for a file that is written back as .odt
+ * (see `odt-write.ts`). The DOCX it makes is the document the editor works on; its paragraphs, runs, tables and
  * objects carry marks (in a namespace of their own) that say which element of content.xml they are. The marks are in
  * places every edit keeps: paragraph and run properties are copied from the source when a paragraph is written
  * again, an object's run and a point between runs are written back as they were. A DOCX with marks never leaves the
@@ -10,7 +10,10 @@ import type { ONode } from './common'
 
 export const OEO_NS = 'xmlns:oeo="urn:p10node:office-engine:odf-source"'
 
-/** the mark of a paragraph, run, table, row or cell: a child of its properties; `cased`: see `OdtRecord.cased` */
+/**
+ * the mark of a paragraph, run, table, row or cell: a child of its properties; `cased`: see `OdtRecord.cased`. A cell
+ * made in the editor has the mark of the one it was made like, with oeo:made
+ */
 export const mark = (id: number, cased?: number) => `<oeo:src oeo:n="${id}"${cased === undefined ? '' : ` oeo:t="${cased}"`}/>`
 /** the mark of a paragraph the file does not have (between two tables, at the end of a cell…) */
 export const SYNTH = mark(0)
@@ -69,6 +72,8 @@ export class OdtRecord {
   readonly comments: { start: number; end?: number }[] = []
   /** the letters shown in another case than the file has them, one run for those that follow each other in a word */
   readonly cased: Cased[] = []
+  /** the words, as shown, whose style decides on their letters' case (`changeCase`) */
+  readonly turned = new Set<string>()
 
   id(n: ONode): number {
     let id = this.ids.get(n)

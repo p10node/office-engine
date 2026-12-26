@@ -260,7 +260,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
   opts.signal?.addEventListener('abort', stop, { once: true })
   try {
     const name = opts.name ?? (typeof File !== 'undefined' && input instanceof File ? input.name : undefined)
-    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), ...(opts.password !== undefined ? { password: opts.password } : {}), maxUnpacked: opts.maxUnpacked ?? GB }).catch((e: unknown) => {
+    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), ...(opts.password !== undefined ? { password: opts.password } : {}), nativeOdf: false, maxUnpacked: opts.maxUnpacked ?? GB }).catch((e: unknown) => {
       throw e instanceof PasswordError ? new ConvertError(e.message, e.code) : e
     })
     aborted(opts.signal)

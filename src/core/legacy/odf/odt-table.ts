@@ -59,6 +59,21 @@ function readRows(el: ONode, out: Row[], header: boolean) {
   }
 }
 
+/** whether a table has more rows or columns than are read: written again, it would lose them */
+export function cutShort(t: ONode): boolean {
+  const times = (n: ONode, a: string) => Math.max(1, Number(n.attrs[a] ?? 1) || 1)
+  let total = 0
+  const over = (el: ONode): boolean =>
+    children(el).some((k) => {
+      if (k.name === 'table:table-header-rows' || k.name === 'table:table-rows' || k.name === 'table:table-row-group') return over(k)
+      if (k.name !== 'table:table-row') return false
+      const rows = times(k, 'table:number-rows-repeated')
+      const cells = children(k).reduce((n, c) => n + (/^table:(covered-)?table-cell$/.test(c.name) ? times(c, 'table:number-columns-repeated') : 0), 0)
+      return rows > MAX_REPEAT || (total += rows) > MAX_ROWS || cells > MAX_COLS
+    })
+  return over(t)
+}
+
 /** Converts a table to w:tbl; `avail` is the width (points) between the margins (or of the cell around it). */
 export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false): string {
   const tp = host.props('table', t.attrs['table:style-name'], 'style:table-properties')

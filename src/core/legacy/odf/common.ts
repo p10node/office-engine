@@ -58,6 +58,8 @@ export class SourceMap {
    * the usual ODF ones, declarations that change on the way, elements that do not close as they open.
    */
   odd?: string
+  /** the namespace of each prefix (one that means two makes the file `odd`) */
+  readonly prefixes = new Map<string, string>()
   constructor(readonly xml: string) {}
 
   /** an element as written */
@@ -167,7 +169,8 @@ export function parseOdfXml(xml: string, map?: SourceMap): ONode {
           const prefix = m[1].slice(6)
           own.set(prefix, v)
           // (a prefix that means the same everywhere in the file, the usual one for an ODF namespace)
-          if (map && ((CANON[v] ?? prefix) !== prefix || (CANON_PREFIX.has(prefix) && !CANON[v]))) map.odd ??= 'it names the namespaces in its own way'
+          if (map && ((CANON[v] ?? prefix) !== prefix || (CANON_PREFIX.has(prefix) && !CANON[v]) || (map.prefixes.get(prefix) ?? v) !== v)) map.odd ??= 'it names the namespaces in its own way'
+          map?.prefixes.set(prefix, v)
         } else pairs.push([m[1], v])
       }
     }

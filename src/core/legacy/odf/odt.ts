@@ -237,6 +237,7 @@ export class OdtConverter implements DrawHost, TableHost {
     const shown = changeCase(t, rc.transform, runs.last)
     const rPr = this.rPr(rc)
     const { marks } = this
+    if (marks && (rc.transform === 'capitalize' || rc.transform === 'lowercase')) for (const word of shown.split(' ')) if (word) marks.turned.add(word)
     if (!marks || shown === t) {
       runs.text(shown, rPr)
       return

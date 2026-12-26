@@ -146,6 +146,12 @@ export class OdtNumbering {
     return { level: { labeled, left, hanging, relative, start }, lvl }
   }
 
+  /** the list style an abstract numbering was made of */
+  styleOf(abs: string | undefined): ONode | undefined {
+    for (const [ls, a] of this.abs) if (String(a.id) === abs) return ls
+    return undefined
+  }
+
   /** the levels of a list style */
   levels(ls: ONode): Level[] {
     return this.abstract(ls).levels
