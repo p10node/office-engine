@@ -198,9 +198,10 @@ const partName = (name: string) => name.replace(/\\/g, '/').replace(/^\/+/, '')
 /**
  * Re-packs an archive: unchanged entries are copied as stored (no recompression,
  * zero-copy when the source is a Blob); changed/added entries are deflated.
- * `changes`: path → new data, or null to delete.
+ * `changes`: path → new data, or null to delete. `folders`: the entries of folders are kept too (Office Open XML
+ * packages have none, OpenDocument ones do).
  */
-export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, PartData | null>, type = 'application/zip'): Promise<Blob> {
+export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, PartData | null>, type = 'application/zip', opts: { folders?: boolean } = {}): Promise<Blob> {
   const enc = new TextEncoder()
   const parts: BlobPart[] = []
   const central: Uint8Array[] = []
@@ -281,7 +282,15 @@ export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, Pa
     writeEntry(name, 8, d.crc, d.csize, d.size, time, date, d.chunks as BlobPart[])
   }
 
-  for (const e of zip?.list() ?? []) {
+  const folders = opts.folders && zip ? [...zip.folders] : []
+  const foldersTo = (n: number) => {
+    while (folders.length && folders[0].before <= n) {
+      const f = folders.shift()!
+      writeEntry(partName(f.name), 0, 0, 0, 0, f.time, f.date, [])
+    }
+  }
+  for (const [i, e] of (zip?.list() ?? []).entries()) {
+    foldersTo(i)
     const key = normalize(e.name)
     const ch = pending.get(key)
     if (ch) {
@@ -294,6 +303,7 @@ export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, Pa
     if (IS_BUN && raw instanceof Blob) raw = new Uint8Array(await raw.arrayBuffer())
     writeEntry(partName(e.name), e.method, e.crc, e.compSize, e.size, e.time, e.date, [raw as BlobPart])
   }
+  foldersTo(Infinity)
   for (const { name, data } of pending.values()) if (data !== null) await writeNew(name, data)
 
   const cdSize = central.reduce((n, c) => n + c.length, 0)

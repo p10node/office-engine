@@ -174,11 +174,16 @@ export class OoxmlPack {
 
   /** writes the ZIP blob: `[Content_Types].xml` and `_rels/.rels` first, as Office does, then the parts as added */
   pack(extraRootRels = ''): Promise<Blob> {
+    return writeZip(this.parts(extraRootRels), this.mime)
+  }
+
+  /** the files of the package, not packed */
+  parts(extraRootRels = ''): Map<string, PartData> {
     const overrides = [...this.overrides].map(([path, type]) => `<Override PartName="/${path}" ContentType="${type}"/>`).join('')
     const types =
       `${XML_HEAD}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
       `<Default Extension="xml" ContentType="application/xml"/>${[...this.defaults].join('')}${overrides}</Types>`
-    return writeZip(new Map<string, PartData>([['[Content_Types].xml', types], ['_rels/.rels', rootRelsXml(this.main, extraRootRels)], ...this.files]), this.mime)
+    return new Map<string, PartData>([['[Content_Types].xml', types], ['_rels/.rels', rootRelsXml(this.main, extraRootRels)], ...this.files])
   }
 }
 

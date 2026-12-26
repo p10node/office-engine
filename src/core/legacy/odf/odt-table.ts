@@ -8,6 +8,8 @@ export interface TableHost {
   props(family: string, name: string | undefined, group: string): Record<string, string>
   /** the blocks of a cell (ending with a paragraph); `pbb`: its first paragraph starts a page */
   cellBlocks(cell: ONode, width: number, pbb: boolean): string
+  /** what a table, row or cell is marked with to be found again when the file is written back ('' when it is not) */
+  mark(node: ONode): string
 }
 
 /** Word's limit */
@@ -147,7 +149,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
   const cellPr = (node: ONode, w: number, cs: number, merge: string, bg: string | undefined) => {
     const l = lookOf(node.attrs['table:style-name'])
     const fill = l.clear ? undefined : (l.fill ?? bg)
-    const x = `<w:tcW w:w="${w}" w:type="dxa"/>${cs > 1 ? `<w:gridSpan w:val="${cs}"/>` : ''}${merge}${l.borders}${fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : ''}${l.rest}`
+    const x = `<w:tcW w:w="${w}" w:type="dxa"/>${cs > 1 ? `<w:gridSpan w:val="${cs}"/>` : ''}${merge}${l.borders}${fill ? `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>` : ''}${l.rest}${host.mark(node)}`
     return { x, pad: l.pad }
   }
 
@@ -162,6 +164,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     if (exact && exact > 0) trPr += `<w:trHeight w:val="${tw(exact)}" w:hRule="exact"/>`
     else if (min && min > 0) trPr += `<w:trHeight w:val="${tw(min)}" w:hRule="atLeast"/>`
     if (row.header) trPr += '<w:tblHeader/>'
+    trPr += host.mark(row.node)
     const bg = rowBg(row) ?? tableBg
     let x = `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}`
     const cells = placed[r].out
@@ -197,6 +200,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
   else if (ml) tblPr += `<w:tblInd w:w="${tw(ml)}" w:type="dxa"/>`
   tblPr +=
     '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>' +
-    '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/>'
+    '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/>' +
+    host.mark(t)
   return `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid>${grid.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${body}</w:tbl>`
 }
