@@ -166,6 +166,78 @@ describe('plain sources open as Office files', () => {
     expect(info.kind).toBe('xlsx')
     expect(info.imported).toBeUndefined()
   })
+
+  test('HTML table saved as .xls or served with Excel MIME opens as a workbook', async () => {
+    const html = '<html><body><table><tr><th>Name</th><th>Qty</th></tr><tr><td>Alpha</td><td>1234.5</td></tr></table></body></html>'
+    const byName = await open(enc(html), 'export.xls')
+    expect(byName.info).toMatchObject({ kind: 'xlsx', imported: 'html', name: 'export.xls' })
+    expect(byName.info.xlsx!.sheets.map((s) => s.name)).toEqual(['export'])
+    expect(await cells(byName.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+    // number recognition keeps Qty numeric in the generated sheet
+    const saved = (await byName.engine.call('save', [])) as Blob
+    const again = await open(saved)
+    expect(again.info.kind).toBe('xlsx')
+    expect(await cells(again.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+
+    // served with Excel MIME type and no extension
+    const byMime = await open(new Blob([html], { type: 'application/vnd.ms-excel' }))
+    expect(byMime.info).toMatchObject({ kind: 'xlsx', imported: 'html' })
+    expect(await cells(byMime.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '1234.5'],
+    ])
+
+    // bare <table> (including larger than the 4 KB sniff head)
+    const bigBare = '<table><tr><th>K</th><th>V</th></tr>' + '<tr><td>row</td><td>42</td></tr>'.repeat(200) + '</table>'
+    const bare = await open(enc(bigBare), 'bare.xls')
+    expect(bare.info).toMatchObject({ kind: 'xlsx', imported: 'html' })
+    expect((await cells(bare.engine)).slice(0, 2)).toEqual([
+      ['K', 'V'],
+      ['row', '42'],
+    ])
+
+    // multiple tables become multiple sheets, and colspan/rowspan become merged cells
+    const multi =
+      '<table><caption>Summary</caption><tr><th colspan="2">Totals</th></tr><tr><td rowspan="2">North</td><td>10</td></tr><tr><td>20</td></tr></table>' +
+      '<table><tr><td>Second</td><td>99</td></tr></table>'
+    const wb = await open(enc(multi), 'report.xls')
+    expect(wb.info.kind).toBe('xlsx')
+    expect(wb.info.xlsx!.sheets.map((s) => s.name)).toEqual(['Summary', 'Sheet2'])
+    await wb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const block0: any = await wb.engine.call('xlsx.block', [0, 0, 10])
+    expect(block0.rows.map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([
+      ['Totals'],
+      ['North', '10'],
+      ['20'],
+    ])
+    const progress0 = wb.events.filter((e) => e.event === 'xlsx:progress' && e.data.merges).at(-1)
+    expect(progress0?.data.merges).toEqual([
+      { r0: 0, c0: 0, r1: 0, c1: 1 },
+      { r0: 1, c0: 0, r1: 2, c1: 0 },
+    ])
+    await wb.engine.call('xlsx.load', [1])
+    await sleep(50)
+    const block1: any = await wb.engine.call('xlsx.block', [1, 0, 10])
+    expect(block1.rows.map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([['Second', '99']])
+
+    // malformed overlapping rowspan + colspan never emits overlapping merges
+    const overlap = await open(enc('<table><tr><td>a</td><td rowspan="2">b</td></tr><tr><td colspan="2">c</td></tr></table>'), 'overlap.xls')
+    await overlap.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const overlapProgress = overlap.events.filter((e) => e.event === 'xlsx:progress' && e.data.merges).at(-1)
+    expect(overlapProgress?.data.merges).toEqual([{ r0: 0, c0: 1, r1: 1, c1: 1 }])
+
+    // HTML named .doc still opens as a document, and HTML named .xlsx is still refused
+    expect((await open(enc(html), 'page.doc')).info).toMatchObject({ kind: 'docx', imported: 'html' })
+    await expect(open(enc(html), 'page.xlsx')).rejects.toThrow(/web page/)
+  })
 })
 
 describe('large plain documents', () => {

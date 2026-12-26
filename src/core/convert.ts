@@ -120,37 +120,64 @@ function cellXml(ref: string, v: string, decimalComma: boolean): string {
   return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escText(v)}</t></is></c>`
 }
 
+export interface ImportSheet {
+  name?: string
+  rows: string[][]
+  merges?: { r0: number; c0: number; r1: number; c1: number }[]
+}
+
+function uniqueSheetName(raw: string, used: Set<string>, fallback: string): string {
+  const base = raw.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || fallback
+  let name = base
+  for (let k = 2; used.has(name.toLowerCase()); k++) {
+    const suffix = ` (${k})`
+    name = base.slice(0, Math.max(1, 31 - suffix.length)).trimEnd() + suffix
+  }
+  used.add(name.toLowerCase())
+  return name
+}
+
 /**
- * Builds a one-sheet workbook from rows of text.
+ * Builds a workbook of one or more sheets from rows of text and optional merged ranges.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
  */
-export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma = false): Promise<Blob> {
-  const widths: number[] = []
-  let data = ''
-  rows.forEach((row, r) => {
-    let cells = ''
-    row.forEach((v, c) => {
-      cells += cellXml(colName(c) + (r + 1), v, decimalComma)
-      const len = Math.max(...v.split('\n').map((l) => l.length))
-      if (len > (widths[c] ?? 0)) widths[c] = len
-    })
-    if (cells) data += `<row r="${r + 1}">${cells}</row>`
-  })
-  let cols = ''
-  widths.forEach((len, c) => {
-    if (len > 9) cols += `<col min="${c + 1}" max="${c + 1}" width="${Math.min(60, len + 2)}" customWidth="1"/>`
-  })
-  const name = sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Sheet1'
+export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promise<Blob> {
+  const list = sheets.length ? sheets : [{ name: 'Sheet1', rows: [] }]
   const pack = new OoxmlPack('xl/workbook.xml', XLSX_MIME)
   const wb = new Part('xl/workbook.xml')
-  wb.rel('worksheet', 'worksheets/sheet1.xml')
+  const used = new Set<string>()
+  let sheetTags = ''
+  list.forEach((sheet, idx) => {
+    const n = idx + 1
+    const name = uniqueSheetName(sheet.name ?? '', used, `Sheet${n}`)
+    const rid = wb.rel('worksheet', `worksheets/sheet${n}.xml`)
+    sheetTags += `<sheet name="${escAttr(name)}" sheetId="${n}" r:id="${rid}"/>`
+    const widths: number[] = []
+    let data = ''
+    sheet.rows.forEach((row, r) => {
+      let cells = ''
+      row.forEach((v, c) => {
+        cells += cellXml(colName(c) + (r + 1), v, decimalComma)
+        const len = Math.max(...v.split('\n').map((l) => l.length))
+        if (len > (widths[c] ?? 0)) widths[c] = len
+      })
+      if (cells) data += `<row r="${r + 1}">${cells}</row>`
+    })
+    let cols = ''
+    widths.forEach((len, c) => {
+      if (len > 9) cols += `<col min="${c + 1}" max="${c + 1}" width="${Math.min(60, len + 2)}" customWidth="1"/>`
+    })
+    const merges = sheet.merges?.length
+      ? `<mergeCells count="${sheet.merges.length}">${sheet.merges.map((m) => `<mergeCell ref="${colName(m.c0)}${m.r0 + 1}:${colName(m.c1)}${m.r1 + 1}"/>`).join('')}</mergeCells>`
+      : ''
+    pack.add(
+      `xl/worksheets/sheet${n}.xml`,
+      `${XML}<worksheet ${SML_NS_R}><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData>${merges}</worksheet>`,
+      `${SML_CT}.worksheet+xml`,
+    )
+  })
   wb.rel('styles', 'styles.xml')
-  pack.addMain(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets><sheet name="${escAttr(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`)
-  pack.add(
-    'xl/worksheets/sheet1.xml',
-    `${XML}<worksheet ${SML_NS_R}><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData></worksheet>`,
-    `${SML_CT}.worksheet+xml`,
-  )
+  pack.addMain(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets>${sheetTags}</sheets></workbook>`)
   pack.add(
     'xl/styles.xml',
     `${XML}<styleSheet ${SML_NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>` +
@@ -162,6 +189,14 @@ export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma 
     `${SML_CT}.styles+xml`,
   )
   return pack.pack()
+}
+
+/**
+ * Builds a one-sheet workbook from rows of text.
+ * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
+ */
+export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma = false): Promise<Blob> {
+  return sheetsToXlsx([{ name: sheetName, rows }], decimalComma)
 }
 
 // ---------------------------------------------------------------- text / Markdown → DOCX

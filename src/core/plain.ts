@@ -5,9 +5,9 @@
  * .csv.gz) is unpacked first.
  * Used by the engine (a source that is not an Office package) and by File → Open.
  */
-import { detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import { detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
-import { decodeEntities, htmlToParas } from './html'
+import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
@@ -41,6 +41,25 @@ export const PLAIN_EXT: Record<string, PlainFormat> = dict({
  * page served for a missing .docx still fails.
  */
 const SNIFFED_EXT = new Set(['doc', 'xls', 'xlt'])
+
+const EXCEL_MIME = new Set([
+  'application/vnd.ms-excel',
+  'application/msexcel',
+  'application/x-msexcel',
+  'application/x-ms-excel',
+  'application/x-excel',
+  'application/xls',
+  'application/x-xls',
+])
+
+const isExcelMime = (type?: string) => EXCEL_MIME.has((type ?? '').split(';')[0].trim().toLowerCase())
+
+/** True when an HTML file is meant to open as an Excel workbook (web "Export to Excel" as .xls/.xlt or Excel MIME). */
+export function isExcelHtml(name?: string, type?: string): boolean {
+  const ext = extOf(name)
+  if (ext === 'xls' || ext === 'xlt') return true
+  return !PLAIN_EXT[ext] && !PACKAGE_EXT.has(ext) && isExcelMime(type)
+}
 
 /** packages (Office, iWork, OpenDocument, Visio), the legacy binary formats and RTF: never read as text */
 const PACKAGE_EXT = new Set([
@@ -227,7 +246,13 @@ function sniff(text: string, whole: boolean): PlainFormat {
   const diagram = sniffDiagram(t)
   if (diagram) return diagram
   if (isSvg(t)) return 'svg'
-  if (/^<(!doctype\s+html|html|head|body)[\s>]/i.test(t) || (t[0] === '<' && /<\/(p|div|h[1-6]|table|ul|ol|li|span|a|b|i|em|strong)>/i.test(t))) return 'html'
+  const lead = t.replace(/^(?:<!--[\s\S]*?-->\s*)+/, '')
+  if (
+    /^<(!doctype\s+html|html|head|body|table|meta|style|link)[\s>]/i.test(lead) ||
+    (lead[0] === '<' && /<\/(p|div|h[1-6]|table|tr|td|th|ul|ol|li|span|a|b|i|em|strong)>/i.test(t))
+  ) {
+    return 'html'
+  }
   const lines = t.split(/\r\n|\r|\n/)
   // the head ends mid-line
   if (!whole) lines.pop()
@@ -278,6 +303,12 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   if (mime === 'text') {
     const text = new TextDecoder().decode(head)
     return sniffDiagram(text) ?? (isSvg(text) ? 'svg' : mime)
+  }
+  if (!mime && isExcelMime(type)) {
+    const text = decodeText(head, type)
+    const unread = unreadText(text)
+    if (unread) throw new Error(unread)
+    return isMhtml(text) ? 'html' : sniff(text, whole)
   }
   return mime ?? sniff(new TextDecoder().decode(head), whole)
 }
@@ -409,7 +440,7 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = ''): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = ''): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
@@ -421,6 +452,13 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
     case 'markdown':
       return parasToDocx(markdownParas(text))
     case 'html':
+      if (isExcelHtml(name, type)) {
+        const sheets = htmlToSheets(text)
+        if (sheets.length === 1 && !sheets[0].name) {
+          sheets[0] = { ...sheets[0], name: (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1' }
+        }
+        return sheetsToXlsx(sheets)
+      }
       return parasToDocx(htmlParas(text))
     case 'svg':
       return pictureDocx(svgParas(text))

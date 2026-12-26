@@ -302,12 +302,12 @@ function Viewer(props: DocViewerProps) {
   const [statusEl, setStatusEl] = useState<HTMLSpanElement | null>(null)
 
   // ---- source (Markdown, HTML, SVG, diagrams): edited side by side with the document built from it ----
-  // (a source file's code is the view itself)
-  const hasSource = !!srcFormat && HAS_SOURCE.has(srcFormat) && !isCode
+  // (a source file's code is the view itself; an HTML table opened as a workbook saves as .xlsx)
+  const hasSource = !!srcFormat && HAS_SOURCE.has(srcFormat) && !isCode && client?.kind !== 'xlsx'
   const [codeOpen, setCodeOpen] = useState(false)
   const codeShown = codeOpen && hasSource
   // Markdown / HTML / SVG files are saved in their own format; Markdown and HTML are built again from an edited document
-  const saveFormat = srcFormat && SAVES_SOURCE.has(srcFormat) ? srcFormat : null
+  const saveFormat = client?.kind !== 'xlsx' && srcFormat && SAVES_SOURCE.has(srcFormat) ? srcFormat : null
   const rebuilds = saveFormat === 'markdown' || saveFormat === 'html'
   /** what was edited last: the document (its source is stale) or the source (the document is built from it) */
   const lastEdit = useRef<'doc' | 'source' | null>(null)
