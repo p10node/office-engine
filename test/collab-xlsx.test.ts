@@ -50,6 +50,34 @@ async function dump(client: DocumentClient) {
 }
 
 describe('collab xlsx', () => {
+  test('undo and redo say when their range is the whole sheet, not the cells that changed', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', () => 0)
+    const b = await open(hub, 'Bo', () => 0)
+    await settle([a.collab, b.collab])
+    const both = async () => {
+      const undone = await a.client.call('xlsx.undo')
+      await settle([a.collab, b.collab])
+      const redone = await a.client.call('xlsx.redo')
+      await settle([a.collab, b.collab])
+      return [undone?.sheetwide, redone?.sheetwide]
+    }
+    const ops: SheetOp[] = [
+      { op: 'colWidth', c0: 0, c1: 0, px: 200 },
+      { op: 'freeze', rows: 1, cols: 0 },
+      { op: 'hideRows', a: 5, b: 6, hidden: true },
+      { op: 'filter', range: { r0: 0, c0: 0, r1: 5, c1: 2 } },
+    ]
+    for (const op of ops) {
+      await a.client.call('xlsx.sheetOp', 0, op)
+      await settle([a.collab, b.collab])
+      expect([op.op, ...(await both())]).toEqual([op.op, true, true])
+    }
+    await a.client.call('xlsx.set', 0, [{ r: 11, c: 9, input: 'a cell' }])
+    await settle([a.collab, b.collab])
+    expect(await both()).toEqual([undefined, undefined])
+  })
+
   test('local history reports the session stack across rename, new edits and undo/redo', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'Ann', () => 0)

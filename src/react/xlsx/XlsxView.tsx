@@ -95,8 +95,8 @@ class SheetState {
   /** view state kept while another sheet is shown */
   sel?: Selection
   scrollPos?: { x: number; y: number }
-  /** a cell to select and scroll to (a comment shown from the panel); `n` changes every time */
-  goto?: { r: number; c: number; n: number }
+  /** a cell to select and scroll to (a comment shown from the panel), or with `to` the range from it to there; gone once the grid did it */
+  goto?: { r: number; c: number; to?: { r: number; c: number } }
 }
 
 /** the columns of a sheet that have a format of their own (`<col style>`) */
@@ -162,6 +162,8 @@ class XlsxStore {
    */
   private listed: { path: string; id: string }[] = []
   private born = 0
+  /** the id of the sheet shown (the grid that asked for something may be gone when the answer comes) */
+  shown = ''
   /** focus the grid when the next sheet grid mounts */
   focusGrid = false
   /** edit results applied (here or a collaborator's): charts read their cells again */
@@ -451,8 +453,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   lastAt.current = cur
   const curId = store.idOf(cur)
   if (curId !== active) setActive(curId)
+  store.shown = curId
   /** opens the sheet at place `i` */
-  const show = (i: number) => setActive(store.idOf(i))
+  const show = (i: number) => setActive((store.shown = store.idOf(i)))
   const [, bump] = useForceUpdate()
   useEffect(() => store.subscribe(bump), [store, bump])
   const state = store.sheet(cur)
@@ -613,7 +616,6 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const cm = useCommentsCtl()
   useEffect(() => {
     if (!cm) return
-    let n = 0
     const sheetOf = (t: CommentThread) => {
       const a = t.root.at
       const i = a && 'sheet' in a ? meta.sheets.findIndex((s) => s.path === a.sheet) : -1
@@ -648,7 +650,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         if (!x) return
         const s = store.sheet(x.i)
         s.sel = { ar: x.a.r, ac: x.a.c, fr: x.a.r, fc: x.a.c }
-        s.goto = { r: x.a.r, c: x.a.c, n: ++n }
+        s.goto = { r: x.a.r, c: x.a.c }
         show(x.i)
         store.emit()
       },
@@ -1636,34 +1638,58 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** where the grid is scrolled to now, as `scrollX` and `scrollY` (which follow a frame later, and start at 0) */
+  const scrolledTo = (el: HTMLElement) => ({ sx: el.scrollLeft, sy: maxScrollY > 0 ? Math.min(maxLogicalY, (el.scrollTop / maxScrollY) * maxLogicalY) : 0 })
+
+  /** whether some of these cells are shown now */
+  const inView = (r0: number, c0: number, r1: number, c1: number) => {
+    const el = scrollRef.current
+    if (!el) return false
+    const { sx, sy } = scrolledTo(el)
+    return (
+      (r0 < fr || (rowAxis.pos(r0) < frozenH + sy + mainH && rowAxis.pos(r1 + 1) > frozenH + sy)) &&
+      (c0 < fc || (colAxis.pos(c0) < frozenW + sx + mainW && colAxis.pos(c1 + 1) > frozenW + sx))
+    )
+  }
+
   const scrollIntoView = (r: number, c: number) => {
     const el = scrollRef.current
     if (!el) return
     const x = colAxis.pos(c)
     const y = rowAxis.pos(r)
+    const { sx, sy } = scrolledTo(el)
     // a cell of a frozen pane is always in view: going there brings the sheet back to its top / left, as Excel does
-    if (c < fc && scrollX > 0) el.scrollLeft = 0
-    if (r < fr && scrollY > 0) el.scrollTop = 0
+    if (c < fc && sx > 0) el.scrollLeft = 0
+    if (r < fr && sy > 0) el.scrollTop = 0
     if (c >= fc) {
-      if (x - frozenW < scrollX) el.scrollLeft = x - frozenW
-      else if (x + colAxis.size(c) > mainOx + mainW) el.scrollLeft = x + colAxis.size(c) - frozenW - mainW
+      if (x - frozenW < sx) el.scrollLeft = x - frozenW
+      else if (x + colAxis.size(c) > frozenW + sx + mainW) el.scrollLeft = x + colAxis.size(c) - frozenW - mainW
     }
     if (r >= fr && maxLogicalY > 0) {
-      let ty = scrollY
-      if (y - frozenH < scrollY) ty = y - frozenH
-      else if (y + rowAxis.size(r) > mainOy + mainH) ty = y + rowAxis.size(r) - frozenH - mainH
-      if (ty !== scrollY) el.scrollTop = (ty / maxLogicalY) * maxScrollY
+      let ty = sy
+      if (y - frozenH < sy) ty = y - frozenH
+      else if (y + rowAxis.size(r) > frozenH + sy + mainH) ty = y + rowAxis.size(r) - frozenH - mainH
+      if (ty !== sy) el.scrollTop = (ty / maxLogicalY) * maxScrollY
     }
   }
 
-  // a comment shown from the panel: its cell selected and in view
-  const gotoN = s.goto?.n
+  // a comment shown from the panel: its cell selected and in view; the cells an undo or a redo changed
+  // (the grid of a sheet just shown first gets its size: what is in view is known only then)
+  const going = s.goto
+  const sized = size.h > 0
   useEffect(() => {
     const g = s.goto
-    if (!g) return
-    setSel({ ar: g.r, ac: g.c, fr: g.r, fc: g.c })
-    scrollIntoView(g.r, g.c)
-  }, [gotoN]) // eslint-disable-line react-hooks/exhaustive-deps
+    if (!g || !sized) return
+    // (done once: the sheet shown again later keeps the selection it had)
+    s.goto = undefined
+    const all = { col: g.r === 0 && !!g.to && g.to.r >= MAX_ROW, row: g.c === 0 && !!g.to && g.to.c >= MAX_COL }
+    const whole = all.col && all.row ? 'all' : all.col ? 'col' : all.row ? 'row' : undefined
+    // (whole columns / rows are selected as a header selects them: down to the last row there is)
+    const to = { r: all.col ? Math.max(0, s.rows - 1) : (g.to ?? g).r, c: all.row ? Math.max(0, s.cols - 1) : (g.to ?? g).c }
+    // (selected already: the active cell stays)
+    if (rect.r0 !== g.r || rect.c0 !== g.c || rect.r1 !== to.r || rect.c1 !== to.c || sel.whole !== whole) setSel({ ar: g.r, ac: g.c, fr: to.r, fc: to.c, whole })
+    if (!g.to || !inView(g.r, g.c, to.r, to.c)) scrollIntoView(g.r, g.c)
+  }, [going, sized]) // eslint-disable-line react-hooks/exhaustive-deps
 
   /** the cell a link of the workbook leads to: selected and in view, on its sheet */
   const gotoPlace = (to: { sheet: number; r: number; c: number }) => {
@@ -1677,7 +1703,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     const t = store.sheet(to.sheet)
     t.sel = { ar: r, ac: c, fr: r, fc: c }
-    t.goto = { r, c, n: (t.goto?.n ?? 0) + 1 }
+    t.goto = { r, c }
     store.focusGrid = true
     onSheet(to.sheet)
   }
@@ -2251,12 +2277,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (focus) focusGrid()
     return done
   }
+  /** undo or redo, then to the cells it changed, on their sheet: nobody takes back what they do not see (as Excel does) */
+  const step = async (kind: 'undo' | 'redo') => {
+    const grid = scrollRef.current?.closest('.de-xlsx')
+    if (!(await run(client.call(`xlsx.${kind}`), kind))) return
+    const res = lastEdit.current
+    if (!res || meta.sheets[res.sheet]?.hidden) return
+    const { r0, c0, r1, c1 } = res.range
+    const t = store.sheet(res.sheet)
+    // (rows, columns or their sizes: the sheet is shown, the selection stays)
+    if (!res.sheetwide) t.goto = { r: r0, c: c0, to: { r: r1, c: c1 } }
+    if (res.sheet === store.indexOf(store.shown)) return store.emit()
+    // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
+    store.focusGrid = !!grid?.contains(document.activeElement)
+    onSheet(res.sheet)
+  }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
     fmt({ [k]: !on })
   }
-  const undo = () => void run(client.call('xlsx.undo'), 'undo')
-  const redo = () => void run(client.call('xlsx.redo'), 'redo')
+  const undo = () => void step('undo')
+  const redo = () => void step('redo')
   // the controller's undo / redo and formatting: this sheet's grid runs them while it is shown
   const cellFmt = cellFormat(activeCss, meta.baseFont as { fontFamily?: string; fontSize?: string | number })
   // Commands sent faster than the cell shows their effect (a quick second or third toggle) go by the marks the earlier
