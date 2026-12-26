@@ -34,8 +34,8 @@ export interface ViewerApi {
   client: DocumentClient | null
   /** set by the mounted view (see useFileOps) */
   fileOps: { current: FileOps | null }
-  /** set by the mounted view (see useSelectAll): Ctrl/⌘+A */
-  selectAll: { current: (() => void) | null }
+  /** set by the mounted view (see useSelectAll): Ctrl/⌘+A. `fromPage`: the key was pressed outside the viewer, which keeps its focus */
+  selectAll: { current: ((fromPage: boolean) => void) | null }
   /** the viewer's controller: the view publishes its state and registers its commands there */
   ctl: ViewController | null
   /** the host draws the controls: the view shows no zoom, outline, sheet tabs or slide list of its own */
@@ -72,7 +72,7 @@ export function useFileOps(ops: FileOps) {
 }
 
 /** Publishes the view's select-all: Ctrl/⌘+A from the viewer chrome or, with `captureSelectAll`, from anywhere on the page. */
-export function useSelectAll(fn: () => void) {
+export function useSelectAll(fn: (fromPage: boolean) => void) {
   const slot = useViewer().selectAll
   useEffect(() => {
     slot.current = fn
