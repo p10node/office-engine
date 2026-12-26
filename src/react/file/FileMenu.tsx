@@ -175,9 +175,12 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       return
     }
     if (action === 'print' && ops.print) return ops.print()
-    if ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable) {
+    const paper = action === 'pdf' || action === 'print' ? ops.paper : undefined
+    if (paper || ((action === 'pdf' || action === 'print' || action === 'html') && ops.printable)) {
       c.notify(action === 'pdf' ? t.file.preparingPdf : t.file.preparing)
-      const p = await ops.printable()
+      const p = paper ? await paper(action === 'pdf', c.base) : await ops.printable!()
+      // the view wrote the PDF file itself
+      if (p instanceof Blob) return download(p, c.base + '.pdf')
       if (p.notice) c.notify(p.notice)
       if (action === 'html') download(await exportHtml(p, c.base, t), c.base + '.html')
       else await printDocument(p, c.base, t)

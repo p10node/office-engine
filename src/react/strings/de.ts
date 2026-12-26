@@ -532,6 +532,7 @@ export const de: Strings = {
     hideGridlines: 'Gitternetzlinien ausblenden',
     showGridlines: 'Gitternetzlinien einblenden',
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
+    printOnlyFirstPages: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Seiten werden gedruckt`,
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',
     sheetGone: (text: string) => `Das Blatt, in das Sie geschrieben haben, wurde von jemand anderem gelöscht. Nicht eingegeben: ${text}`,

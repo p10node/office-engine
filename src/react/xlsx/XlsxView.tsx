@@ -34,7 +34,7 @@ import { useDocFonts } from '../common/fonts'
 import { htmlToTsv } from './html'
 import { MAX_FIT_ROW } from '../../core/xlsx/rowfit'
 import { fontOf, rotatedHeight, textWidth, wrapHeight } from './measure'
-import { sheetPrintable } from './print'
+import { sheetPaper, sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -469,10 +469,13 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   useLayoutEffect(() => store.onEdit(() => viewer.setDirty(true)), [store, viewer.setDirty])
   /** the shown grid's: writes the cell being typed in and waits for its last edit (set by the grid as it renders) */
   const flushGrid = useRef<() => Promise<void>>(() => Promise.resolve())
+  /** the shown sheet as a table: its web page, and its paper where the engine's pages cannot be */
+  const table = () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str)
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: () => flushGrid.current(),
-    printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str),
+    printable: table,
+    paper: async (pdf, title) => (await sheetPaper(client, store.indexOf(curId), pdf, title, str)) ?? table(),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
       const s = store.sheet(cur)

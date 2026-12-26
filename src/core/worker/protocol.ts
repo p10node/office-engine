@@ -55,6 +55,23 @@ export interface PdfExport {
   notes?: boolean | 'only'
 }
 
+/** the pages of `pages.svg`, as pictures a browser paints or prints */
+export interface SvgPages {
+  /** each page (sizes in px) as an SVG picture, to be set inline in a page: the names inside differ from page to page */
+  pages: { w: number; h: number; svg: string }[]
+  /** the font files the pages' text is set in, each under the family name the SVG uses for it */
+  fonts: { family: string; bytes: Uint8Array; weight: number; italic: boolean }[]
+  /** the families of the text no file serves */
+  platform: string[]
+  /**
+   * some text item of the pages has a character of a right-to-left script: the layout has no bidirectional
+   * ordering and sets its words from left to right, so these pages read wrong (the viewer prints a table instead)
+   */
+  rtl: boolean
+  /** how many pages there are in all: `pages` holds the first 2,000 of them at most */
+  total: number
+}
+
 export interface OpenParams {
   name?: string
   headers?: Record<string, string>
@@ -233,6 +250,14 @@ export interface Methods {
    * presentations for now (#44). What could not be drawn as it is comes as `warning` events.
    */
   pdf(opts?: PdfExport): Blob
+  /**
+   * The pages `pdf` would write, for a browser to paint or print: each an SVG picture. Text in a declared font file is
+   * written in a family named in `fonts` (register each with FontFace before painting); text no file serves is measured
+   * and drawn in the platform's own fonts (`platform` lists their families), or in Helvetica where the engine has no
+   * canvas. With `pdf: true`, the PDF file instead when the font files serve all the text and none of it is right to
+   * left.
+   */
+  'pages.svg'(opts?: PdfExport & { pdf?: boolean }): SvgPages | { pdf: Blob }
   /** a slide as an SVG picture, drawn as the PDF draws it */
   'pptx.svg'(index: number): string
   /** a page of a sheet (from 0; the sheet printed alone) as an SVG picture, drawn as the PDF draws it */

@@ -546,6 +546,7 @@ export const zhCn: Strings = {
     hideGridlines: '隐藏网格线',
     showGridlines: '显示网格线',
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
+    printOnlyFirstPages: (n: number, locale: string | undefined = undefined) => `仅打印前 ${n.toLocaleString(locale)} 页`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
     cellGone: '正在编辑的单元格已被其他人删除',
     sheetGone: (text: string) => `正在编辑的工作表已被其他人删除。未输入的内容：${text}`,

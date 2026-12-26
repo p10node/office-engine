@@ -4,6 +4,8 @@ import { StringsProvider, type Strings } from '../strings'
 import { stylesText } from '../injectStyles'
 import { copyFonts } from '../common/fonts'
 import { layoutTabs } from '../docx/tabs'
+import type { SvgPages } from '../../core/worker/protocol'
+import { RTL } from '../../core/draw/glyphs'
 
 /** Content laid out for paper: PDF / print and standalone HTML. */
 export interface Printable {
@@ -15,6 +17,8 @@ export interface Printable {
   margin: string
   /** shown to the user (e.g. output was truncated) */
   notice?: string
+  /** font files the content names by family, which the page printed from does not have */
+  fonts?: SvgPages['fonts']
 }
 
 const PRINT_CSS = `
@@ -32,6 +36,8 @@ html, body { margin: 0; padding: 0; background: #fff; }
 /* a page of a document taller than the sheet runs over several: the box shows all of it */
 .de-print-tall { overflow: visible; }
 .de-print-page > .de-page { left: 0; top: 0; box-shadow: none; }
+/* (inline, a picture of a whole page would stand on a text baseline and run over its page) */
+.de-print-page > svg { display: block; }
 /* position: own paint layer, so clipping cells after layout (fitText) stays cheap */
 .de-print-table { position: relative; border-collapse: collapse; table-layout: fixed; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
@@ -76,6 +82,11 @@ async function settle(doc: Document, host: HTMLElement) {
     // pictures of the document only (blob: / data:): nothing is requested from an address the document names
     for (const m of el.style.backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g)) if (/^(?:blob|data):/i.test(m[1])) urls.add(m[1])
   }
+  // the pictures inside a page drawn as SVG
+  for (const el of host.querySelectorAll('image')) {
+    const href = el.getAttribute('href')
+    if (href && /^(?:blob|data):/i.test(href)) urls.add(href)
+  }
   const loads: Promise<unknown>[] = [...host.querySelectorAll('img')].map((img) =>
     img.complete ? null : new Promise((r) => ((img.onload = r), (img.onerror = r))),
   ) as Promise<unknown>[]
@@ -91,8 +102,6 @@ async function settle(doc: Document, host: HTMLElement) {
   await Promise.race([Promise.all(loads), sleep(10_000)])
   await Promise.race([doc.fonts?.ready, sleep(3000)])
 }
-
-const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 
 /** first index in [lo, hi) where `ok` holds (`ok` false then true), hi when none */
 function search(lo: number, hi: number, ok: (i: number) => boolean) {
@@ -166,6 +175,23 @@ interface Mounted {
   dispose(): void
 }
 
+/** adds the content's own font files to the frame, and reads them before it is laid out */
+async function addFonts(doc: Document, fonts: NonNullable<Printable['fonts']>) {
+  const { FontFace: Face } = doc.defaultView as Window & typeof globalThis
+  await Promise.all(
+    fonts.map(async (f) => {
+      try {
+        const face = new Face(f.family, f.bytes as Uint8Array<ArrayBuffer>, { weight: String(f.weight), style: f.italic ? 'italic' : 'normal' })
+        doc.fonts.add(face)
+        await face.load()
+      } catch (e) {
+        // a file the browser refuses: its text is drawn in another font
+        console.warn(`[office-engine] a font of the printed pages could not be read: ${(e as Error).message}`)
+      }
+    }),
+  )
+}
+
 /** renders the printable into an off-screen same-origin iframe (keeps host page CSS out) */
 async function mount(p: Printable, title: string, strings: Strings): Promise<Mounted> {
   const frame = document.createElement('iframe')
@@ -196,6 +222,7 @@ async function mount(p: Printable, title: string, strings: Strings): Promise<Mou
   try {
     // the host's fonts, as the pages were laid out with them (waited for with the document's own fonts)
     copyFonts(doc)
+    if (p.fonts?.length) await addFonts(doc, p.fonts)
     await settle(doc, host)
     fitText(host)
     // (the tab stops of a Word document: as on the screen)

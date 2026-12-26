@@ -5,7 +5,7 @@
  * side: as they are, or read back as `Page`s with `fromPortable`.
  */
 import { Font } from '../font/font'
-import type { DrawItem, Page, StdFont } from './types'
+import { isPlatformFont, type DrawItem, type Page, type PlatformFont, type StdFont } from './types'
 
 /** a font file the pages' text is set in: its names and style, and the file itself (one font, never a collection) */
 export interface PortableFont {
@@ -21,8 +21,8 @@ export interface PortableFont {
 type Text = Extract<DrawItem, { t: 'text' }>
 type Group = Extract<DrawItem, { t: 'group' }>
 
-/** a text item whose font is an index into `PortablePages.fonts`, or one of the PDF's own fonts */
-export type PortableText = Omit<Text, 'font'> & { font: number | StdFont }
+/** a text item whose font is an index into `PortablePages.fonts`, one of the PDF's own fonts, or one of the platform */
+export type PortableText = Omit<Text, 'font'> & { font: number | StdFont | PlatformFont }
 export type PortableItem = Exclude<DrawItem, Text | Group> | PortableText | (Omit<Group, 'items'> & { items: PortableItem[] })
 export type PortablePage = Omit<Page, 'items'> & { items: PortableItem[] }
 
@@ -38,7 +38,7 @@ export function toPortable(pages: Page[]): PortablePages {
   const item = (it: DrawItem): PortableItem => {
     if (it.t === 'group') return { ...it, items: it.items.map(item) }
     if (it.t !== 'text') return it
-    if (typeof it.font === 'string') return { ...it, font: it.font }
+    if (typeof it.font === 'string' || isPlatformFont(it.font)) return { ...it, font: it.font }
     let i = index.get(it.font)
     if (i === undefined) {
       const f = it.font
@@ -57,7 +57,7 @@ export async function fromPortable(p: PortablePages): Promise<Page[]> {
   const item = (it: PortableItem): DrawItem => {
     if (it.t === 'group') return { ...it, items: it.items.map(item) }
     if (it.t !== 'text') return it
-    if (typeof it.font === 'string') return { ...it, font: it.font }
+    if (typeof it.font !== 'number') return { ...it, font: it.font }
     const font = fonts[it.font]
     if (!font) throw new Error(`No font #${it.font} in the pages`)
     return { ...it, font }
