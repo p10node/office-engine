@@ -642,7 +642,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const rect = r.getBoundingClientRect()
       const box = sc.getBoundingClientRect()
       scrollByY(rect.top - box.top - box.height / 3)
-      if (jumpLands(from, stampOf(editor.para(m.pa)))) editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, false)
+      // while the Find bar has the keyboard the match is the editor's selection only: selecting it in the page would take the focus there, and the next Enter would replace it
+      if (jumpLands(from, stampOf(editor.para(m.pa)))) editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, isEditing ? 'preserve' : false)
     })
   }
 

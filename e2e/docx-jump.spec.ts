@@ -116,13 +116,47 @@ for (const how of ['clicked', 'put by the host'] as const) {
 
 test('with nothing done meanwhile, Find still selects what it found, however late the frames', async () => {
   const v = await open()
-  await find(v, 'TARGETWORD')
+  const input = await find(v, 'TARGETWORD')
   await slowFrames(v, 300)
   await v.page.keyboard.press('Enter')
+  await v.page.waitForTimeout(3500)
+  await slowFrames(v, 0)
+  // the keyboard stays in the Find field; a command of the toolbar goes to the word found
+  expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
+  await v.btn('Bold (').click()
   await v.page.waitForFunction(() => {
-    const s = getSelection()
-    return !!s?.anchorNode && !!document.querySelector('.de-pages')?.contains(s.anchorNode) && s.toString() === 'TARGETWORD'
+    const root = document.querySelector('.de-pages')!
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.textContent === 'TARGETWORD') return Number(getComputedStyle(n.parentElement!).fontWeight) >= 600
+    return false
   }, null, { timeout: 10_000 })
+  expect(v.errors).toEqual([])
+})
+
+test('Enter in the Find bar goes from match to match and leaves the text as it is', async () => {
+  const v = await open()
+  const before = await v.pagesText()
+  const input = await find(v, 'or')
+  const count = v.page.locator('.de-find-count')
+  // TARGETWORD, NEIGHBOR
+  await v.page.waitForFunction(() => document.querySelector('.de-find-count')?.textContent === '1 / 2')
+  const step = async (key: string, at: string) => {
+    await v.page.keyboard.press(key)
+    await v.page.waitForTimeout(500)
+    expect(await count.textContent()).toBe(at)
+    expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
+  }
+  await step('Enter', '2 / 2')
+  await step('Enter', '1 / 2')
+  await step('Shift+Enter', '2 / 2')
+  await step('Enter', '1 / 2')
+  expect(await v.pagesText()).toBe(before)
+  // a letter after the "Next" button goes into the field too
+  await v.btn('Next').click()
+  await v.page.waitForTimeout(500)
+  await v.page.keyboard.type('z')
+  expect(await input.inputValue()).toBe('orz')
+  expect(await v.pagesText()).toBe(before)
   expect(v.errors).toEqual([])
 })
 

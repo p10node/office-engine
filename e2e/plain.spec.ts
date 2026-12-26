@@ -63,18 +63,9 @@ test('a document beyond the browser scroll-height limit reaches, finds and edits
     })
     throw new Error(`${e}\n${JSON.stringify(state)}`)
   })
-  // Find selects what it found once the scroll has come to rest, a few frames after the paragraph is in view. On a
-  // busy machine that came after the caret was put behind the word, and the "!" replaced the word (or went by the
-  // caret of before): the selection is awaited
-  await v.page.waitForFunction(() => getSelection()?.toString() === 'END_MARKER', null, { timeout: 5000 }).catch(async (e) => {
-    const state = await v.page.evaluate(() => ({
-      selection: getSelection()?.toString(),
-      focus: document.activeElement?.outerHTML.slice(0, 120),
-      matches: document.querySelector('.de-find-count')?.textContent,
-      top: document.querySelector('.de-scroll')?.scrollTop,
-    }))
-    throw new Error(`${e}\n${JSON.stringify(state)}`)
-  })
+  // the keyboard stays in the Find field. What Find selects once the scroll has come to rest is the editor's selection
+  // only; a caret put in the text before that is left alone (docx-jump.spec.ts)
+  expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
   await input.press('Escape')
   await v.selectText('END_MARKER', 'end')
   await v.page.keyboard.type('!')
