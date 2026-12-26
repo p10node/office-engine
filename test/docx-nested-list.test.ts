@@ -516,7 +516,7 @@ describe('shared', () => {
     await next('one 1.two [] z(2.box) 3.after', 'e')
   })
 
-  test('a paragraph with a text box split by two at once: an id for each box, the same for all', async () => {
+  test('a paragraph with a text box split by two at once: the box once, under an id that is the same for all', async () => {
     const p = `<w:p><w:r><w:t>abc</w:t></w:r>${box(li('in'))}</w:p>`
     for (const cell of [true, false])
       for (const first of [0, 1]) {
@@ -536,7 +536,8 @@ describe('shared', () => {
           await idle(a, b, c)
           for (const x of [a, b, c]) expect(idsOf(x.st.blocks)).toEqual([...new Set(idsOf(a.st.blocks))])
         } else {
-          expect((await same([a, b, c])).match(/\d\.in/g)).toEqual(['2.in', '3.in'])
+          // (the two Enters are both made of the one paragraph: its box is in the last of the three)
+          expect(await same([a, b, c])).toBe('1.one [a/b/c(2.in);] 3.last')
           a.ed.undo()
           await same([a, b, c])
           b.ed.undo()

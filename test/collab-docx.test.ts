@@ -494,8 +494,8 @@ describe('collab docx', () => {
     const strip = (xs: string[]) => xs.map((x) => x.split('|').slice(2).join('|'))
     const ta = text(a.st.blocks).map((x) => x.replace(/\|[^|]*\|/, '||'))
     expect(ta).toEqual(text(b.st.blocks).map((x) => x.replace(/\|[^|]*\|/, '||')))
-    // title + joined text, the first table's cell, what Bob split off, the second table's cell
-    expect(strip(ta).slice(0, 4)).toEqual(['Quarterly ReportThis document shows bold, italic, underlined red and large text. Visit example.com.', '', 'document shows bold, italic, underlined red and large text. Visit example.com.', ''])
+    // title + the first half of the text, the first table's cell, what Bob split off, the second table's cell
+    expect(strip(ta).slice(0, 4)).toEqual(['Quarterly ReportThis ', '', 'document shows bold, italic, underlined red and large text. Visit example.com.', ''])
     // the files say the same, in the same order
     const [ra, rb] = await Promise.all([a, b].map(async (x) => load(await x.client.call('save'))))
     expect(strip(text(ra.st.blocks))).toEqual(strip(ta))
