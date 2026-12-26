@@ -238,6 +238,63 @@ describe('plain sources open as Office files', () => {
     expect((await open(enc(html), 'page.doc')).info).toMatchObject({ kind: 'docx', imported: 'html' })
     await expect(open(enc(html), 'page.xlsx')).rejects.toThrow(/web page/)
   })
+
+  test('HTML .xls handles short rows under rowspans and nested tables', async () => {
+    // short row under a rowspan does not leak coverage into the following row
+    const shortRowHtml =
+      '<table><tr><td>a</td><td>b</td><td rowspan="2">c</td></tr><tr><td>x</td></tr><tr><td>1</td><td>2</td><td>3</td></tr></table>'
+    const shortWb = await open(enc(shortRowHtml), 'short-row.xls')
+    await shortWb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const shortBlock: any = await shortWb.engine.call('xlsx.block', [0, 0, 10])
+    expect(shortBlock.rows.map((r: any) => r.cells.map((c: any) => [c[0], c[1]]))).toEqual([
+      [
+        [0, 'a'],
+        [1, 'b'],
+        [2, 'c'],
+      ],
+      [[0, 'x']],
+      [
+        [0, '1'],
+        [1, '2'],
+        [2, '3'],
+      ],
+    ])
+
+    // empty row under mixed rowspans advances every active span
+    const emptyRowHtml =
+      '<table><tr><td rowspan="3">a</td><td>b</td><td rowspan="2">c</td></tr><tr></tr><tr><td>1</td><td>2</td></tr></table>'
+    const emptyWb = await open(enc(emptyRowHtml), 'empty-row.xls')
+    await emptyWb.engine.call('xlsx.load', [0])
+    await sleep(50)
+    const emptyBlock: any = await emptyWb.engine.call('xlsx.block', [0, 0, 10])
+    expect(emptyBlock.rows.map((r: any) => r.cells.map((c: any) => [c[0], c[1]]))).toEqual([
+      [
+        [0, 'a'],
+        [1, 'b'],
+        [2, 'c'],
+      ],
+      [
+        [1, '1'],
+        [2, '2'],
+      ],
+    ])
+
+    // single-column layout table wrapping a data table unwraps the inner table into columns
+    const layoutHtml =
+      '<table><tr><td><table><tr><th>Name</th><th>Qty</th></tr><tr><td>Alpha</td><td>12</td></tr></table></td></tr></table>'
+    const layoutWb = await open(enc(layoutHtml), 'layout.xls')
+    expect(await cells(layoutWb.engine)).toEqual([
+      ['Name', 'Qty'],
+      ['Alpha', '12'],
+    ])
+
+    // nested table inside a multi-column cell keeps tab/newline separators (compact and indented)
+    const nestedHtml =
+      '<table><tr><td>Order 1</td><td><table>\n  <tr>\n    <td>Name</td>\n    <td>Qty</td>\n  </tr>\n  <tr>\n    <td>Alpha</td>\n    <td>12</td>\n  </tr>\n</table></td></tr></table>'
+    const nestedWb = await open(enc(nestedHtml), 'nested.xls')
+    expect(await cells(nestedWb.engine)).toEqual([['Order 1', 'Name\tQty\nAlpha\t12']])
+  })
 })
 
 describe('large plain documents', () => {
