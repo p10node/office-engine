@@ -10,6 +10,7 @@ import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
   type RChild, type RNode,
 } from '../raw'
+import { comparable, findAll } from '../find'
 import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
 import { readTyped, type TypedNumber } from '../number-input'
@@ -2201,15 +2202,20 @@ export class XlsxEditor {
   async replace(sheet: number, query: string, by: string, opts: FindOptions = {}, at?: { r: number; c: number }): Promise<XlsxEditResult | null> {
     await this.ready()
     const d = this.sheet(sheet)
-    const re = new RegExp(opts.whole ? `^${escRe(query)}$` : escRe(query), opts.matchCase ? 'g' : 'gi')
+    const q = comparable(query, opts.matchCase)
     const inputs: CellInput[] = []
     const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
     for (const { r, c } of cells) {
       const f = d.formulas.get(r * MAX_COL + c)
       const raw = opts.formulas && f ? '=' + f : (await this.wb.cell(sheet, r, c, false))?.value
       if (raw === undefined || (f && !opts.formulas)) continue
-      // (the text to put, as it is: "$&" and "$1" mean nothing here)
-      const next = raw.replace(re, () => by)
+      let next = raw
+      if (opts.whole) {
+        if (comparable(raw, opts.matchCase) === q) next = by
+      } else {
+        // from the last match on, so that the positions of the others stay
+        for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) next = next.slice(0, from) + by + next.slice(to)
+      }
       if (next !== raw) inputs.push({ r, c, input: next })
     }
     return inputs.length ? this.setCells(sheet, inputs) : null
@@ -3787,5 +3793,3 @@ class RowPatcher {
 const bare = (row: RNode) => row.c.every((c) => !isNode(c) && !c.trim()) && /^\s*r="\d+"\s*$/.test(row.a)
 
 const localName = (q: string) => q.slice(q.indexOf(':') + 1)
-
-const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

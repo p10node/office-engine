@@ -11,7 +11,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { findAll } from '../src/react/docx/find'
+import { findAll } from '../src/core/find'
 import { opEnter, opInsert } from '../src/react/edit/input'
 import { linkSpan, plen, runsText, type RRun, type Sel } from '../src/react/edit/rich'
 
