@@ -10,7 +10,8 @@
  */
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
-import { DocxCollab, type DocxPresence } from './docx'
+import { DocxCollab, type DocxOp, type DocxPresence } from './docx'
+import type { Logged } from './docx-trace'
 import { setPeers, type PeerView } from './hosts'
 import { needsRev, type PeerInfo, type UserInfo } from './protocol'
 import { CollabSession, type Adapter, type CollabStatus, type SessionEvents, type SessionState, type Unsent } from './session'
@@ -195,6 +196,11 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   adapter.submit = (op) => session.submit(op)
   adapter.submitAll = (ops) => session.submitAll(ops)
   adapter.push = (op, undo) => session.push(op, undo)
+  if (docx) {
+    docx.log = () => session.applied() as Logged[]
+    docx.pending = () => (session.waiting() as DocxOp[]).map((op) => ({ op, seq: Infinity }))
+    docx.rev = () => session.seen
+  }
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'

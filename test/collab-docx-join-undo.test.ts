@@ -1,7 +1,7 @@
 /**
  * Joins of paragraphs made at the same time, undone and redone by each editor (#143): no two paragraphs of one id, the
- * files hold what the editors show, and every copy holds the same document. Undo and redo leave a join out once a change
- * of the other in one of its paragraphs came in: the document stays as it is.
+ * files hold what the editors show, and every copy holds the same document. Undo of a join parts what it joined, whatever
+ * the other did in these paragraphs since: what the other took out stays away, what they put in stays (#477).
  */
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
@@ -143,42 +143,44 @@ describe('collab docx: joins made at the same time, undone', () => {
         // (the copy that undoes: the id was there twice before anything was sent)
         expect(idsTwice(a.st.blocks)).toEqual([])
         await settle([a, b])
-        await same([a, b], ['Aamma', 'End'])
+        await same([a, b], ['Alpha', 'Bamma', 'End'])
         opEnter(a.ed, at(0, 1))
         opInsert(b.ed, at(1, 3), '!')
         await settle([a, b])
-        await same([a, b], ['A', 'amma', 'End!'])
+        await same([a, b], ['A', 'lpha', 'Bam!ma', 'End'])
       }, lag)
     })
 
-  const kinds: [string, (a: Copy) => void, (b: Copy) => void, string[]][] = [
-    ['Backspace', (a) => opBackspace(a.ed, at(1, 0)), (b) => opBackspace(b.ed, at(2, 0)), ['AlphaBetaGamma', 'End']],
-    ['Delete', (a) => opDeleteForward(a.ed, at(0, 5)), (b) => opDeleteForward(b.ed, at(1, 4)), ['AlphaBetaGamma', 'End']],
-    ['a selection deleted', (a) => opDelete(a.ed, at(0, 1, 1, 1)), (b) => opDelete(b.ed, at(1, 1, 2, 1)), ['Aamma', 'End']],
-    ['a selection over three deleted', (a) => opDelete(a.ed, at(0, 1, 1, 1)), (b) => opDelete(b.ed, at(1, 1, 3, 1)), ['And']],
+  // (the document with both joins, with Bob's alone, with Ann's alone)
+  const kinds: [string, (a: Copy) => void, (b: Copy) => void, string[], string[], string[]][] = [
+    ['Backspace', (a) => opBackspace(a.ed, at(1, 0)), (b) => opBackspace(b.ed, at(2, 0)), ['AlphaBetaGamma', 'End'], ['Alpha', 'BetaGamma', 'End'], ['AlphaBeta', 'Gamma', 'End']],
+    ['Delete', (a) => opDeleteForward(a.ed, at(0, 5)), (b) => opDeleteForward(b.ed, at(1, 4)), ['AlphaBetaGamma', 'End'], ['Alpha', 'BetaGamma', 'End'], ['AlphaBeta', 'Gamma', 'End']],
+    ['a selection deleted', (a) => opDelete(a.ed, at(0, 1, 1, 1)), (b) => opDelete(b.ed, at(1, 1, 2, 1)), ['Aamma', 'End'], ['Alpha', 'Bamma', 'End'], ['Aeta', 'Gamma', 'End']],
+    ['a selection over three deleted', (a) => opDelete(a.ed, at(0, 1, 1, 1)), (b) => opDelete(b.ed, at(1, 1, 3, 1)), ['And'], ['Alpha', 'Bnd'], ['Aeta', 'Gamma', 'End']],
   ]
-  for (const [name, ann, bob, both] of kinds)
-    test(`${name}: undo and redo by one, or by both, leave the two joins`, async () => {
-      for (const plan of ['a', 'aA', 'aAa', 'ab', 'abA', 'abB', 'abBA', 'aAab'])
+  for (const [name, ann, bob, both, his, hers] of kinds)
+    test(`${name}: undo and redo by one, or by both, of their join alone`, async () => {
+      for (const plan of ['aAab', 'abAB', 'baBA'])
         await pair(FOUR, async (a, b) => {
           await race(a, b, () => ann(a), () => bob(b))
           await same([a, b], both)
-          await follow(a, b, plan)
-          await same([a, b], both)
+          const stands = { a: true, b: true }
+          for (const step of plan) {
+            await follow(a, b, step)
+            stands[step.toLowerCase() as 'a' | 'b'] = step !== step.toLowerCase()
+            await same([a, b], stands.a ? (stands.b ? both : hers) : stands.b ? his : ['Alpha', 'Beta', 'Gamma', 'End'])
+          }
         })
     }, 30_000)
 
-  test('undone by both at the same moment, or by the second one first: nothing twice, nothing the join did not take is missing', async () => {
-    for (const plan of ['together', 'ba'])
+  test('undone by both at the same moment: nothing twice, nothing missing', async () => {
+    for (const [, ann, bob] of kinds)
       await pair(FOUR, async (a, b) => {
-        await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(2, 0)))
-        if (plan === 'ba') await follow(a, b, plan)
-        else {
-          a.ed.undo()
-          b.ed.undo()
-          await settle([a, b])
-        }
-        await same([a, b], ['AlphaBetaGamma', 'End'])
+        await race(a, b, () => ann(a), () => bob(b))
+        a.ed.undo()
+        b.ed.undo()
+        await settle([a, b])
+        await same([a, b], ['Alpha', 'Beta', 'Gamma', 'End'])
       })
   })
 
@@ -190,7 +192,9 @@ describe('collab docx: joins made at the same time, undone', () => {
       }
       await race(a, b, ann, () => opBackspace(b.ed, at(2, 0)))
       await follow(a, b, 'a')
-      await same([a, b], ['AlphaBXetaGamma', 'End'])
+      await same([a, b], ['Alpha', 'BXetaGamma', 'End'])
+      await follow(a, b, 'a')
+      await same([a, b], ['Alpha', 'BetaGamma', 'End'])
     })
   })
 
@@ -201,14 +205,14 @@ describe('collab docx: joins made at the same time, undone', () => {
         opBackspace(a.ed, at(1, 0))
       }
       await race(a, b, ann, () => opDelete(b.ed, at(1, 1, 2, 1)))
-      for (const step of ['', 'a', 'A']) {
+      for (const [step, start] of [['', ['AlphaB', 'amma']], ['a', ['Alpha', 'B', 'amma']], ['A', ['AlphaB', 'amma']], ['aa', ['Alpha', 'Bamma']]] as const) {
         await follow(a, b, step)
-        await same([a, b], ['AlphaB', 'amma', 'End'])
+        await same([a, b], [...start, 'End'])
       }
     })
   })
 
-  test('lines pasted in the paragraph before the join, which the other never saw: they stay where they were joined to, typing in them is undone', async () => {
+  test('lines pasted in the paragraph before the join, which the other never saw: they stay, typing in them is undone', async () => {
     await pair(FOUR, async (a, b) => {
       const ann = () => {
         opInsertRuns(a.ed, at(1, 2), [line('one'), line('two')])
@@ -216,15 +220,17 @@ describe('collab docx: joins made at the same time, undone', () => {
       }
       await race(a, b, ann, () => opDelete(b.ed, at(1, 1, 2, 1)))
       await follow(a, b, 'a')
-      const both = ['AlphaBone', 'twoamma', 'End']
+      const both = ['Alpha', 'Bone', 'twoamma', 'End']
       await same([a, b], both)
-      opInsert(a.ed, at(0, 6), 'NEW')
+      opInsert(a.ed, at(1, 1), 'NEW')
       await settle([a, b])
       opInsert(b.ed, at(0, 0), '>')
       await settle([a, b])
-      await same([a, b], ['>AlphaBNEWone', 'twoamma', 'End'])
+      await same([a, b], ['>Alpha', 'BNEWone', 'twoamma', 'End'])
       await follow(a, b, 'ab')
       await same([a, b], both)
+      await follow(a, b, 'a')
+      await same([a, b], ['Alpha', 'Bamma', 'End'])
     })
   })
 
@@ -239,16 +245,19 @@ describe('collab docx: joins made at the same time, undone', () => {
         await race(a, b, ann, () => opDelete(b.ed, at(1, 1, 2, 1)))
         for (const step of ['', 'a', 'A', 'a']) {
           await follow(a, b, step)
-          await same([a, b], [`AlphaB${text}`, 'twoamma', 'End'])
+          await same([a, b], [...(step === 'a' ? ['Alpha', `B${text}`] : [`AlphaB${text}`]), 'twoamma', 'End'])
         }
+        await follow(a, b, 'a')
+        await same([a, b], ['Alpha', 'Bamma', 'End'])
       })
     })
 
   // (what the texts show of a change fits more than one place, or less than was replaced: which of two equal texts is the
   // one that was there cannot be told from them)
+  // (last: once the step before the join is undone too; the "ta" deleted then, the other deleted as well)
   const alike: [string, (a: Copy) => void, string[]][] = [
-    ['pasted before the same text', (a) => opInsertRuns(a.ed, at(1, 2), [line('ta'), line('two')]), ['Bta', 'twoamma']],
-    ['pasted over the same text', (a) => opInsertRuns(a.ed, at(1, 2, 1, 4), [line('ta'), line('two')]), ['Bta', 'twoamma']],
+    ['pasted before the same text', (a) => opInsertRuns(a.ed, at(1, 2), [line('ta'), line('two')]), ['Bamma']],
+    ['pasted over the same text', (a) => opInsertRuns(a.ed, at(1, 2, 1, 4), [line('ta'), line('two')]), ['Bamma']],
     ['pasted after the same text, which is deleted then', (a) => {
       opInsertRuns(a.ed, at(1, 4), [line('ta'), line('two')])
       opDelete(a.ed, at(1, 2, 1, 4))
@@ -260,8 +269,10 @@ describe('collab docx: joins made at the same time, undone', () => {
         await race(a, b, () => (ann(a), opBackspace(a.ed, at(1, 0))), () => opDelete(b.ed, at(1, 1, 2, 1)))
         for (const step of ['', 'a', 'A', 'a']) {
           await follow(a, b, step)
-          await same([a, b], [`Alpha${text[0]}`, text[1], 'End'])
+          await same([a, b], [...(step === 'a' ? ['Alpha', 'Bta'] : ['AlphaBta']), 'twoamma', 'End'])
         }
+        await follow(a, b, 'a')
+        await same([a, b], ['Alpha', ...text, 'End'])
       })
     })
 
@@ -273,10 +284,9 @@ describe('collab docx: joins made at the same time, undone', () => {
         opBackspace(a.ed, at(1, 0))
       }
       await race(a, b, ann, () => opDelete(b.ed, at(1, 0, 2, 0)))
-      // (the paragraph the typing was in went with the join, which stays)
-      for (const step of 'aa') {
-        await follow(a, b, step)
-        await same([a, b], ['Alphaxamma', 'twoGamma', 'End'])
+      for (const text of [['xamma', 'twoGamma'], ['x', 'twoGamma'], ['Gamma']]) {
+        await follow(a, b, 'a')
+        await same([a, b], ['Alpha', ...text, 'End'])
       }
     })
   })
@@ -298,7 +308,7 @@ describe('collab docx: joins made at the same time, undone', () => {
         b.wire.ms = 1
         for (const step of ['', 'a']) {
           await follow(a, b, step)
-          await same([a, b], ['Alpha' + left, 'twoamma', 'End?'])
+          await same([a, b], [...(step ? ['Alpha', left] : ['Alpha' + left]), 'twoamma', 'End?'])
         }
       })
     })
@@ -353,27 +363,38 @@ describe('collab docx: joins made at the same time, undone', () => {
         expect(there()).toEqual(['Beta'])
         opInsert(b.ed, at(said(b.st.blocks).indexOf('Beta'), 2), 'X')
         await settle([a, b])
-        const both = said(a.st.blocks)
-        expect(there()).toEqual(['BeXta'])
+        // (hers came to the place the text was deleted at)
+        const now = ['AlphaX', '[t]', 'BeXta', 'Gamma', 'End']
+        await same([a, b], now)
         await follow(a, b, 'a')
-        await same([a, b], both)
+        await same([a, b], ['Alpha', ...now.slice(1)])
       })
     })
   })
 
-  test('the other join took nothing of the text of the paragraph: undo and redo leave both as well', async () => {
+  test('the other join took nothing of the text of the paragraph: undo and redo of the one alone', async () => {
     await pair(FOUR, async (a, b) => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opDelete(b.ed, at(1, 4, 2, 5)))
       for (const step of ['', 'a', 'A']) {
         await follow(a, b, step)
-        await same([a, b], ['AlphaBeta', 'End'])
+        await same([a, b], [...(step === 'a' ? ['Alpha', 'Beta'] : ['AlphaBeta']), 'End'])
       }
     })
   })
 
   test('a deletion across a table, undone and redone: the other join stays in the document', async () => {
-    await pair(para('Alpha') + table([['t']]) + para('Beta') + para('Gamma') + para('End'), async (a, b) => {
-      const s = at(0, 1, 2, 1)
+    const doc = para('Alpha') + table([['t']]) + para('Beta') + para('Gamma') + para('End')
+    const s = at(0, 1, 2, 1)
+    await pair(doc, async (a, b) => {
+      await race(b, a, () => opDelete(b.ed, at(2, 1, 3, 1)), () => void a.ed.deleteAcross(s.a, s.f))
+      for (const [step, want] of [['', ['Aamma', 'End']], ['a', ['Alpha', '[t]', 'Bamma', 'End']], ['A', ['Aamma', 'End']]] as const) {
+        await follow(a, b, step)
+        await same([a, b], [...want])
+      }
+    })
+    // (in this order the merge puts the paragraph with the other join back below: the step would bring it in twice, so it
+    // is left out)
+    await pair(doc, async (a, b) => {
       await race(a, b, () => void a.ed.deleteAcross(s.a, s.f), () => opDelete(b.ed, at(2, 1, 3, 1)))
       const both = ['Aamma', 'End']
       await same([a, b], both)
@@ -407,7 +428,7 @@ describe('collab docx: joins made at the same time, undone', () => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(2, 0)))
       for (const plan of ['', 'a', 'b']) {
         await follow(a, b, plan)
-        await same([a, b], ['AlphaBetaGamma', 'End'])
+        await same([a, b], [...(plan === '' ? ['AlphaBetaGamma'] : plan === 'a' ? ['Alpha', 'BetaGamma'] : ['Alpha', 'Beta', 'Gamma']), 'End'])
         const xml = await xmlOf(await a.client.call('save'))
         for (const mark of ['<w:bookmarkStart ', '<w:bookmarkEnd ', '<w:commentRangeStart ', '<w:commentRangeEnd ']) expect(xml.split(mark).length - 1).toBe(1)
         expect(a.ed.commentPlaces().get('A0000001')?.quote).toBe('Beta')
@@ -420,7 +441,7 @@ describe('collab docx: joins made at the same time, undone', () => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(3, 0)))
       for (const plan of ['', 'a', 'b']) {
         await follow(a, b, plan)
-        await same([a, b], ['AlphaPre', '^PostGamma', 'End'])
+        await same([a, b], [...(plan ? ['Alpha', 'Pre'] : ['AlphaPre']), ...(plan === 'b' ? ['^Post', 'Gamma'] : ['^PostGamma']), 'End'])
       }
     })
   })
@@ -430,23 +451,23 @@ describe('collab docx: joins made at the same time, undone', () => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(3, 0)))
       for (const step of ['', 'a', 'A', 'a']) {
         await follow(a, b, step)
-        await same([a, b], ['AlphaBe', '^taGamma', 'End'])
+        await same([a, b], [...(step === 'a' ? ['Alpha', 'Be'] : ['AlphaBe']), '^taGamma', 'End'])
       }
-      opInsert(b.ed, at(1, 7), '!')
+      opInsert(b.ed, at(2, 7), '!')
       await settle([a, b])
       await follow(a, b, 'A')
       await same([a, b], ['AlphaBe', '^taGamma!', 'End'])
     })
   })
 
-  test('Enter undone while the other joins the new paragraph with the next: a redo does not bring it in twice', async () => {
+  test('Enter undone while the other joins the new paragraph with the next: the redo parts the text there, once', async () => {
     await pair(FOUR, async (a, b) => {
       opEnter(a.ed, at(1, 2))
       await settle([a, b])
       await race(a, b, () => a.ed.undo(), () => opBackspace(b.ed, at(3, 0)))
       for (const step of ['', 'A', 'a']) {
         await follow(a, b, step)
-        await same([a, b], ['Alpha', 'BetaGamma', 'End'])
+        await same([a, b], ['Alpha', ...(step === 'A' ? ['Be', 'taGamma'] : ['BetaGamma']), 'End'])
       }
     })
   })
@@ -461,12 +482,14 @@ describe('collab docx: joins made at the same time, undone', () => {
       cs.forEach((c, i) => opBackspace(c.ed, at(i + 1, 0)))
       await settle(cs)
       for (const c of cs) c.wire.ms = 1
-      const text = ['AlphaBetaGammaDelta', 'End']
-      await same(cs, text)
+      await same(cs, ['AlphaBetaGammaDelta', 'End'])
+      const text = ['Alpha', 'Beta', 'Gamma', 'Delta', 'End']
+      const apart = [true, false, false, false, true]
       for (const i of plan) {
         cs[Number(i)].ed.undo()
         await settle(cs)
-        await same(cs, text)
+        apart[Number(i) + 1] = true
+        await same(cs, text.reduce<string[]>((now, t, k) => (apart[k] ? [...now, t] : [...now.slice(0, -1), now[now.length - 1] + t]), []))
       }
       // the room as a snapshot, on a fresh copy of the upload
       const taken = await DocumentClient.open(src, { worker: false })
@@ -504,7 +527,7 @@ describe('collab docx: what undo keeps of the edits of others', () => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(2, 0)))
       expect([...kept.sentAt.keys()]).toContain(2)
       await follow(a, b, 'aa')
-      await same([a, b], ['AlphaBetaGamma', 'End'])
+      await same([a, b], ['Alpha', 'BetaGamma', 'End'])
       b.collab.close()
       a.collab.close()
       for (let i = 0; i < 510; i++) opEnter(a.ed, at(0, 1))

@@ -590,12 +590,12 @@ describe('the order of a shared document', () => {
     expect((a.st.blocks[1] as Table).tid).toBeDefined()
   })
 
-  // (undone where the other editor joined paragraphs before it meanwhile: the table comes back after what the control holds)
-  test.each<[string, string, number, [string, string], string]>([
-    ['a table', para('One') + para('Two') + para('Three') + prefixed(control(table([['t']]) + para('Four'))) + para('Five') + para('Six') + para('Seven'), 3, ['0', '3'], 'Oour Five Six [t] Seven'],
-    ['the paragraph before it', para('One') + para('Two') + table([['t']]) + prefixed(control(para('Four') + para('Five'))) + para('Six'), 2, ['0', '1'], 'Owo Four [t] ( Five ) Six'],
-    ['the paragraph before it, with no prefix', para('One') + para('Two') + table([['t']]) + prefixed(control(para('Four') + para('Five')), '') + para('Six'), 2, ['0', '1'], 'Owo Four [t] ( Five ) Six'],
-  ])('%s written outside the content control that declares its prefix', async (_, xml, bi, [from, to], want) => {
+  // (undone where the other editor joined paragraphs before it meanwhile; then the table is taken out and put after what the control holds)
+  test.each<[string, string, number, [string, string], string, number, string]>([
+    ['a table', para('One') + para('Two') + para('Three') + prefixed(control(table([['t']]) + para('Four'))) + para('Five') + para('Six') + para('Seven'), 3, ['0', '3'], 'Oour ( [t] ) Five Six Seven', 3, 'Oour Five Six [t] Seven'],
+    ['the paragraph before it', para('One') + para('Two') + table([['t']]) + prefixed(control(para('Four') + para('Five'))) + para('Six'), 2, ['0', '1'], 'Owo [t] ( Four Five ) Six', 2, 'Owo Four [t] ( Five ) Six'],
+    ['the paragraph before it, with no prefix', para('One') + para('Two') + table([['t']]) + prefixed(control(para('Four') + para('Five')), '') + para('Six'), 2, ['0', '1'], 'Owo [t] ( Four Five ) Six', 2, 'Owo Four [t] ( Five ) Six'],
+  ])('%s written outside the content control that declares its prefix', async (_, xml, bi, [from, to], back, place, want) => {
     const src = await bareDocx(xml)
     const hub = new CollabHub()
     const [a, b] = [await join(hub, src, 'a'), await join(hub, src, 'b')]
@@ -606,6 +606,12 @@ describe('the order of a shared document', () => {
     await idle(a, b)
     undo(a)
     await same(a, b, await join(hub, src, 'c'))
+    expect(short(await body(await a.client.call('save')))).toBe(back)
+    const t = a.st.blocks[1]
+    deleteTable(a, 1)
+    await idle(a, b)
+    a.ed.replaceBlocks(place, 0, [t], null)
+    await same(a, b, await join(hub, src, 'd'))
     expect(short(await body(await a.client.call('save')))).toBe(want)
   })
 
@@ -664,7 +670,8 @@ describe('the order of a shared document', () => {
   })
 
   test('random edits of two at once: both save the same file, in the order they show', async () => {
-    for (let seed = 1; seed <= Number(process.env.ORDER_SEEDS ?? 12); seed++) {
+    // (471, 2751: a table came back a second time; 8815: a paragraph was moved past a table; 48762, 58740: paragraphs were there twice; 50132: the copies differed, #477)
+    for (const seed of [...Array.from({ length: Number(process.env.ORDER_SEEDS ?? 12) }, (_, i) => i + 1), 471, 2751, 8815, 48762, 50132, 58740]) {
       const rnd = random(seed)
       const slow = random(seed + 99)
       const src = await bareDocx(randomBody(rnd, seed % 3 > 0, false))

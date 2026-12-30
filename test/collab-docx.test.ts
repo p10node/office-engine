@@ -569,7 +569,7 @@ describe('collab docx', () => {
     for (const x of [a, b]) x.collab.close()
   })
 
-  test('QA 3: typing that goes on after a collaborator\'s edit is a step of its own; a change of the same characters is not undone over theirs', async () => {
+  test('QA 3: typing that goes on after a collaborator\'s edit is a step of its own; what they typed inside a word stays when the word is undone', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'Ann', () => 0)
     const b = await open(hub, 'Bob', () => 0)
@@ -595,14 +595,14 @@ describe('collab docx', () => {
     a.editor.undo()
     await settle([a.collab, b.collab])
     expect(both()).toEqual([`${INTRO} BOB`, `${INTRO} BOB`])
-    // Ann's word, then Bob writes inside it: her undo cannot take the word back without his letters, and leaves it
+    // Ann's word, then Bob writes inside it: her undo takes back hers and leaves his
     opInsert(a.editor, at(a.st, intro, 0), 'WORD ')
     await settle([a.collab, b.collab])
     opInsert(b.editor, at(b.st, intro, 2), '--')
     await settle([a.collab, b.collab])
     a.editor.undo()
     await settle([a.collab, b.collab])
-    expect(both()).toEqual([`WO--RD ${INTRO} BOB`, `WO--RD ${INTRO} BOB`])
+    expect(both()).toEqual([`--${INTRO} BOB`, `--${INTRO} BOB`])
     for (const x of [a, b]) x.client.destroy()
     for (const x of [a, b]) x.collab.close()
   })

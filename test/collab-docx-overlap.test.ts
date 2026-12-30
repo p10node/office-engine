@@ -364,7 +364,7 @@ describe('collab docx: two or three changes at one place', () => {
       })
   })
 
-  test('deleted by one who was offline what the other had deleted by then: the step is left out, as it is with both online', async () => {
+  test('deleted by one who was offline what the other had deleted by then: the undo brings back the rest', async () => {
     await room(FOUR, 2, async (cs, hub, src) => {
       const { transport } = cs[1].collab.session as unknown as { transport: MemoryTransport }
       transport.drop()
@@ -377,7 +377,7 @@ describe('collab docx: two or three changes at one place', () => {
       await same(cs, ['Aa', 'Gamma', 'End'], hub, src)
       undo(cs[0])
       await settle(cs)
-      await same(cs, ['Aa', 'Gamma', 'End'], hub, src)
+      await same(cs, ['Alpha', 'Bta', 'Gamma', 'End'], hub, src)
     })
   })
 
@@ -464,37 +464,34 @@ describe('collab docx: undo and redo of a join, a split or lines pasted', () => 
   const undo: Step = (c) => c.ed.undo()
   const redo: Step = (c) => c.ed.redo()
 
-  // [what each did; the document, before and after the undo]
-  const left: [name: string, doc: string, a: Step, b: Step, want: string[]][] = [
-    ['two joins', FOUR, back(1), back(2), ['AlphaBetaGamma', 'End']],
-    ['the same join twice', FOUR, back(1), back(1), ['AlphaBeta', 'Gamma', 'End']],
-    ['a split and a join', FOUR, enter(0, 2), back(1), ['Al', 'phaBeta', 'Gamma', 'End']],
-    ['a split of the paragraph joined', FOUR, enter(1, 2), back(1), ['AlphaBe', 'ta', 'Gamma', 'End']],
-    ['two splits', FOUR, enter(1, 1), enter(1, 3), ['Alpha', 'B', 'et', 'a', 'Gamma', 'End']],
-    ['lines pasted in the paragraph joined', FOUR, paste(1, 2, 'one', 'two'), back(1), ['AlphaBeone', 'twota', 'Gamma', 'End']],
-    ['two deletions that overlap', FOUR, del(0, 1, 1, 3), del(1, 1, 2, 2), ['Amma', 'End']],
+  // [what each did; the document with both, with what b did alone, with what a did alone]
+  const crossed: [name: string, doc: string, a: Step, b: Step, both: string[], his: string[], hers: string[]][] = [
+    ['two joins', FOUR, back(1), back(2), ['AlphaBetaGamma'], ['Alpha', 'BetaGamma'], ['AlphaBeta', 'Gamma']],
+    ['the same join twice', FOUR, back(1), back(1), ['AlphaBeta', 'Gamma'], ['AlphaBeta', 'Gamma'], ['AlphaBeta', 'Gamma']],
+    ['a split and a join', FOUR, enter(0, 2), back(1), ['Al', 'phaBeta', 'Gamma'], ['AlphaBeta', 'Gamma'], ['Al', 'pha', 'Beta', 'Gamma']],
+    ['a split of the paragraph joined', FOUR, enter(1, 2), back(1), ['AlphaBe', 'ta', 'Gamma'], ['AlphaBeta', 'Gamma'], ['Alpha', 'Be', 'ta', 'Gamma']],
+    ['two splits', FOUR, enter(1, 1), enter(1, 3), ['Alpha', 'B', 'et', 'a', 'Gamma'], ['Alpha', 'Bet', 'a', 'Gamma'], ['Alpha', 'B', 'eta', 'Gamma']],
+    ['lines pasted in the paragraph joined', FOUR, paste(1, 2, 'one', 'two'), back(1), ['AlphaBeone', 'twota', 'Gamma'], ['AlphaBeta', 'Gamma'], ['Alpha', 'Beone', 'twota', 'Gamma']],
+    ['two deletions that overlap', FOUR, del(0, 1, 1, 3), del(1, 1, 2, 2), ['Amma'], ['Alpha', 'Bmma'], ['Aa', 'Gamma']],
   ]
-  for (const [name, doc, a, b, want] of left)
-    test(`${name} at the same moment: the steps are left out, by one and by both`, async () => {
+  for (const [name, doc, a, b, both, ...alone] of crossed)
+    test(`${name} at the same moment: undone and redone by one, by the other, and by both`, async () => {
       for (const first of orders)
         for (const who of [0, 1])
           await room(doc, 2, async (cs, hub, src) => {
             await race(cs, first, [a, b])
-            for (const step of [undo, redo]) {
-              step(cs[who])
+            for (const [step, by, want] of [[undo, who, alone[who]], [redo, who, both], [undo, 1 - who, alone[1 - who]], [undo, who, ['Alpha', 'Beta', 'Gamma']]] as const) {
+              step(cs[by])
               await settle(cs)
-              await same(cs, want, hub, src)
+              await same(cs, [...want, 'End'], hub, src)
             }
-            cs[1 - who].ed.undo()
-            await settle(cs)
-            await same(cs, want, hub, src)
           })
     }, 30_000)
 
-  test('typed by the other in one of the paragraphs, before the undo came or after the join: left out', async () => {
+  test('typed by the other in one of the paragraphs, before the undo came or after the join: it stays, where it was typed', async () => {
     for (const [step, typed, want] of [
-      [back(1), type(1, 1, 'X'), ['AlphaBXeta', 'Gamma', 'End']],
-      [enter(1, 2), type(1, 4, 'X'), ['Alpha', 'Be', 'taX', 'Gamma', 'End']],
+      [back(1), type(1, 1, 'X'), ['Alpha', 'BXeta', 'Gamma', 'End']],
+      [enter(1, 2), type(1, 4, 'X'), ['Alpha', 'BetaX', 'Gamma', 'End']],
     ] as [Step, Step, string[]][])
       for (const first of orders)
         await room(FOUR, 2, async (cs, hub, src) => {
@@ -510,7 +507,7 @@ describe('collab docx: undo and redo of a join, a split or lines pasted', () => 
       await settle(cs)
       undo(cs[0])
       await settle(cs)
-      await same(cs, ['AlphaBeXta', 'Gamma', 'End'], hub, src)
+      await same(cs, ['Alpha', 'BeXta', 'Gamma', 'End'], hub, src)
     })
   })
 
@@ -543,55 +540,32 @@ describe('collab docx: undo and redo of a join, a split or lines pasted', () => 
         })
   })
 
-  test('the step before one that was left out: it is undone where its place is known, else left out too', async () => {
-    // (`b` deleted at the end of the paragraph the next one was joined to: before or after its text is not known)
-    await room(body('ab', 'cd', 'ef'), 2, async (cs, hub, src) => {
-      await race(cs, [1, 0], [all(del(0, 1, 0, 2), back(1)), type(1, 2, 'X')])
-      for (const step of [undo, undo, redo]) {
-        step(cs[0])
-        await settle(cs)
-        await same(cs, ['acdX', 'ef'], hub, src)
-      }
-    })
-    await room(body('ab', 'cd', 'ef'), 2, async (cs, hub, src) => {
-      await race(cs, [1, 0], [all(del(0, 0, 0, 1), back(1)), type(1, 2, 'X')])
-      for (const [step, want] of [[undo, 'bcdX'], [undo, 'abcdX'], [redo, 'bcdX']] as const) {
-        step(cs[0])
-        await settle(cs)
-        await same(cs, [want, 'ef'], hub, src)
-      }
-    })
-  })
-
-  test('the step before one that was left out took text out or replaced it: nothing of what came to its place goes', async () => {
+  test('the step before one of the same paragraphs: undone as well, whatever the texts look like', async () => {
     const typed = all(type(1, 4, '!'), back1(1, 5))
-    for (const [doc, a, want] of [
-      [body('AX', 'Beta'), all(over(0, 1, 0, 2, 'B'), del(0, 1, 1, 0)), 'ABeta'],
-      [body('A', 'Beta'), all(type(0, 1, 'B'), del(0, 1, 1, 0)), 'ABeta'],
-      // (the text is what the step before left, but it is the other paragraph's)
-      [body('AX', 'Beta'), all(over(0, 1, 0, 2, 'Beta'), del(0, 1, 1, 0)), 'ABeta'],
-    ] as [string, Step, string][])
+    // [what a did, in two steps; what b did; the document after one undo, and after two]
+    for (const [doc, a, b, both, once, twice] of [
+      [body('ab', 'cd'), all(del(0, 1, 0, 2), back(1)), type(1, 2, 'X'), ['acdX'], ['a', 'cdX'], ['ab', 'cdX']],
+      [body('ab', 'cd'), all(del(0, 0, 0, 1), back(1)), type(1, 2, 'X'), ['bcdX'], ['b', 'cdX'], ['ab', 'cdX']],
+      // (what comes to the place of the text a put in is alike)
+      [body('AX', 'Beta'), all(over(0, 1, 0, 2, 'B'), del(0, 1, 1, 0)), typed, ['ABeta'], ['AB', 'Beta'], ['AX', 'Beta']],
+      [body('A', 'Beta'), all(type(0, 1, 'B'), del(0, 1, 1, 0)), typed, ['ABeta'], ['AB', 'Beta'], ['A', 'Beta']],
+      [body('AX', 'Beta'), all(over(0, 1, 0, 2, 'Beta'), del(0, 1, 1, 0)), typed, ['ABeta'], ['ABeta', 'Beta'], ['AX', 'Beta']],
+      [body('AXcd', 'Beta'), all(over(0, 1, 0, 2, 'B'), del(0, 3, 1, 0)), typed, ['ABcBeta'], ['ABcd', 'Beta'], ['AXcd', 'Beta']],
+    ] as [string, Step, Step, string[], string[], string[]][])
       for (const first of orders)
         await room(doc, 2, async (cs, hub, src) => {
-          await race(cs, first, [a, typed])
-          for (const step of [undo, undo, redo, redo]) {
+          await race(cs, first, [a, b])
+          await same(cs, both, hub, src)
+          for (const [step, want] of [[undo, once], [undo, twice], [redo, once], [redo, both]] as const) {
             step(cs[0])
             await settle(cs)
-            await same(cs, [want], hub, src)
+            await same(cs, want, hub, src)
           }
         })
-    // (well before what the step left out did: that is certain)
-    await room(body('AXcd', 'Beta'), 2, async (cs, hub, src) => {
-      await race(cs, [1, 0], [all(over(0, 1, 0, 2, 'B'), del(0, 3, 1, 0)), typed])
-      for (const [step, want] of [[undo, 'ABcBeta'], [undo, 'AXcBeta'], [redo, 'ABcBeta'], [undo, 'AXcBeta']] as const) {
-        step(cs[0])
-        await settle(cs)
-        await same(cs, [want], hub, src)
-      }
-    })
-  })
+  }, 30_000)
 
   test('a list the other made of the paragraphs since stays', async () => {
+    // (what the undo of the join brings back is as it was: without)
     for (const [step, twice] of [[enter(0, 2), true], [back(1), false]] as const)
       for (const typed of [true, false])
         await room(FOUR, 2, async (cs, hub, src) => {
@@ -600,12 +574,10 @@ describe('collab docx: undo and redo of a join, a split or lines pasted', () => 
           list(0, twice ? 1 : 0)(cs[1])
           if (typed) type(0, 1, 'X')(cs[1])
           await settle(cs)
-          const was = [said(cs[0].st.blocks), lists(cs[0])] as const
-          expect(was[1]).toContain('bullet')
           cs[0].ed.undo()
           await settle(cs)
-          await same(cs, was[0], hub, src)
-          expect(lists(cs[0])).toBe(was[1])
+          await same(cs, [typed ? 'AXlpha' : 'Alpha', 'Beta', 'Gamma', 'End'], hub, src)
+          expect(lists(cs[0])).toBe('bullet - - -')
         })
   })
 

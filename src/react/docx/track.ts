@@ -17,7 +17,7 @@
 import type { Block, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
-import { normalize, plen, rlen, runsText, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { normalize, plen, rlen, runsText, shiftPa, splitRuns, textDiffs, type RRun, type Sel } from '../edit/rich'
 
 /**
  * A character, or what stands between two entries: the mark of the paragraph `of`, or (`part`) the page break after the
@@ -97,6 +97,40 @@ function runsOf(toks: Char[]): Inline[] {
   }
   flush()
   return normalize(out as RRun[]) as Inline[]
+}
+
+/** A tracked deletion can leave every letter in place. Change only its marks on surviving letters,
+ * keeping the current runs (including any new formatting) and skipping text inserted between them. */
+export function rebaseDeletion(cur: Paragraph, from: Paragraph, to: Paragraph, undo: boolean) {
+  if (!(undo ? from : to).runs.some((r) => r.tc?.k === 'del')) return null
+  const text = (p: Paragraph) => runsText(p.runs as RRun[])
+  const base = text(from)
+  if (base !== text(to)) return null
+  const chars = (p: Paragraph) => flatten([p]) as Char[] // no paragraph breaks in a single paragraph
+  const was = chars(from)
+  const back = chars(to)
+  const now = chars(cur)
+  const changes = textDiffs(base, text(cur))
+  const matches = (a?: TrackMark, b?: TrackMark) => a === b || JSON.stringify(a) === JSON.stringify(b)
+  let at: number | undefined
+  let shift = 0
+  let k = 0
+  for (let i = 0; i < was.length; i++) {
+    while (k < changes.length && changes[k].at + changes[k].del <= i) {
+      const d = changes[k++]
+      shift += d.ins - d.del
+    }
+    if (changes[k]?.at <= i || was[i].obj) continue
+    const a = was[i].tc
+    const b = back[i].tc
+    const del = undo ? a : b
+    if (del?.k !== 'del' || !matches(del.ins, undo ? b : a)) continue
+    const t = now[i + shift]
+    if (!t || t.obj || t.ch !== was[i].ch || !matches(t.tc, a)) continue
+    t.tc = b
+    at ??= i + shift
+  }
+  return at === undefined ? null : { runs: runsOf(now) as RRun[], at }
 }
 
 /**

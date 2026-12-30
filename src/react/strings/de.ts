@@ -427,6 +427,8 @@ export const de: Strings = {
     outlineEmpty: 'Überschriften im Dokument erscheinen hier.',
     updateStyle: 'Formatvorlage an Auswahl anpassen',
     currentStyle: 'aktuell',
+    stepLeftOut: 'Ein Schritt wurde ausgelassen: Jemand anderes hat diese Stelle seitdem geändert',
+    stepsTooOld: 'Zu lange her zum Rückgängigmachen oder Wiederholen: Andere haben das Dokument seitdem geändert',
     styleUpdated: (name: string) => `„${name}“ an die Auswahl angepasst`,
     styleSame: (name: string) => `„${name}“ entspricht bereits der Auswahl`,
     commentHint: 'Den zu kommentierenden Text auswählen.',

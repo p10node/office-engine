@@ -444,6 +444,8 @@ export const en = {
     outlineEmpty: 'Headings you add to the document will appear here.',
     updateStyle: 'Update style to match',
     currentStyle: 'current',
+    stepLeftOut: 'A step was left out: someone else has changed this place since',
+    stepsTooOld: 'Too long ago to undo or redo: others have changed the document since',
     styleUpdated: (name: string) => `“${name}” updated to match the selection`,
     styleSame: (name: string) => `“${name}” already matches the selection`,
     commentHint: 'Select the text to comment on.',

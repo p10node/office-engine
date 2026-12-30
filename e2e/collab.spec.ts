@@ -600,6 +600,42 @@ describe('docx: a built-in style the document lacks', () => {
 })
 
 
+test('docx: undo of a table someone typed in since leaves it, and says so', async () => {
+  const id = await room('sample.docx')
+  const joinDoc = (user: string) => viewer({ src: `${HTTP}/rooms/${id}/file?seq=0`, name: 'shared.docx', collab: `ws://localhost:${PORT}/collab`, room: id, user, base: 0, editable: true })
+  const a = await joinDoc('Ann')
+  const b = await joinDoc('Bob')
+  for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+  const tables = await b.page.locator('.de-pages table').count()
+  await a.selectText('Quarterly Report', 'end')
+  await a.btn('Insert table').click()
+  await a.page.locator('.de-gridpick button').first().click()
+  await b.page.waitForFunction((n) => document.querySelectorAll('.de-pages table').length > n, tables)
+  // Bob types in the new table
+  await b.page.locator('.de-pages table').first().locator('td').first().click()
+  await b.page.keyboard.type('mine')
+  await a.page.waitForFunction(() => document.querySelector('.de-pages table')?.textContent?.includes('mine'))
+  await a.selectText('Quarterly Report', 'end')
+  await a.page.keyboard.press('ControlOrMeta+z')
+  await a.page.getByText('A step was left out: someone else has changed this place since').waitFor({ timeout: 5000 })
+  for (const v of [a, b]) {
+    expect(await v.page.locator('.de-pages table').first().innerText()).toContain('mine')
+    expect(v.errors).toEqual([])
+  }
+  // text of both in a paragraph: Ann's goes, nothing is said
+  await a.selectText('Quarterly Report', 'end')
+  await a.page.keyboard.type(' one')
+  await b.page.waitForFunction(() => document.querySelector('.de-pages')?.textContent?.includes('Quarterly Report one'))
+  await b.selectText('Quarterly', 'start')
+  await b.page.keyboard.type('Two ')
+  await a.page.waitForFunction(() => document.querySelector('.de-pages')?.textContent?.includes('Two Quarterly Report one'))
+  await a.page.getByText('A step was left out').waitFor({ state: 'hidden', timeout: 10_000 })
+  await a.page.keyboard.press('ControlOrMeta+z')
+  await b.page.waitForFunction(() => !document.querySelector('.de-pages')?.textContent?.includes('Report one'))
+  expect(await b.page.locator('.de-pages').innerText()).toContain('Two Quarterly Report')
+  expect(await a.page.getByText('A step was left out').count()).toBe(0)
+})
+
 for (const control of ['input', 'button'] as const) {
   test(`docx: focused host ${control} keeps its formatting target across peer structure and text edits`, async () => {
     const id = await room('sample.docx')

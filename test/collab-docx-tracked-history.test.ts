@@ -92,6 +92,36 @@ describe('Undo and Redo of a tracked replacement at the same moment as another e
 })
 
 describe("Undo in one paragraph after another person's edit of it", () => {
+  test.each([0, 5, 13])('Undo and Redo of a tracked deletion keep Bob’s typing at offset %i', async (at) => {
+    const { a, b, shows } = await room(para('Pay ten euros'))
+    a.ed.input.lastSel = sel('0', 4, '0', 7)
+    a.ed.deleteSelection()
+    expect(await shows()).toEqual(['Pay [-ten] euros'])
+    b.ed.input.lastSel = sel('0', at, '0', at)
+    b.ed.insertText('X')
+    const edited = await shows()
+    a.ed.undo()
+    const text = 'Pay ten euros'
+    expect(await shows()).toEqual([text.slice(0, at) + '[+X]' + text.slice(at)])
+    a.ed.redo()
+    expect(await shows()).toEqual(edited)
+  })
+
+  test('Redo does not strike text inserted after Undo', async () => {
+    const { a, b, shows } = await room(para('Pay ten euros'))
+    a.ed.input.lastSel = sel('0', 4, '0', 7)
+    a.ed.deleteSelection()
+    await shows()
+    a.ed.undo()
+    expect(await shows()).toEqual(['Pay ten euros'])
+    b.ed.setTracking(false)
+    b.ed.input.lastSel = sel('0', 5, '0', 5)
+    b.ed.insertText('X')
+    await shows()
+    a.ed.redo()
+    expect(await shows()).toEqual(['Pay [-t]X[-en] euros'])
+  })
+
   test.each(['start', 'end'] as const)("Bob's Undo and Redo keep what Ann typed at the %s", async (where) => {
     const { a, b, shows } = await room(para('xyabc'))
     a.ed.setTracking(false)

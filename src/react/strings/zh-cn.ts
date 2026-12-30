@@ -434,6 +434,8 @@ export const zhCn: Strings = {
     outlineEmpty: '您添加到文档中的标题将显示在此处。',
     updateStyle: '更新样式以匹配',
     currentStyle: '当前',
+    stepLeftOut: '已跳过一个步骤：其他人之后更改了此处',
+    stepsTooOld: '时间太久，无法撤销或重做：其他人之后更改了文档',
     styleUpdated: (name: string) => `“${name}”已更新为与所选内容一致`,
     styleSame: (name: string) => `“${name}”已与所选内容一致`,
     commentHint: '请选择要添加批注的文本。',
