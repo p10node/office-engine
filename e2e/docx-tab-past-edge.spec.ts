@@ -246,3 +246,88 @@ test('text that ends at the edge stays on its line on any paper, at any zoom: a 
   }
   expect(v.errors).toEqual([])
 }, 60_000)
+
+test('a tab that has no room begins the next line, and the text before it stays whole (#1619)', async () => {
+  const words = 'words of a text '.repeat(6) + 'longer'
+  const v = await open(
+    inRuns(stops(['center', 234], ['right', 468]), 'Annual report\tDraft\t31 December 2026\t') +
+      inRuns(stops(['center', 234], ['right', 468]), 'Annual report\tDraft\t31 December 2026\tnext') +
+      inRuns('<w:ind w:left="240" w:right="200"/>', `${words}\tnext\tand`) +
+      inRuns('<w:ind w:left="720" w:hanging="720" w:right="200"/>', `${words}s\tnext`) +
+      inRuns('<w:ind w:left="240" w:right="200"/><w:jc w:val="both"/>', `${words}\t\tnext`) +
+      inRuns(stops(['left', 500]), `${words}\tnext`) +
+      inRuns(stops(['right', 500]), 'Annual report\t') +
+      inRuns(stops(['right', 500]), `${words}\t`),
+    {},
+    { editable: true },
+  )
+  const check = async () => {
+    const [bare, header, text, hang, two, none, ...empty] = (await lines(v)).map((p) => p.map((l) => l.filter((x) => x[0] !== '~')) as At[][])
+    const said = (p: At[][]) => p.map((l) => l.map((x) => x[0]))
+    expect(said(bare)[0]).toEqual(['Annual report', 'Draft', '31 December 2026'])
+    expect(near(bare[0][2][2], 468)).toBe(true)
+    expect(said(header)).toEqual([['Annual report', 'Draft', '31 December 2026'], ['next']])
+    expect(near((header[1][0][1] + header[1][0][2]) / 2, 234)).toBe(true)
+    expect(said(text)).toEqual([[words], ['next', 'and']])
+    expect([near(text[1][0][1], 36), near(text[1][1][1], 72)]).toEqual([true, true])
+    expect(said(hang)).toEqual([[words + 's'], ['next']])
+    expect(near(hang[1][0][1], 72)).toBe(true)
+    expect(said(two)).toEqual([[words], ['next']])
+    expect(near(two[1][0][1], 72)).toBe(true)
+    // (a stop past the edge has no room on the next line either)
+    expect(said(none)).toEqual([[words], ['next']])
+    // (a tab with nothing behind it takes no word along)
+    expect(empty.map(said)).toEqual([[['Annual report']], [[words]]])
+  }
+  await check()
+  // typed before the tab and taken back, it is laid out anew
+  await v.selectText('31 December 2026', 'end')
+  await v.page.keyboard.type(' and more')
+  await v.page.waitForTimeout(300)
+  expect((await lines(v))[0].slice(0, 1).map((l) => l.filter((x) => x[0] !== '~').map((x) => x[0]))).toEqual([['Annual report', 'Draft', '31 December 2026 and more']])
+  for (let i = 0; i < 9; i++) await v.page.keyboard.press('Backspace')
+  await v.page.waitForTimeout(300)
+  await check()
+  expect(v.errors).toEqual([])
+})
+
+test('a small tab behind large text, and a large one behind small text, stay on their line (#1619)', async () => {
+  const run = (sz: number, s: string) => `<w:r><w:rPr><w:sz w:val="${sz}"/></w:rPr>${s}</w:r>`
+  const p = (text: number, tab: number) => `<w:p><w:pPr>${stops(['left', 200])}</w:pPr>${run(text, '<w:t>Title</w:t>')}${run(tab, '<w:tab/>')}${run(text, '<w:t>next</w:t>')}</w:p>`
+  const v = await open(p(48, 8) + p(8, 48) + p(72, 2))
+  expect((await read(v)).map((x) => [x.lines, x.ends.length])).toEqual(Array(3).fill([1, 2]))
+  expect(await v.page.locator('.de-tabchar[data-turn]').count()).toBe(0)
+  expect(v.errors).toEqual([])
+})
+
+/** a stop every half inch, up to the edge: as the default ones, but set */
+const EVERY = stops(...Array.from({ length: 13 }, (_, i): [string, number] => ['left', 36 * (i + 1)])).replaceAll(' w:leader="dot"', '')
+
+test('a tab goes to the stop right behind its text, also where less room than a space is left (#1619)', async () => {
+  // (in Courier the space, the gap and the tab itself are pieces of their own for the browser)
+  const v = await open(Array.from({ length: 30 }, (_, i) => inRuns(EVERY, `${'i'.repeat(i + 1)}\tnext`) + inRuns(`${EVERY}<w:jc w:val="both"/>`, `Word ${'i'.repeat(i + 1)}\tnext`)).join(''), { rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="22"/>' })
+  const wrong = (await lines(v)).flatMap((p) => {
+    const [text, next] = p[0].filter((x) => x[0] !== '~') as At[]
+    const stop = (Math.floor((text[2] + 0.5) / 36) + 1) * 36
+    return p.length === 1 && near(next[1], stop) === true ? [] : [[text, next, stop]]
+  })
+  expect(wrong).toEqual([])
+  expect(v.errors).toEqual([])
+})
+
+test('a stop at the end of the line with less room before it than a space: the tab ends its line (#1619)', async () => {
+  const words = 'words of a text '.repeat(6)
+  const v = await open(['', 'a', '.', 'm'].flatMap((x) => Array.from({ length: 8 }, (_, i) => inRuns(EVERY, `${words}${x}${'i'.repeat(i + 10)}\tnext`))).join(''))
+  let close = 0
+  const wrong = (await lines(v)).flatMap((p) => {
+    const at = p.map((l) => l.filter((x) => x[0] !== '~')) as At[][]
+    const end = at[0].at(-1)![2]
+    if (at[0].length > 1 || end <= 432) return []
+    if (end > 465.5 && end < 467.4) close++
+    // (the last stop is the edge, 468 pt)
+    return at.length === 2 && near(at[1][0][1], end < 467.5 ? 0 : 36) === true ? [] : [at]
+  })
+  expect(wrong).toEqual([])
+  expect(close).toBeGreaterThan(0)
+  expect(v.errors).toEqual([])
+})
