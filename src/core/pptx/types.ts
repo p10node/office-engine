@@ -254,6 +254,9 @@ export interface TextBody {
   cols?: { n: number; spc: number }
   /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
   autofit?: 'norm' | 'shape'
+  /** what becomes of the lines there is no room for in the shape: left out (`clip`), with a … at the end of the last one
+   *  shown (`ellipsis`); absent: they run out of it */
+  over?: 'clip' | 'ellipsis'
   /** what the file shrinks the text by to fit: the runs' sizes here are already multiplied by it (editor state) */
   fontScale?: number
   /** the share by which the file brings the lines closer to fit (`lnSpcReduction`): in the paragraphs' `lnPct` already */

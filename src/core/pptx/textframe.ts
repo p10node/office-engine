@@ -71,6 +71,25 @@ export const FIT_STEPS: readonly (readonly [number, number])[] = [
   [0.625, 0.2], [0.55, 0.2], [0.475, 0.2], [0.4, 0.2], [0.325, 0.2], [0.25, 0.2],
 ]
 
+/**
+ * Whether a line from `top` to `bottom` has its place in a room that is `room` high. A quarter of it may be below: the
+ * lines here are not of the very height PowerPoint gives them, and the last one of a box made to its text has to stay.
+ */
+export const lineFits = (top: number, bottom: number, room: number): boolean => bottom - (bottom - top) / 4 <= room
+
+/** a word: letters up to a space, or one character of a writing that has no spaces (Chinese, Japanese, Korean) */
+const WORD = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]+/gu
+
+/** where a text too long for its shape can end before a …, the longest part first: after each word of `line`, or (one word) each letter */
+export function wordEnds(line: string): number[] {
+  const words = [...line.matchAll(WORD)].map((m) => m.index + m[0].length)
+  const first = [...(/^\s*\S+/.exec(line)?.[0] ?? '')]
+  const letters: number[] = []
+  let at = 0
+  for (const c of first) if ((at += c.length) && c.trim()) letters.push(at)
+  return [...new Set([...letters, ...words])].sort((a, b) => b - a)
+}
+
 /** the index of the first of `n` candidates that `fits`, each smaller than the one before; `n` when none does */
 export function firstFit(n: number, fits: (i: number) => boolean): number {
   if (!n || fits(0)) return 0

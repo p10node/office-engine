@@ -2236,6 +2236,7 @@ class SlideRenderer {
       ...(rot ? { rot } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
+      ...(bodyAttrs.vertOverflow === 'clip' || bodyAttrs.vertOverflow === 'ellipsis' ? { over: bodyAttrs.vertOverflow } : {}),
       ...(fontScale !== 1 ? { fontScale } : {}),
       ...(lnReduce ? { lnReduce } : {}),
     }

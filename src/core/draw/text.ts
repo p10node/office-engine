@@ -132,6 +132,8 @@ interface Measured {
   br?: boolean
   /** its embedding level, in a paragraph with right-to-left text (odd: drawn from right to left) */
   lvl?: number
+  /** the paragraph's run it is (a part of), and where in its text it begins */
+  of: Pos
 }
 
 /**
@@ -141,7 +143,7 @@ interface Measured {
 async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions, rtl: boolean): Promise<Measured[]> {
   const out: Measured[] = []
   if (!rtl && !runs.some((r) => RTL.test(r.text))) {
-    for (const r of runs) out.push(await measureRun(book, r, opts))
+    for (const [k, r] of runs.entries()) out.push(await measureRun(book, r, opts, { run: k, at: 0 }))
     return out
   }
   const texts = runs.map((r) => (r.style.caps ? r.text.toUpperCase() : r.text))
@@ -157,7 +159,7 @@ async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions,
       let b = a + 1
       while (b < text.length && levels[at + b] === levels[at + a]) b++
       // (a letter joins with its neighbour whatever run that one is in)
-      out.push(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b)))
+      out.push(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, { run: k, at: a }, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b)))
       a = b
     } while (a < text.length)
     at += text.length
@@ -172,7 +174,7 @@ const STD_DESCENT = 0.212
 
 const DEFAULT_TAB = 96
 
-async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl?: number, outer?: Around): Promise<Measured> {
+async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of: Pos, lvl?: number, outer?: Around): Promise<Measured> {
   const odd = !!((lvl ?? 0) & 1)
   const st = run.style
   const text = st.caps ? run.text.toUpperCase() : run.text
@@ -252,7 +254,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(lvl !== undefined ? { lvl } : {}) }
+  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, of, br: run.br, ...(lvl !== undefined ? { lvl } : {}) }
 }
 
 function orderOf(clusters: number[]): 'asc' | 'desc' | null {
@@ -316,9 +318,9 @@ export interface LaidOut {
   width: number
   /**
    * each line (an empty paragraph is one): its top and bottom, and the items drawn for it, `items[start, end)`: what a
-   * caller needs to flow lines into columns or pages
+   * caller needs to flow lines into columns or pages; how wide it is, and where in the paragraph's runs it starts and ends
    */
-  lines?: { top: number; bottom: number; start: number; end: number }[]
+  lines?: { top: number; bottom: number; start: number; end: number; width: number; para: number; from: Pos; stop: Pos }[]
 }
 
 /**
@@ -330,7 +332,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
   const laidLines: NonNullable<LaidOut['lines']> = []
   let y = 0
   let widest = 0
-  for (const p of paras) {
+  for (const [para, p] of paras.entries()) {
     y += p.before
     const rtl = !!p.rtl
     const runs = await measureRuns(book, p.runs, opts, rtl)
@@ -352,7 +354,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
-      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length })
+      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length, width: 0, para, from: { run: 0, at: 0 }, stop: { run: 0, at: 0 } })
       y += h + p.after
       continue
     }
@@ -419,7 +421,8 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       for (const part of parts) x = emit(items, part[0], part[1], part[2], x, baseline, trail.has(part) ? { stretch: 0, spaces: 0 } : just)
       widest = Math.max(widest, x0 + line.width + marR)
       y = baseline + below
-      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length })
+      const place = ({ run, at }: Pos): Pos => (runs[run] ? { run: runs[run].of.run, at: runs[run].of.at + at } : { run: p.runs.length, at: 0 })
+      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length, width: x0 + line.width + marR, para, from: place(line.from), stop: place(line.to) })
     })
     y += p.after
   }

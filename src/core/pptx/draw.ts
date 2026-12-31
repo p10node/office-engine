@@ -20,7 +20,7 @@ import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from '.
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { frameOfText, heightFor, lineFits, spaceAbove, wordEnds, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -771,14 +771,28 @@ class SlideDrawer {
         laid = best.laid
       }
     }
+    // the lines there is no room for are left out, where the shape says so (one that grows to its text has room for all)
+    let shown = paras
+    let last: number | undefined
+    if (t.over && t.autofit !== 'shape' && room > 0) {
+      last = lastLine(out, cols?.n ?? 1, room)
+      if (last !== undefined && t.over === 'ellipsis') {
+        const k = out.scale
+        const cut = await this.dotted(paras, out, last, async (ps) => ({ ...(await layoutParagraphs(this.opts.fonts, ps.map((p) => scaled(p, k[0], k[1])), colW, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }))
+        shown = cut.paras
+        out = cut.out
+      }
+      if (last !== undefined) laid = cols ? columns(out, cols.n, colW + cols.spc, room, last) : upTo(out, last)
+    }
     // the block as wide as its widest line, in the middle: laid out again at that width, so that each paragraph is
     // aligned inside the block
     let dx = 0
-    if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
-      const block = Math.ceil(out.width * 100) / 100 + 0.02
+    const widest = last === undefined ? out.width : Math.max(...out.lines!.slice(0, last + 1).map((l) => l.width))
+    if (t.anchorCtr && !vertical && !cols && widest > 0 && widest < colW) {
+      const block = Math.ceil(widest * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
-      laid = flow(out)
+      out = { ...(await layoutParagraphs(this.opts.fonts, shown.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      laid = last === undefined ? flow(out) : upTo(out, last)
       dx = (colW - block) / 2
     }
     const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : t.anchor === 'b' ? room - laid.height : 0
@@ -787,6 +801,43 @@ class SlideDrawer {
     const turn = (t.rot ?? 0) + (upended ? 180 : 0)
     if (turn % 360) m = multiply(m, rotate(turn, w / 2, h / 2))
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + t.ins[1] + t.ins[3], vertical }
+  }
+
+  /** `paras`, laid out as `out`, up to its line `last`, with a … after the last word there that leaves room for it */
+  private async dotted<T extends LaidOut>(paras: ParaSpec[], out: T, last: number, lay: (paras: ParaSpec[]) => Promise<T>): Promise<{ paras: ParaSpec[]; out: T }> {
+    const { para, from, stop } = out.lines![last]
+    // (capitals are counted as they are laid out: more than the letters of the file, where one has none of its own)
+    const runs = paras[para].runs.map((r) => (r.style.caps ? { ...r, text: r.text.toUpperCase() } : r))
+    /** the line's text, a character for each of its runs' */
+    const line = runs.slice(from.run, stop.run + 1).map((r, i) => r.text.slice(i ? 0 : from.at, i + from.run === stop.run ? stop.at : undefined)).join('')
+    const upto = (n: number): ParaSpec[] => {
+      const kept = runs.slice(0, from.run)
+      let left = n
+      // (a run the line begins inside: what the lines before have of it)
+      for (let k = from.run; k < runs.length && (left > 0 || (k === from.run && from.at > 0)); k++) {
+        const own = k === from.run ? from.at : 0
+        const text = runs[k].text.slice(0, own + left)
+        left -= text.length - own
+        kept.push({ ...runs[k], text })
+      }
+      // (none of the line: the line before ends in a break or in spaces)
+      const style = kept.at(-1)?.style ?? runs[0]?.style ?? { ...(paras.flatMap((p) => p.runs)[0]?.style ?? { font: this.opts.defaultFont ?? 'sans-serif', color: BLACK }), size: paras[para].emptySize }
+      return [...paras.slice(0, para), { ...paras[para], runs: [...kept, { text: '…', style }] }]
+    }
+    // (the longest that takes no line more)
+    const ends = [...wordEnds(line), 0]
+    let best = upto(ends[ends.length - 1])
+    let bestOut: T | undefined
+    let lo = 0
+    let hi = ends.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const ps = upto(ends[mid])
+      const o = await lay(ps)
+      if (o.lines!.length <= last + 1) (best = ps), (bestOut = o), (hi = mid - 1)
+      else lo = mid + 1
+    }
+    return { paras: best, out: bestOut ?? (await lay(best)) }
   }
 }
 
@@ -939,13 +990,35 @@ function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
   }
 }
 
+/** the last line there is room for in `n` columns `room` high, the first one always; undefined: all are shown */
+function lastLine(out: LaidOut, n: number, room: number): number | undefined {
+  const lines = out.lines ?? []
+  let col = 0
+  let top = 0
+  for (let i = 1; i < lines.length; i++) {
+    const { top: y, bottom } = lines[i]
+    // (columns are filled as a browser fills them: a line is in one as a whole)
+    if (n === 1 ? lineFits(y, bottom, room) : bottom - top <= room + 0.5 || lines[i - 1].top < top) continue
+    if (col === n - 1) return i - 1
+    col++
+    top = y
+  }
+  return undefined
+}
+
+/** the lines of `out` up to `last` */
+function upTo(out: LaidOut, last: number): { items: DrawItem[]; height: number } {
+  const line = out.lines?.[last]
+  return line ? { items: out.items.slice(0, line.end), height: line.bottom } : out
+}
+
 /**
  * Lines flowed into `n` columns `step` px apart, each as high as the box's `room`, or as much higher as the text needs
  * to fit in them (as `fitColumns` does on the screen): a line goes to the next column when it would end below the
  * column, unless it is the column's first
  */
-function columns(out: LaidOut, n: number, step: number, room: number): { items: DrawItem[]; height: number } {
-  const lines = out.lines ?? []
+function columns(out: LaidOut, n: number, step: number, room: number, last?: number): { items: DrawItem[]; height: number } {
+  const lines = (out.lines ?? []).slice(0, last === undefined ? undefined : last + 1)
   if (!lines.length) return { items: out.items, height: out.height }
   /** the lines of each column when columns are `tall`, and the height of the highest */
   const flow = (tall: number) => {
@@ -963,10 +1036,10 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
       height = Math.max(height, ln.bottom - top)
     }
     // (the last paragraph's space after is the last column's)
-    return { at, height: Math.max(height, out.height - top) }
+    return { at, height: last === undefined ? Math.max(height, out.height - top) : height }
   }
   let laid = flow(room)
-  if (laid.height > room + 0.5) {
+  if (last === undefined && laid.height > room + 0.5) {
     // the least height they all fit in: the whole text's does
     let lo = Math.max(0, room)
     let hi = out.height

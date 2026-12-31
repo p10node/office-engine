@@ -6,6 +6,7 @@ import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { isBefore, textEnd, type TextEnd } from './overflow'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -344,6 +345,57 @@ export const shownText = new WeakMap<Element, TextBody>()
 
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
+/**
+ * Where a text that leaves out the lines its shape has no room for (`over`) ends: measured with all of it drawn, before it
+ * is shown, and again when its text rectangle has another size or a font has loaded. `body`: the block of its
+ * paragraphs, `apart`: in the text box, not the box itself.
+ */
+function useTextEnd(text: TextBody, over: TextBody['over'], apart: boolean, frame: Margins | undefined) {
+  const body = useRef<HTMLDivElement | null>(null)
+  const [round, again] = useState(0)
+  const [found, setFound] = useState<{ text: TextBody; at: string; end?: TextEnd }>()
+  const at = `${over} ${round} ${frame}`
+  const laid = useRef<unknown>(null)
+  const known = !!over && found?.text === text && found.at === at
+  useIsoLayoutEffect(() => {
+    const el = body.current
+    if (!over || !el) return
+    // (the tabs of what is drawn now, to measure it by, and those of what is left of it, which is drawn anew)
+    const tabs = known && laid.current === found ? [] : el.querySelectorAll<HTMLElement>('[data-tabs]')
+    if (tabs.length && el.getBoundingClientRect().width > 0) layUpright(tabs)
+    if (known) laid.current = found
+    if (known && !(tabs.length && found.end)) return
+    const end = textEnd(el, apart ? el.parentElement! : el, text)
+    // (a tab may be wider in what is left, in columns above all: that is looked at once more, and only ever gets shorter)
+    if (known ? end && isBefore(end, found.end!) : end !== null) setFound({ text, at, end: end ?? undefined })
+  })
+  useIsoLayoutEffect(() => {
+    const el = body.current?.closest<HTMLElement>('.de-txt')
+    if (!over || !el) return
+    let size = `${el.offsetWidth} ${el.offsetHeight}`
+    const anew = () => again((n) => n + 1)
+    const sized = sizeObserver(el, () => {
+      const now = `${el.offsetWidth} ${el.offsetHeight}`
+      if (now !== size) (size = now), anew()
+    })
+    sized.observe(el)
+    // (once for fonts that come one after another: every such text of a slide is measured again)
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const loaded = () => {
+      clearTimeout(soon)
+      soon = setTimeout(anew, 60)
+    }
+    const fonts = el.ownerDocument.fonts
+    fonts?.addEventListener('loadingdone', loaded)
+    return () => {
+      clearTimeout(soon)
+      sized.disconnect()
+      fonts?.removeEventListener('loadingdone', loaded)
+    }
+  }, [over])
+  return { body, end: known ? found.end : undefined }
+}
+
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
 export const TextView = memo(function TextView({ text, cell, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
   const str = useStrings()
@@ -372,17 +424,27 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   const colsStyle: CSSProperties | undefined = anchored
     ? { ...(!text.wrap && !cols ? { display: 'flex', flexDirection: 'column' } : {}), ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%', flexShrink: 0 } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
+  // the lines a shape has no room for are left out where it says so: all of them while the text is edited, and where it
+  // grows to its text
+  const over = !edit && !cell && !text.empty && text.autofit !== 'shape' && !(cols && !anchored) ? text.over : undefined
+  const { body: drawn, end: limit } = useTextEnd(text, over, anchored, frame)
   // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
   // (an empty cell is as high as the line that would be typed in it)
   if (text.empty && !edit && !cell) return <div className="de-txt" lang={prompt && langOf(str)} style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
-      ref={edit?.root ?? ((el) => void (el && !cast && shownText.set(el, text)))}
+      ref={
+        edit?.root ??
+        ((el) => {
+          drawn.current = el
+          if (el && !cast) shownText.set(el, text)
+        })
+      }
       className={anchored ? undefined : box + (edit ? ' de-txt-edit' : '')}
       style={anchored ? colsStyle : style}
       data-placeholder={prompt}
-      data-cols={anchored && cols ? '' : undefined}
+      data-cols={anchored && cols && !over ? '' : undefined}
       contentEditable={edit ? true : undefined}
       suppressContentEditableWarning
       spellCheck={edit ? false : undefined}
@@ -415,6 +477,11 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         ps.fontSize = `${least?.sz ?? p.endSz}pt`
         if (least) ps.fontFamily = runStyle(least).fontFamily
         const hang = p.indent < 0 ? -p.indent : 0
+        // (what is not shown of it stays in the page: a copy of the text takes it)
+        const stop = limit && i === limit.para ? limit : undefined
+        if (limit && i > limit.para) ps.display = 'none'
+        if (stop?.within && over === 'clip' && p.algn === 'justify') ps.textAlignLast = 'justify'
+        const dots = stop && over === 'ellipsis' ? <span className="de-dots" /> : null
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
           const at = o
@@ -435,25 +502,38 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
               </span>
             )
           }
+          const past = !!stop && k > stop.run
+          const at0 = stop && k === stop.run && !r.br ? stop.n : undefined
+          const shown = (style: CSSProperties) => ({ ...style, ...(past ? { display: 'none' } : {}) })
+          const content = (r: TRun) =>
+            at0 === undefined ? (
+              runContent(r, laid, alone)
+            ) : (
+              <>
+                {at0 > 0 && runContent(r.math ? r : { ...r, text: r.text.slice(0, at0) }, laid, alone)}
+                {dots}
+                {at0 < r.text.length && <span style={{ display: 'none' }}>{runContent(r.math ? r : { ...r, text: r.text.slice(at0) }, false, alone)}</span>}
+              </>
+            )
           if (cast)
             return r.br ? (
-              <br key={k} />
+              <br key={k} data-c={k} style={past ? { display: 'none' } : undefined} />
             ) : (
-              <span key={k} style={runStyle(r)}>
-                {runContent(r, laid, alone)}
+              <span key={k} data-c={k} style={shown(runStyle(r))}>
+                {content(r)}
               </span>
             )
           const href = openHref(r.href)
           return r.br ? (
-            <br key={k} data-r={k} />
+            <br key={k} data-r={k} style={past ? { display: 'none' } : undefined} />
           ) : href ? (
             <a key={k} data-r={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
-              <span style={runStyle(r)}>{runContent(r, laid, alone)}</span>
+              <span style={shown(runStyle(r))}>{content(r)}</span>
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
-            <span key={k} data-r={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
-              {runContent(r, laid, alone)}
+            <span key={k} data-r={k} style={shown(runStyle(r))} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
+              {content(r)}
             </span>
           )
         })
@@ -481,7 +561,8 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
               ) : (
                 '\u200B'
               ))}
-            {broken && (
+            {(empty || (stop && p.runs[stop.run]?.br)) && dots}
+            {broken && !stop?.within && (
               <span data-o={edit ? o : undefined} data-empty={edit ? '' : undefined} style={{ fontSize: `${p.endSz}pt` }}>
                 {'\u200B'}
               </span>

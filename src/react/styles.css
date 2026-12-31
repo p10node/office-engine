@@ -1058,6 +1058,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow-wrap: break-word;
 }
 .de-txt.de-nowrap > div { white-space: pre; }
+/* the end of a text whose other lines have no room (no character of the text: a copy leaves it out) */
+.de-dots::after { content: '…'; }
 /* empty placeholders while editing (new slides, blank presentations) */
 .de-slide-editable .de-el > .de-txt:empty[data-frame] { outline: 1.5px dashed var(--de-ph-outline); outline-offset: -1px; }
 .de-slide-editable .de-el > .de-txt:empty[data-placeholder]::after {
