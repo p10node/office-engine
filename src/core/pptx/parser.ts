@@ -886,6 +886,12 @@ export class PptxPresentation {
     return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
   }
 
+  /** see `SlideRenderer.heldAt` */
+  async heldAt(index: number, id: number): Promise<Box | undefined> {
+    const info = this.meta.slides[index]
+    return info && (await this.renderer(index, await this.part(info.path), new Date())).heldAt(id)
+  }
+
   /**
    * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
    * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
@@ -1901,6 +1907,12 @@ class SlideRenderer {
   placeOf(id: number): Box | undefined {
     const el = this.shapeOf(id)
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
+  }
+
+  /** where the layout or master has the placeholder `id` of the slide, wherever it stands itself */
+  heldAt(id: number): Box | undefined {
+    const el = this.shapeOf(id)
+    return el && this.boxOf(this.inheritChain(el, this.slide).chain.filter((x) => x !== el), ['spPr', 'xfrm'], identity)
   }
 
   /** `placeOf` for every placeholder of the slide, in one pass */
