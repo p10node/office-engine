@@ -486,8 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: text that is cut takes the bookmarks it holds whole along to where it is put in, and is saved with them around it
+ *   also in the middle of a paragraph: a copy of before saves them around the text after it too, does not know a bookmark
+ *   said alone of several at one place, and reads a change that only moves bookmarks as one of the look
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

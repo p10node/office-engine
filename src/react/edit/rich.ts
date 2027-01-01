@@ -146,7 +146,8 @@ export function normalize<R extends RRun>(runs: R[]): R[] {
   for (const r of runs) {
     if (r.t === 'text' && !r.text) continue
     const last = out[out.length - 1]
-    if (last && sameText(last, r)) out[out.length - 1] = { ...last, text: last.text! + r.text! }
+    // (of the file's run that one of the two is from: what stands beside the text in a document goes by it)
+    if (last && sameText(last, r)) out[out.length - 1] = { ...last, text: last.text! + r.text!, ...(last.src || !r.src ? {} : { src: r.src }) }
     else out.push(r)
   }
   return out

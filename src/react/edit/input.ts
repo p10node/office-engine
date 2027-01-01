@@ -58,12 +58,13 @@ export interface RichHost<P extends RichPara = RichPara> {
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
   /** what `p`, now at `pas`, has beside its text (bookmarks) goes with the text: cut at `o`, what is before that is in `first` now and what is after it in `last` */
   carryOver?(pas: string[], p: P, o: number, first: P, last: P): [P, P]
-  join(a: P, b: P, runs: RRun[]): P
+  /** `between`: the paragraphs deleted whole between the two */
+  join(a: P, b: P, runs: RRun[], between?: P[]): P
   /**
    * The paragraph `b` when the line before it, `a` at `pa`, goes: all of it is deleted and nothing of `b`, or it has
    * nothing in it. Undefined: they are joined like any two (none given: always)
    */
-  without?(a: P, b: P, pa: string): P | undefined
+  without?(a: P, b: P, pa: string, between?: P[]): P | undefined
   /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
   unseen?(pa: string): boolean
   /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
@@ -368,8 +369,9 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = fals
   const all = list.flatMap((pa) => host.para(pa)?.runs ?? [])
   const stays = staying(all, o, plen(all) - plen(last.runs) + end)
   const runs = normalize([...splitRuns(first.runs, o)[0], ...stays, ...splitRuns(last.runs, end)[1]])
-  const next = bare && !o && !end && !stays.length ? host.without?.(first, last, s.pa) : undefined
-  return { pas: list, paras: [next ?? host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end], whole: !!next }
+  const between = list.slice(1, -1).flatMap((pa) => host.para(pa) ?? [])
+  const next = bare && !o && !end && !stays.length ? host.without?.(first, last, s.pa, between) : undefined
+  return { pas: list, paras: [next ?? host.join(first, last, runs, between)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end], whole: !!next }
 }
 
 /** `over`: something is put in its place, as typing over it does */

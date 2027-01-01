@@ -1287,6 +1287,15 @@ describe('pictures', () => {
     }
   })
 
+  test('two lines with a marked place each, joined: each is around its own text', async () => {
+    const place = (name: string, text: string) => `<text:reference-mark-start text:name="${name}"/>${text}<text:reference-mark-end text:name="${name}"/>`
+    const file = await simple(P(`a${place('m', 'bb')}c`) + P(`d${place('n', 'ee')}f`))
+    const d = await open(file)
+    opBackspace(d.ed, d.select('deef', 0))
+    const { content } = await check(d, await contentOf(file))
+    expect(content).toContain(P(`a${place('m', 'bb')}cd${place('n', 'ee')}f`))
+  })
+
   test('a row that repeats, taken apart: ids and names stay with one of its rows', async () => {
     const nested = `<table:table table:name="N" xml:id="n"><table:table-column xml:id="col"/><table:table-row xml:id="row"><table:table-cell xml:id="cell">${P('in<text:bookmark text:name="b"/>')}</table:table-cell></table:table-row></table:table>`
     const section = `<text:section text:name="S">${P('a<text:toc-mark-start text:id="m" text:outline-level="1"/>bc<text:toc-mark-end text:id="m"/>d')}</text:section>`

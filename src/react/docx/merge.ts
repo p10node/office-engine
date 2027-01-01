@@ -8,7 +8,7 @@
  * is there (with its id, its style) as long as its start is, and holds the text from there to the next start.
  */
 import { markedAs } from '../../core/docx/spec'
-import { carriedApart, carriedParts } from '../../core/docx/carried'
+import { carriedApart, carriedFrom, carriedParts } from '../../core/docx/carried'
 import type { Carried, Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { bothParas, bothRuns, givenPara, givenRuns, isGiven } from './given'
 import { endAlike, normalize, plen, runsText, sliceRuns, stable, textDiff, type RRun } from '../edit/rich'
@@ -16,8 +16,11 @@ import { endAlike, normalize, plen, runsText, sliceRuns, stable, textDiff, type 
 /** what a change replaced: `del` characters at `at` of the paragraphs as one text, by `ins` others */
 export type Cut = [at: number, del: number, ins: number]
 
-/** what a change gave another look, of what it kept: the text of a range, paragraphs (their style, list, spacing), or any of it */
-export type Look = [from: number, to: number] | 'paras' | true
+/**
+ * what a change gave another look, of what it kept: the text of a range, paragraphs (their style, list, spacing), or any
+ * of it. 'none': nothing, though it replaced nothing either (it gave paragraphs bookmarks of the file, or took them)
+ */
+export type Look = [from: number, to: number] | 'paras' | 'none' | true
 
 /** a change of paragraphs, and all of what it replaced: the rest is as it was */
 export interface ParaEdit {
@@ -151,7 +154,7 @@ export function paraEdit(before: unknown, base: unknown, next: unknown, cuts?: u
   const known = holds(cuts, before, base, pids, texts)
   const all = tidy(known ? (cuts as Cut[]) : told(before, base, pids, texts))
   const isRange = Array.isArray(look) && look.length === 2 && look.every((n) => Number.isSafeInteger(n)) && 0 <= look[0] && look[0] < look[1] && look[1] <= lengthOf(base)
-  return { before, base, next, cuts: all, ...(look || !all.length ? { look: isRange || look === 'paras' ? (look as Look) : true } : {}), ...(look && isGiven(given) ? { given } : {}) }
+  return { before, base, next, cuts: all, ...(look || !all.length ? { look: isRange || look === 'paras' || look === 'none' ? (look as Look) : true } : {}), ...(look && isGiven(given) ? { given } : {}) }
 }
 
 /** where the offset `o` of `a` is once it was changed to `b`; in what was replaced: after what took its place */
@@ -337,7 +340,7 @@ interface Side extends ParaEdit {
 function sideOf(e: ParaEdit, first: number, starts: number[]): Side {
   const from = starts[first]
   const to = from + lengthOf(e.base)
-  const look = Array.isArray(e.look) ? [from + e.look[0], from + e.look[1]] : e.look && e.look !== 'paras' ? [from, to] : [0, -1]
+  const look = Array.isArray(e.look) ? [from + e.look[0], from + e.look[1]] : e.look === true ? [from, to] : [0, -1]
   return { ...e, first, from, to, pids: e.next.map((p) => p.pid!), starts: startsOf(e.next.map(textOf)), k: 0, until: -1, shift: 0, lookFrom: look[0], lookTo: look[1], styled: e.look === true || e.look === 'paras', renamed: e.next[0].pid !== e.before[0] }
 }
 
@@ -532,6 +535,7 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false, once = fal
     }
     // (with what was put in at its end: the second half of its last paragraph)
     if (g === A.to && A.look === true) looked.push([lookAt, q])
+    if (g === A.to && A.look === 'none') touched.push([lookAt, q])
     const to = at[n + 1]
     if (to === undefined) break
     const outA = g < A.until
@@ -571,24 +575,27 @@ function finish(rows: Row[], ids: number[], into: number[], A: Side, B: Side): P
   let has = rows.map((): Carried[] => [])
   const at = new Map(rows.map((r, k) => [r.p, k]))
   const placed = new Set<Carried>()
-  const said: [number, Carried][] = []
-  // (one that came back has its own again)
-  for (const p of [...rows.filter((r) => r.made), ...rows].map((r) => r.p).concat(A.text ? [] : A.next, B.text ? [] : B.next))
-    for (const id of carriedParts(carried(p))) {
-      let k = home.get(id as number) ?? at.get(p) ?? home.get(p.pid!)
-      if (k === undefined) continue
-      // (a part after a page break is of the paragraph before it)
-      while (k && rows[k].part) k--
-      said.push([k, id])
-      if (placed.has(id)) continue
-      placed.add(id)
-      has[k].push(id)
-    }
-  has = carriedApart(has, said, (k) => {
+  const said: Parameters<typeof carriedApart>[1] = []
+  const runsOf = (k: number) => {
+    if (rows[k].part) return []
     const runs = [...rows[k].runs]
     while (rows[++k]?.part) runs.push(...rows[k].runs)
     return runs
-  })
+  }
+  // (one that came back has its own again)
+  for (const p of [...rows.filter((r) => r.made), ...rows].map((r) => r.p).concat(A.text ? [] : A.next, B.text ? [] : B.next))
+    for (const id of carriedParts(carried(p))) {
+      const own = p.pid === id ? at.get(p) : undefined
+      // (its own, where that has text of it: a line put right before it is not it)
+      let k = own !== undefined && carriedFrom(runsOf(own)).some(([of]) => of === id) ? own : (home.get(id as number) ?? at.get(p) ?? home.get(p.pid!))
+      // (a part after a page break is of the paragraph before it)
+      while (k && rows[k].part) k--
+      said.push([k, id, p.runs])
+      if (k === undefined || placed.has(id)) continue
+      placed.add(id)
+      has[k].push(id)
+    }
+  has = carriedApart(has, said, runsOf)
   // one that is as in the file is written as the file has it, all the parts a page break cuts it in: not when they are others
   const parts = new Map<Paragraph, number>()
   for (const s of [A, B]) for (let j = s.next.length - 1, n = 0; j >= 0; j--) isPart(s.pids, j) ? n++ : (parts.set(s.next[j], n), (n = 0))
@@ -628,7 +635,7 @@ function within(before: number[], base: string[], next: Paragraph[], cuts: Cut[]
   while (isPart(before, lo)) lo--
   while (isPart(before, hi + 1)) hi++
   const s = starts[lo]
-  const look: Look | undefined = looked.length && Array.isArray(a.look) ? [looked[0][0] - s, looked[looked.length - 1][1] - s] : looked.length ? a.look : undefined
+  const look: Look | undefined = looked.length && Array.isArray(a.look) ? [looked[0][0] - s, looked[looked.length - 1][1] - s] : looked.length ? a.look : cuts.length ? undefined : 'none'
   return {
     before: before.slice(lo, hi + 1),
     base: base.slice(lo, hi + 1),
