@@ -630,19 +630,22 @@ function trimBreaks(s: string): string {
   return s.slice(a, b)
 }
 
-/** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], ctx: MdCtx): string {
+/**
+ * What a cell holds, as the row of a Markdown table can: its paragraphs and lines one below the other by `<br>`, which
+ * the readers of such tables take. `inner`: of a table in a cell, all on one line, its cells in their order.
+ */
+function mdCell(items: Item[], maths: string[], ctx: MdCtx, inner = false): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
     return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, ctx))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, ctx))) : []))
+    .map((i) => (i.t === 'p' ? one(i.p) : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, ctx, true))).filter(Boolean).join(' ') : ''))
     .filter(Boolean)
-    .join(' ')
-    .replace(/[\s\u0005]+/g, ' ')
-    .trim()
+    .flatMap((text) => text.split(BREAK))
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .join(inner ? ' ' : '<br>')
 }
 
 function mdTable(rows: Cell[][], ctx: MdCtx): string {
@@ -682,7 +685,8 @@ const headingOf = (p: Paragraph) => {
  *
  * `around`: the headers before and the footers after it, then the footnotes and endnotes (`[^1]`, `[^e1]`).
  *
- * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
+ * In a cell paragraphs and line breaks are `<br>`. A table inside a table is one line in its cell, the texts of its
+ * cells in their order: Markdown has no such table.
  */
 export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
   blocks = shownBlocks(blocks)
