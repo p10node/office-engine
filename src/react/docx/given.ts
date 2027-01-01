@@ -12,6 +12,8 @@ const DEEP = new Set(['s', 'd', 'pd', 'ps', 'mark', 'set'])
 /** before the names of what a paragraph was given, its list, style and spacing */
 const PARA = 'p.'
 const PARA_LOOK = ['sid', 'pd', 'ps', 'lst', 'ilvl', 'marker', 'markSz', 'markFont', 'code'] as const
+/** the attributes of a picture that are one thing, with the mark that it was given that here: see `Inline`, `img` */
+const PICTURE = [['w', 'h', 'resized'], ['alt', 'altSet'], ['rid', 'target', 'ck', 'repl']]
 /** more names than a change can give */
 const MOST = 200
 
@@ -89,6 +91,9 @@ export function bothRuns(theirs: Inline[], mine: Inline[], given: string[]): Inl
   const names = given.filter((n) => !n.startsWith(PARA))
   // (a link made in the room is named by its tag as well, which goes with it: the address is read by the tag)
   if (names.includes('lk')) names.push('lck')
+  // (a picture's size goes whole, with its mark, and so do its words and the picture it shows: one that had the mark
+  // before is given another size without it, and somebody else may have taken the mark off at the same moment)
+  for (const one of PICTURE) if (one.some((n) => names.includes(n))) names.push(...one)
   const out: Inline[] = []
   along(theirs, mine, (x, y, from, n) => {
     const text = y.t === 'text' ? { text: y.text.slice(from, from + n) } : {}

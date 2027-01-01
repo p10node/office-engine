@@ -37,7 +37,7 @@ import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, PictureSet, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
@@ -2257,7 +2257,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
         if (src) {
           const out = piece(run, (around, changes) => {
             let own = all.length ? clone({ ...src, c: all[all.length - 1].c }) : src
-            if (run.size || run.alt !== undefined || run.rid) {
+            const given = run.size || run.alt !== undefined || run.rid ? { size: run.size, alt: run.alt, rid: run.rid } : undefined
+            if (given) {
               own = clone(src)
               const cx = run.size && String(Math.round(run.size[0] * 12700))
               const cy = run.size && String(Math.round(run.size[1] * 12700))
@@ -2296,7 +2297,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
                 }
-                if (run.alt !== undefined && (l === 'docPr' || (!group && !several && l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
+                if (run.alt !== undefined && (l === 'docPr' || (!group && !several && l === 'cNvPr' && /\sid\s*=/.test(n.a)))) {
+                  setAttr(n, 'descr', run.alt || undefined)
+                  // (the title shows where there is no text: taken off, the picture would have that one. And one marked
+                  // as decorative has none, whatever it says: given a text, it is not any more)
+                  if (!run.alt) setAttr(n, 'title', undefined)
+                  else walkOoxml(n, (x) => void (local(x.q) === 'decorative' && setAttr(x, 'val', '0')))
+                }
                 if (run.rid && l === 'blip' && !replaced) {
                   replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
                   replaced = !!group || several
@@ -2311,7 +2318,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
             if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W, doc.styles)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, all[all.length - 1] ?? src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
-            map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
+            map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in, given })
           })
           if (all.length) {
             out.inner = all
@@ -3013,7 +3020,7 @@ function vmlLength(style: string, prop: 'width' | 'height', pt: number): string 
  * The edit of a picture written as VML (`w:pict`, or the preview of a `w:object`, whose embedded object and own size
  * stay): its size in the style of the shape, its alternative text on the shape, another picture in `v:imagedata`.
  */
-function editVmlPicture(shape: RNode, data: RNode, run: { size?: [number, number]; alt?: string; rid?: string }) {
+function editVmlPicture(shape: RNode, data: RNode, run: PictureSet) {
   if (run.size?.every((v) => Number.isFinite(v) && v > 0)) {
     const style = getAttr(shape, 'style') ?? ''
     setAttr(shape, 'style', vmlLength(vmlLength(style, 'width', run.size[0]), 'height', run.size[1]))
@@ -3196,7 +3203,7 @@ function imageRunXml(W: string, rid: string, w: number, h: number, id: string, n
   const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture'
   const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
   const n = escText(name)
-  const descr = alt ? ` descr="${escText(alt).replace(/"/g, '&quot;')}"` : ''
+  const descr = alt ? ` descr="${escAttr(alt)}"` : ''
   return (
     `<${W}r><${W}drawing><wp:inline xmlns:wp="${WP}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>` +
     `<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${id}" name="${n} ${id}"${descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="${A}" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +

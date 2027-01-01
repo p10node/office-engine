@@ -486,8 +486,13 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: a picture of a document that was given another size, another picture or another alternative text keeps them when
+ *   its paragraph is edited again. A copy of before forgets that it was given any as it reads the paragraph again (after
+ *   most commands, and after every edit by someone else), and writes the picture of the file with the next edit: another
+ *   document than that of the others. An alternative text taken off a picture takes its title along, which was shown in
+ *   its place, and one given to a picture marked as decorative takes that mark off: a copy of before leaves both
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

@@ -295,6 +295,7 @@ type InlineRun =
       href?: string
       src?: SrcRef
       rid?: string
+      /** given another size by the user: as the next two, said of it until the file is opened again (see `GenRun.given`) */
       resized?: boolean
       /** alt text changed by the user */
       altSet?: boolean
@@ -637,12 +638,22 @@ export interface ParaDirty {
   mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
 }
 
+/** what a picture of the file was given in the editor: written over what its run there has */
+export interface PictureSet {
+  /** width and height, pt */
+  size?: [number, number]
+  /** its alternative text; '': none */
+  alt?: string
+  /** the image part it shows now, by its relationship */
+  rid?: string
+}
+
 export type SpecRun = SpecContent & Stands
 
 type SpecContent =
   | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark; mk?: string }
   | ((
-      | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string; set?: RunSet }
+      | ({ obj: 'copy'; src: SrcRef; set?: RunSet } & PictureSet)
       /** a check box or a list of a form: the runs of its field, `src` the one the model names it by */
       | { obj: 'form'; src: SrcRef; set?: RunSet }
       | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string }

@@ -32,7 +32,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook, PictureSet,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
@@ -184,6 +184,11 @@ export interface GenRun {
   cm?: string[]
   /** see `Stands.in` */
   in?: SrcRef
+  /**
+   * of a picture of the file: the size, the alternative text and the other picture it was given here. The XML has them,
+   * and does not say that the run of the file (`src`) has not: every write starts from that run
+   */
+  given?: PictureSet
 }
 
 export interface ConvHooks {
@@ -635,6 +640,14 @@ function rprSig(rPr: XEl | undefined): string | undefined {
 
 const pick = (o: { src?: SrcRef }, _k: 'src'): { src?: SrcRef } => (o.src ? { src: o.src } : {})
 
+/** a picture as it was written, with what says of it that its run of the file is another (see `GenRun.given`) */
+const asGiven = (x: Extract<Inline, { t: 'img' }>, { size, alt, rid }: PictureSet): Inline => ({
+  ...x,
+  ...(size ? { resized: true } : {}),
+  ...(alt !== undefined ? { alt: alt || undefined, altSet: true } : {}),
+  ...(rid ? { repl: true } : {}),
+})
+
 /** what the words of one line are written as in a run: text, and the two hyphens that are elements of their own */
 const WORDS = new Set(['t', 'delText', 'noBreakHyphen', 'softHyphen'])
 /** run children the converter reads (or that carry nothing): any other child makes the run one to keep as it is */
@@ -1064,7 +1077,7 @@ export class Converter {
   }
 
   /** source reference + user formatting (+ comment marks) of a run element */
-  private srcOf(r: XEl): { src?: SrcRef; d?: RunSet; cm?: string[]; in?: SrcRef } {
+  private srcOf(r: XEl): GenRun {
     const cur = this.cur
     if (!cur) return { cm: this.marks() }
     const k = cur.runs.get(r)
@@ -1072,7 +1085,7 @@ export class Converter {
       const g = k === undefined ? undefined : cur.forced.map[k]
       // (the file's own paragraph: its marks are read, as from the file)
       if (cur.forced.asRead) return g ? { src: g.src, d: g.d, cm: this.marks() } : { cm: this.marks() }
-      return g ? { src: g.src, d: g.d, cm: g.cm, ...(g.in ? { in: g.in } : {}) } : {}
+      return g ? { src: g.src, d: g.d, cm: g.cm, ...(g.in ? { in: g.in } : {}), ...(g.given ? { given: g.given } : {}) } : {}
     }
     if (k === undefined) return { cm: this.marks() }
     return cur.pid !== undefined ? { src: [cur.pid, k], cm: this.marks() } : { cm: this.marks() }
@@ -1238,15 +1251,15 @@ export class Converter {
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
     const s = this.lookOf(r, base)
-    const { src, d, cm, in: stands } = this.srcOf(r)
+    const { src, d, cm, in: stands, given } = this.srcOf(r)
     // every object of the run is in the comment ranges its text is in, and stands where it does
     const sink: Sink =
-      cm || stands || this.tagged || this.hooks.partFields
+      cm || stands || given || this.tagged || this.hooks.partFields
         ? {
             ...out,
             push: (x) => {
               const fi = this.inPartField()
-              out.push({ ...(x.t !== 'text' && cm ? { cm } : {}), ...(x.t !== 'text' && stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(fi ? { fi } : {}), ...x })
+              out.push({ ...(x.t !== 'text' && cm ? { cm } : {}), ...(x.t !== 'text' && stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(fi ? { fi } : {}), ...(given && x.t === 'img' ? asGiven(x, given) : x) })
             },
           }
         : out
