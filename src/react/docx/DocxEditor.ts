@@ -38,7 +38,7 @@ import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictu
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
 import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
 import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
-import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
+import { GONE, OBJECT, retyped, TAKEN, typedLinks, typedList } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
@@ -540,6 +540,21 @@ export type DocxCommit = { kind: 'paras'; before: Paragraph[]; next: Paragraph[]
 const listOf = (p: Paragraph | undefined): 'bullet' | 'number' | undefined => (!p ? undefined : p.pd?.list !== undefined ? (p.pd.list === 'none' ? undefined : p.pd.list) : p.lst)
 const levelOf = (p: Paragraph): number => p.pd?.ilvl ?? p.ilvl ?? 0
 
+/**
+ * `cur` with what a step (`from` → `to`) changed in the list, style, indents… of its paragraph, where that is still as the
+ * step left it: a collaborator who changed it since keeps theirs
+ */
+function shapedBack(cur: Paragraph, from: Paragraph, to: Paragraph): Paragraph {
+  const [now, was, back] = [cur.pd ?? {}, from.pd ?? {}, to.pd ?? {}] as Record<string, unknown>[]
+  const alike = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y)
+  const mine = [...new Set([...Object.keys(was), ...Object.keys(back)])].filter((k) => !alike(was[k], back[k]) && alike(now[k], was[k]))
+  if (!mine.length) return cur
+  const pd = { ...now }
+  for (const k of mine) back[k] === undefined ? delete pd[k] : (pd[k] = back[k])
+  // (the item it is, or is no more, until the worker has read it again)
+  return { ...cur, pd: pd as ParaDirty, ...(mine.includes('list') || mine.includes('ilvl') ? { lst: to.lst, ilvl: to.ilvl, marker: to.marker } : {}) }
+}
+
 /** see `pastedLists` */
 interface PastedLists {
   of: ReturnType<typeof listStarts> & object
@@ -683,7 +698,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the text a link is asked for, and that of the comments being written: it goes with every change, whoever makes it */
   readonly asked = new Holds(this, () => this.st.blocks)
   /** what is changed as it is typed: addresses to links, quotes, dashes and signs to those of the language `lang` (see autoformat.ts) */
-  autoFormat: { links: boolean; typography: boolean; lang?: string } = { links: true, typography: false }
+  autoFormat: { links: boolean; lists?: boolean; typography: boolean; lang?: string } = { links: true, lists: true, typography: false }
   /** every model change, after it was mirrored to the worker (collaboration hook) */
   onCommit?: (c: DocxCommit) => void
 
@@ -2635,7 +2650,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const back2 = e.cuts && rebaseCuts(now, was, back, undo ? undone(e.cuts) : e.cuts)
     const r = e.cuts ? back2 : rebaseRuns(now, was, back)
     if (!r) return undefined
-    const next: Paragraph = { ...cur, runs: r.runs as Paragraph['runs'], edited: true }
+    const next: Paragraph = { ...shapedBack(cur, from[0], to[0]), runs: r.runs as Paragraph['runs'], edited: true }
     const at = { pa: pas[0], o: r.at }
     const sel = { a: at, f: at }
     this.replace(pas, [next], sel, { history: false, label: 'undo', want: true, keep: overAll(e), cuts: back2?.cuts })
@@ -4689,13 +4704,15 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   onTyped(at: Pos, text: string, entered = false) {
-    const { links, typography, lang } = this.autoFormat
+    const { links, lists, typography, lang } = this.autoFormat
     const end = text.at(-1) ?? ''
-    if (!(links && /\s/.test(end)) && !(typography && /[\s"').]/.test(end))) return
+    if (!((links || lists) && /\s/.test(end)) && !(typography && /[\s"').]/.test(end))) return
     const to = entered ? at : this.input.caret?.f
     const p = to && this.para(to.pa)
     if (!to || !p || p.ro || p.pid === undefined || p.code !== undefined) return
     const before = this.plainText(p, to.o) + (entered ? '\n' : '')
+    const list = lists ? typedList(before) : undefined
+    if (list && this.listTyped(to, p, list)) return
     const markdown = this.client.info?.imported === 'markdown'
     const found = links && /\s/.test(end) ? typedLinks(before, markdown) : []
     if (found.length) return void this.linkTyped(to.pa, p, found, this.history[this.history.length - 1]).catch((e) => console.error('[office-engine] link failed', e))
@@ -4714,6 +4731,27 @@ export class DocxEditor implements RichHost<Paragraph> {
     const quoted = links && r.text?.startsWith('\u00A0') ? typedLinks(before.slice(0, r.at) + '\u00A0', markdown) : []
     const next = quoted.length ? this.para(to.pa) : undefined
     if (next) void this.linkTyped(to.pa, next, quoted, this.history[this.history.length - 1]).catch((e) => console.error('[office-engine] link failed', e))
+  }
+
+  /**
+   * The paragraph whose text up to `at` is `1. ` or `- ` made an item of such a list, without that text: one step of Undo.
+   * False where it stays text: in an item, a heading, where the item would not be tracked, or cannot be one (`takesKind`).
+   */
+  private listTyped(at: Pos, p: Paragraph, list: 'bullet' | 'number'): boolean {
+    const sel = { a: at, f: at }
+    if (this.tracking || !this.takesKind(sel, { list })) return false
+    // (the lines of a `<pre>` would be one in the file)
+    if (this.client.info?.imported === 'html' && runsText(p.runs as RRun[]).includes('\n')) return false
+    const all = this.parasIn(0, this.st.blocks.length - 1)
+    const id = this.listIds(all)
+    // (it says 1: it does not go on from a list the document has, nor does one of those go on from it)
+    const restart = list === 'number' && all.some((pa) => listOf(this.para(pa)) === 'number') ? { id: id(), lvl: 0, apart: id() } : undefined
+    const pd: ParaDirty = { ...p.pd, list, ilvl: 0 }
+    inList(pd, restart)
+    const [, rest] = splitRuns(p.runs as RRun[], at.o)
+    const now = { pa: at.pa, o: 0 }
+    this.replace([at.pa], [{ ...this.withRuns(p, rest), pd }], { a: now, f: now }, { label: 'autoformat', keep: [0, plen(rest)], want: true, apart: true })
+    return true
   }
 
   /** once no word is composed: the paragraph under one is not built anew. The editor taken away meanwhile, none is any more */

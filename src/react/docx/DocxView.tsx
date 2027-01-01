@@ -270,7 +270,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const cmRef = useRef<CommentsCtl | null>(null)
   /** the document takes tracked changes only */
   const tracksOnly = takesTrackedOnly(client)
-  editor.autoFormat = { links: viewer.autoLinks, typography: viewer.typography, lang: (client.info?.imported || client.info?.from ? undefined : meta?.lang) ?? str.locale }
+  editor.autoFormat = { links: viewer.autoLinks, lists: viewer.autoLists, typography: viewer.typography, lang: (client.info?.imported || client.info?.from ? undefined : meta?.lang) ?? str.locale }
   /**
    * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
    * where the box was scrolled to on the way there
