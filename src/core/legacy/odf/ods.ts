@@ -692,11 +692,12 @@ class OdsConverter {
       const ap = xs && ys ? 'bottomRight' : ys ? 'bottomLeft' : 'topRight'
       pane = `<pane${xs ? ` xSplit="${xs}"` : ''}${ys ? ` ySplit="${ys}"` : ''} topLeftCell="${tl}" activePane="${ap}" state="frozen"/><selection pane="${ap}"/>`
     }
-    const grid = g('ShowGrid') ?? this.view.global.get('ShowGrid')
+    /** the attribute for what the sheet's view, or that of all sheets, does not show */
+    const off = (setting: string, attr: string) => ((g(setting) ?? this.view.global.get(setting)) === 'false' ? ` ${attr}="0"` : '')
     const zoom = n('ZoomValue')
     const rtl = isRtl(tp)
     const view =
-      `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${grid === 'false' ? ' showGridLines="0"' : ''}${rtl ? ' rightToLeft="1"' : ''}` +
+      `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${off('ShowGrid', 'showGridLines')}${off('HasColumnRowHeaders', 'showRowColHeaders')}${off('ShowZeroValues', 'showZeros')}${rtl ? ' rightToLeft="1"' : ''}` +
       `${zoom >= 10 && zoom <= 400 && zoom !== 100 ? ` zoomScale="${zoom}"` : ''}>${pane}</sheetView></sheetViews>`
     let tab = toHex(tp['tableooo:tab-color'] ?? tp['table:tab-color'] ?? tp['loext:tab-color'])
     const tc = Number(g('TabColor'))

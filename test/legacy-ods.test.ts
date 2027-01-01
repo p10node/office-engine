@@ -428,6 +428,17 @@ describe('ods → xlsx: tables', () => {
     expect(two).toContain('<pane ySplit="3" topLeftCell="A11" activePane="bottomLeft" state="frozen"/>')
   })
 
+  test('settings: zeros and headings that are not shown', async () => {
+    const item = (name: string, v: boolean) => `<config:config-item config:name="${name}" config:type="boolean">${v}</config:config-item>`
+    const view = async (on: boolean) => {
+      const settings = `<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>${item('ShowZeroValues', on)}${item('ShowGrid', true)}${item('HasColumnRowHeaders', on)}</config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>`
+      const part = await converted(await ods(`<table:table table:name="Plan">${rowXml(cellXml(num(0), '0'))}</table:table>`, { settings }))
+      return /<sheetView [^>]*>/.exec(await part('xl/worksheets/sheet1.xml'))![0]
+    }
+    expect(await view(false)).toBe('<sheetView workbookViewId="0" tabSelected="1" showRowColHeaders="0" showZeros="0">')
+    expect(await view(true)).toBe('<sheetView workbookViewId="0" tabSelected="1">')
+  })
+
   test('hyperlinks into the workbook and comments shown on the sheet', async () => {
     const link = '<table:table-cell office:value-type="string"><text:p><text:a xlink:href="#Two.B2" xlink:type="simple">Go</text:a></text:p></table:table-cell>'
     const note = '<office:annotation office:display="true"><dc:creator>Ann</dc:creator><text:p>First line</text:p><text:p>Second line</text:p></office:annotation>'
