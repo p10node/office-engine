@@ -29,8 +29,11 @@ export type Paint =
   | { t: 'color'; color: Rgba }
   /** from (x0, y0) to (x1, y1), in the coordinates of the item painted */
   | { t: 'linear'; x0: number; y0: number; x1: number; y1: number; stops: Stop[] }
-  /** circles from (fx, fy) r 0 to (cx, cy) r */
-  | { t: 'radial'; cx: number; cy: number; r: number; fx: number; fy: number; stops: Stop[] }
+  /**
+   * circles from (fx, fy) r `fr` (none: 0) to (cx, cy) r, the last one over a place its color. With `fr` it is the outer
+   * circle that comes first, and the stops go from it to the point (cx, cy) outside of it, `r` 0
+   */
+  | { t: 'radial'; cx: number; cy: number; r: number; fx: number; fy: number; fr?: number; stops: Stop[] }
 
 export interface StrokeStyle {
   paint: Paint
@@ -124,7 +127,7 @@ type Item =
       /** a gradient the glyphs are filled with, in place of `fill` (which a painter without gradients takes) */
       paint?: Exclude<Paint, { t: 'color' }>
       /** a line along the glyphs' outlines, over their fill */
-      outline?: { color: Rgba; width: number }
+      outline?: { color: Rgba; width: number; /** a gradient it is drawn with, in place of `color` */ paint?: Exclude<Paint, { t: 'color' }> }
       /** a regular file stands in for bold or italic text: the backend thickens or slants it */
       synthetic?: { bold?: boolean; italic?: boolean }
       /** the same text drawn again under itself (a shadow): copy and search have it once */

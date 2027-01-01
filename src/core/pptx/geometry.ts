@@ -467,10 +467,10 @@ const MAX_CUT_AREAS = 64
 
 /**
  * The outline a picture is cut to, box-local px before its flips; null for its plain rectangle. It is cut to the union
- * of `areas`, each filled by itself (even-odd), as the paths of a shape are painted; `line` is what its outline runs
+ * of `areas`, each filled by itself (even-odd), as the paths of a shape are painted; `lines` is what its outline runs
  * along.
  */
-export function pictureOutline(el: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): { areas: string[]; line: string } | null {
+export function pictureOutline(el: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): { areas: string[]; lines: string[] } | null {
   const g = el.geom ?? 'rect'
   if (g === 'rect' || LINE_GEOMS.has(g)) return null
   const parts = shapeParts(el, w, h)
@@ -478,5 +478,5 @@ export function pictureOutline(el: { geom?: string; adj?: Adj; path?: string; pa
   let areas = parts.filter((p) => p.fill !== 'none').map((p) => p.d)
   if (!areas.length) return null
   if (areas.length > MAX_CUT_AREAS) areas = [areas.join(' ')]
-  return { areas, line: parts.filter((p) => p.stroke !== false).map((p) => p.d).join(' ') }
+  return { areas, lines: parts.filter((p) => p.stroke !== false).map((p) => p.d) }
 }

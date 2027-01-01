@@ -1,8 +1,8 @@
 /**
  * Where a `blipFill` puts its picture, for the screen and the PDF alike.
  */
-import { pictureInfo, printedSize } from '../picture'
-import type { Tiling } from './types'
+import { pictureInfo, printedSize, type PictureInfo } from '../picture'
+import type { Box, Fill, Tiling } from './types'
 
 /** the whole picture, in fractions of the box it fills: left, top, width, height */
 export type Placed = [number, number, number, number]
@@ -38,10 +38,26 @@ export function frameCrop(srcRect: Record<string, string> | undefined, fillRect:
   return crop.some(Boolean) ? crop : undefined
 }
 
+/**
+ * The place of the slide a fill of a shape at `box` is laid over when it is a picture that does not turn and flip with
+ * its shape: the upright rectangle around the turned shape. Undefined where that is the shape's own box, and for other
+ * fills.
+ */
+export function uprightArea(fill: Fill, box: Box): { x: number; y: number; w: number; h: number } | undefined {
+  if (fill.t !== 'img' || !fill.still || !(box.rot || box.flipH || box.flipV)) return undefined
+  const a = ((box.rot ?? 0) * Math.PI) / 180
+  const [cos, sin] = [Math.abs(Math.cos(a)), Math.abs(Math.sin(a))]
+  const [w, h] = [box.w * cos + box.h * sin, box.w * sin + box.h * cos]
+  return { x: box.x + (box.w - w) / 2, y: box.y + (box.h - h) / 2, w, h }
+}
+
+/** the size in px of a picture as a tile that is not scaled: at its resolution, 72 dpi when it says none, as PowerPoint has it */
+export const tileUnit = (info: PictureInfo): { w: number; h: number } => printedSize(info, false, 72)
+
 /** the size of one tile in px: the picture's size at its resolution, times the tile's scale */
 export function tileSize(bytes: Uint8Array, tiling: Tiling | undefined): [number, number] | null {
   const info = pictureInfo(bytes)
   if (!info?.w || !info.h) return null
-  const size = printedSize(info, false)
+  const size = tileUnit(info)
   return [size.w * Math.abs(tiling?.sx ?? 1), size.h * Math.abs(tiling?.sy ?? 1)]
 }

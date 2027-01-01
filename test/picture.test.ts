@@ -5,6 +5,7 @@ import { pictureSize } from '../src/core/mail/picture'
 import { naturalSize } from '../src/core/legacy/odf/odp-media'
 import { writePdf } from '../src/core/pdf/writer'
 import { pictureInfo, printedSize } from '../src/core/picture'
+import { tileSize } from '../src/core/pptx/picfill'
 import { jpeg, png, tiff } from './picture-bytes'
 
 test('a resolution: PNG pHYs, JFIF, EXIF; 96 dpi where the file says none', () => {
@@ -23,6 +24,18 @@ test('a resolution: PNG pHYs, JFIF, EXIF; 96 dpi where the file says none', () =
   expect(at(jpeg(100, 50, { jfif: 1 }))).toEqual({ w: 100, h: 50 })
 })
 
+test('a tile: at the resolution of the picture, at 72 dpi where it says none, as PowerPoint has it (#1661)', () => {
+  const at = (b: Uint8Array, sx = 1, sy = 1) => tileSize(b, { tx: 0, ty: 0, sx, sy })!.map((v) => +v.toFixed(1))
+  expect(at(png(60, 30))).toEqual([80, 40])
+  expect(at(png(60, 30), 0.5, 2)).toEqual([40, 80])
+  expect(at(png(60, 30, 96))).toEqual([60, 30])
+  expect(at(png(60, 30, 72))).toEqual([80, 40])
+  expect(at(png(60, 30, 192))).toEqual([30, 15])
+  // (JFIF with no unit states a shape of its pixels, not a resolution)
+  expect(at(jpeg(60, 30, {}))).toEqual([80, 40])
+  expect(at(jpeg(60, 30, { jfif: 96 }))).toEqual([60, 30])
+})
+
 test('an EXIF turn: the stored size, and the size as it is seen', () => {
   const b = jpeg(80, 40, { exif: { orientation: 6 } })
   expect(pictureInfo(b)).toMatchObject({ type: 'jpeg', w: 80, h: 40, orientation: 6 })
@@ -32,7 +45,7 @@ test('an EXIF turn: the stored size, and the size as it is seen', () => {
   expect(pictureSize(b)).toEqual({ w: 40, h: 80 })
   expect(pictureSize(jpeg(80, 40, { exif: { orientation: 3 } }))).toEqual({ w: 80, h: 40 })
   // what an OpenDocument file is laid out by is the stored pixels
-  expect(naturalSize(b)).toEqual({ w: 60, h: 30 })
+  expect(naturalSize(b)).toEqual({ w: 60, h: 30, ofTile: 0.75 })
 })
 
 test('formats by their bytes, and what is cut off says nothing wrong', () => {

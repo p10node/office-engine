@@ -22,7 +22,7 @@ function opaque(fill: Fill | undefined): boolean {
   if (!fill || fill.t === 'none') return false
   if (fill.t === 'solid') return (parseColor(fill.c)?.a ?? 1) >= HIDES
   if (fill.t === 'img') return (fill.fx?.alpha ?? 1) >= HIDES
-  return !(fill.css.match(/rgba\([^)]*\)/g) ?? []).some((c) => (parseColor(c)?.a ?? 1) < HIDES)
+  return !fill.grad.stops.some(({ c }) => (parseColor(c)?.a ?? 1) < HIDES)
 }
 
 const canvas = () => {

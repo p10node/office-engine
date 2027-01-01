@@ -44,7 +44,7 @@ export function boundsOf(els: SlideEl[], rot = 0): Box {
 
 /** takes from `el` the shadows PowerPoint does not draw in a group with soft edges: its own, and those of groups in that one */
 export function unshadow<T extends SlideEl>(el: T): T {
-  if (el.t === 'shape' || el.t === 'pic') delete el.shadow
+  if ('shadow' in el) delete el.shadow
   if (el.grpFx) el.grpFx = unshaded(el.grpFx)
   return el
 }
@@ -56,7 +56,7 @@ export const diagramIn = (grpFx: GroupFx[] | undefined, els: SlideEl[]): SlideEl
 
 /** whether something in `els`, `depth` groups with effects in, is not to be in the shadow and the glow of the group around them */
 export function apartIn(els: SlideEl[], depth: number): boolean {
-  return els.some((e) => e.t === 'chart' || ((e.t === 'shape' || e.t === 'pic') && e.shadow) || (e.t === 'diagram' && apartIn(e.els, 0)) || e.grpFx?.slice(depth).some((g) => g.shadow))
+  return els.some((e) => e.t === 'chart' || ('shadow' in e && e.shadow) || (e.t === 'diagram' && apartIn(e.els, 0)) || e.grpFx?.slice(depth).some((g) => g.shadow))
 }
 
 /** `els`, `depth` groups with effects in, as the shadow and the glow of the group around them are made of them. They name no element of the slide. The same for the same, so that a key typed draws again only what it changed */

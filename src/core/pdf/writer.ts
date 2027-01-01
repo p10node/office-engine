@@ -682,7 +682,7 @@ class PdfWriter {
   /** a shading object of the gradient's colors, or (`alpha`) of its stops' alphas as gray */
   private shadingObject(p: Exclude<Paint, { t: 'color' }>, alpha: boolean): number {
     const ref = this.alloc()
-    const coords = p.t === 'linear' ? [p.x0, p.y0, p.x1, p.y1] : [p.fx, p.fy, 0, p.cx, p.cy, p.r]
+    const coords = p.t === 'linear' ? [p.x0, p.y0, p.x1, p.y1] : [p.fx, p.fy, p.fr ?? 0, p.cx, p.cy, p.r]
     const fn = stopsFunction(p.stops, alpha ? (c) => n(c.a) : rgb)
     this.set(ref, `<</ShadingType ${p.t === 'linear' ? 2 : 3}/ColorSpace/${alpha ? 'DeviceGray' : 'DeviceRGB'}/Coords[${coords.map(n).join(' ')}]/Function ${fn}/Extend[true true]>>`)
     return ref
@@ -719,7 +719,7 @@ class PdfWriter {
     const back = invert(ctx.base)
     if (!back) return
     const inner: Ctx = { ops: [], m: ctx.m, base: ctx.m, page: ctx.page, links: [], res: new Set() }
-    this.text(item, inner)
+    await this.text(item, inner)
     if (!inner.ops.length) return
     // (room for what hangs out of the letters' own boxes)
     const room = item.size * 2
@@ -750,6 +750,22 @@ class PdfWriter {
 
   private masks = 0
 
+  /** how see-through the gradient is, made current for what it paints or strokes: a soft mask where that changes along it */
+  private async gradientAlpha(ctx: Ctx, p: Exclude<Paint, { t: 'color' }>, clip = '') {
+    const alphas = p.stops.map((s) => s.color.a)
+    if (alphas.some((a) => a !== alphas[0])) await this.gradientMask(ctx, p, clip)
+    else if (alphas[0] < 1) this.alpha(ctx, alphas[0], alphas[0])
+  }
+
+  /** the gradient made what lines are drawn with: a shading pattern, its name; null where the space is flattened to nothing */
+  private async strokeWith(ctx: Ctx, p: Exclude<Paint, { t: 'color' }>): Promise<string | null> {
+    const name = this.pattern(ctx, p)
+    if (!name) return null
+    await this.gradientAlpha(ctx, p)
+    ctx.ops.push(`/Pattern CS /${name} SCN`)
+    return name
+  }
+
   private async path(it: Extract<DrawItem, { t: 'path' }>, ctx: Ctx) {
     if (!it.d.length) return
     if (it.blend) {
@@ -768,9 +784,7 @@ class PdfWriter {
       const name = this.shading(ctx, fill)
       const clip = ops + (evenodd ? ' W* n' : ' W n')
       ctx.ops.push('q', clip)
-      const alphas = fill.stops.map((s) => s.color.a)
-      if (alphas.some((a) => a !== alphas[0])) await this.gradientMask(ctx, fill, clip)
-      else if (alphas[0] < 1) this.alpha(ctx, alphas[0], 1)
+      await this.gradientAlpha(ctx, fill, clip)
       ctx.ops.push(`/${name} sh`, 'Q')
     }
     const solid = fill?.t === 'color' && fill.color.a > 0 ? fill.color : undefined
@@ -788,22 +802,14 @@ class PdfWriter {
       if (sp.color.a < 1 || (together && solid.a < 1)) this.alpha(ctx, together ? solid.a : 1, sp.color.a)
       if (together) ctx.ops.push(`${rgb(solid)} rg`)
       ctx.ops.push(`${rgb(sp.color)} RG`)
-    } else {
-      // a gradient along the line: a shading pattern, its alphas a soft mask where they change
-      const name = this.pattern(ctx, sp)
-      if (!name) return void ctx.ops.push('Q')
-      const alphas = sp.stops.map((s) => s.color.a)
-      if (alphas.some((a) => a !== alphas[0])) await this.gradientMask(ctx, sp, '')
-      else if (alphas[0] < 1) this.alpha(ctx, 1, alphas[0])
-      ctx.ops.push(`/Pattern CS /${name} SCN`)
-    }
+    } else if (!(await this.strokeWith(ctx, sp))) return void ctx.ops.push('Q')
     ctx.ops.push(`${n(stroke.width)} w`)
     if (stroke.dash?.length) ctx.ops.push(`[${stroke.dash.map(n).join(' ')}] 0 d`)
     if (stroke.join === 'miter' && stroke.miter) ctx.ops.push(`${n(stroke.miter)} M`)
     ctx.ops.push(`${{ butt: 0, round: 1, square: 2 }[stroke.cap ?? 'butt']} J`, `${{ miter: 0, round: 1, bevel: 2 }[stroke.join ?? 'miter']} j`, ops + (together ? (evenodd ? ' B*' : ' B') : ' S'), 'Q')
   }
 
-  private text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+  private async text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
     const { texts, ...it } = seen(item)
     if (!it.glyphs.length || (it.fill.a <= 0 && !it.outline && !it.paint)) return
     if (typeof it.font !== 'string' && (isPlatformFont(it.font) || this.refused.has(it.font))) return this.stdText(asStd(it, texts), ctx)
@@ -819,7 +825,7 @@ class PdfWriter {
     if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
     // (the split glyphs are numbers below zero from here on: each copy its own)
     const set = use.split.size ? parted(it, texts, use.split) : it
-    this.glyphText(
+    await this.glyphText(
       set,
       ctx,
       use.name,
@@ -829,16 +835,16 @@ class PdfWriter {
     if (actual) ctx.ops.push('EMC')
   }
 
-  private stdText(it: StdText, ctx: Ctx) {
+  private async stdText(it: StdText, ctx: Ctx) {
     let use = this.std.get(it.font)
     if (!use) this.std.set(it.font, (use = { name: `F${this.fonts.size + this.std.size + 1}` }))
     ctx.res.add(`F ${use.name} ${this.fontRef(use.name)}`)
     const bold = isBold(it.font)
-    this.glyphText(it, ctx, use.name, (g) => g.toString(16).padStart(2, '0'), (g) => (stdWidth(g, bold) * it.size) / 1000)
+    await this.glyphText(it, ctx, use.name, (g) => g.toString(16).padStart(2, '0'), (g) => (stdWidth(g, bold) * it.size) / 1000)
   }
 
   /** the glyphs as one TJ, each moved from where the font's width puts it to where the layout did */
-  private glyphText(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number) {
+  private async glyphText(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx, font: string, code: (g: number) => string, width: (g: number) => number) {
     const ops = ctx.ops
     const syn = it.synthetic
     const line = it.outline
@@ -846,8 +852,22 @@ class PdfWriter {
       // the gradient painted through the glyphs as a clip
       ops.push('q')
       this.glyphs(it, ctx, font, code, width, 7)
+      await this.gradientAlpha(ctx, it.paint)
       ops.push(`/${this.shading(ctx, it.paint)} sh`, 'Q')
       if (!line) return
+    }
+    if (line?.paint) {
+      // a gradient along the outline, over the fill
+      if (!it.paint && it.fill.a > 0) await this.glyphText({ ...it, outline: undefined }, ctx, font, code, width)
+      ops.push('q')
+      const name = await this.strokeWith(ctx, line.paint)
+      if (name) {
+        // (the pattern for the fill too, of which nothing is painted: pdf.js has the outlines of an embedded font only then)
+        ops.push(`/Pattern cs /${name} scn`, `${n(line.width)} w`, '1 j')
+        this.glyphs(it, ctx, font, code, width, 1)
+      }
+      ops.push('Q')
+      return
     }
     ops.push('q')
     const filled = !it.paint && it.fill.a > 0
@@ -1076,7 +1096,7 @@ const rgb = (c: Rgba) => `${n(c.r / 255)} ${n(c.g / 255)} ${n(c.b / 255)}`
 /** a gradient of no length (its two points at one place, a circle of no radius) paints its last stop's color, as SVG says */
 function settled(p: Paint): Paint {
   if (p.t === 'color') return p
-  const flat = p.t === 'linear' ? p.x0 === p.x1 && p.y0 === p.y1 : !(p.r > 0)
+  const flat = p.t === 'linear' ? p.x0 === p.x1 && p.y0 === p.y1 : !(p.r > 0 || p.fr)
   const last = [...p.stops].sort((a, b) => a.at - b.at).pop()
   return flat || !last ? { t: 'color', color: last?.color ?? { r: 0, g: 0, b: 0, a: 0 } } : p
 }

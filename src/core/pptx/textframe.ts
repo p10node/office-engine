@@ -15,7 +15,7 @@ export interface Framed {
   adj?: Adj
   /** a custom geometry's definition, where it states a text rectangle */
   frame?: GeomDef
-  box: { w: number; h: number; flipH?: boolean; flipV?: boolean }
+  box: { w: number; h: number; rot?: number; flipH?: boolean; flipV?: boolean }
 }
 
 /**
@@ -89,6 +89,49 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
  * (a box it made as high as its text is saved without it), in a shape and in a table cell.
  */
 export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+
+/**
+ * How far the first line of a paragraph starts from its margin (px). One that hangs starts at the text area's side at the
+ * furthest, whatever the file says: PowerPoint lets no line out of it.
+ */
+export const firstIndent = (p: Pick<TPara, 'indent' | 'marL'>): number => Math.max(p.indent, -p.marL)
+
+/** a line of single spacing, in shares of its text's size */
+export const LINE = 1.2
+
+/**
+ * How much more than for single spacing the first line of a text is moved down by a line height of `mult` single ones, in
+ * shares of the text's size (less than 0 where it is moved up). Of the lines that follow, all of what the spacing adds or
+ * takes is above them; the first has a little less added and a little more taken. Measured in PowerPoint with Arial at
+ * 70 to 200 %: below 100 % by 1.06, above it by 0.83 of the size for each whole line.
+ */
+const firstLine = (mult: number) => (mult - 1) * (mult < 1 ? 1.06 : 0.83)
+
+/** by how much less than its line is higher the first line of a text is moved down: the text begins that much higher */
+export const firstLead = (mult: number) => firstLine(mult) - (mult - 1) * LINE
+
+export const NO_SHIFT = { down: 0, lead: 0 }
+
+/** the size of the largest text of a paragraph (px), which its lines' height goes by */
+export function largest(p: Pick<TPara, 'runs' | 'endSz'>): number {
+  let sz = 0
+  for (const r of p.runs) if ((r.text || r.br || r.fld) && r.sz > sz && !r.baseline) sz = r.sz
+  return ((sz || p.endSz) * 4) / 3
+}
+
+/**
+ * What puts paragraph `i` of a text, drawn with the CSS `line-height` of its spacing, where PowerPoint has it (px): CSS
+ * puts half of what a line is higher under the text, PowerPoint all of it above, so its lines go down by `down`; and the
+ * text's first line has `lead` more room above it (or less). Nothing at single spacing. (Lines of one paragraph with text
+ * of different sizes all go by the largest; a PDF has each by its own.)
+ */
+export function lineShift(p: Pick<TPara, 'runs' | 'endSz' | 'lnPct' | 'lnPx'>, i: number): { down: number; lead: number } {
+  if (p.lnPx === undefined && (p.lnPct ?? 1) === 1) return NO_SHIFT
+  const size = largest(p)
+  const mult = p.lnPx !== undefined ? p.lnPx / (size * LINE) : p.lnPct!
+  const px = (v: number) => +(v * size).toFixed(2)
+  return { down: px(((mult - 1) * LINE) / 2), lead: i ? 0 : px(firstLead(mult)) }
+}
 
 /**
  * What a list's mark takes from `r`, the first text of its paragraph (or a line break before that): PowerPoint strikes any

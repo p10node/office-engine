@@ -165,6 +165,37 @@ describe('axes and their labels', () => {
   })
 })
 
+describe('titles without a size', () => {
+  const rich = (props: string) => `<c:title><c:tx><c:rich><a:bodyPr/><a:p>${props}<a:r><a:t>Sales</a:t></a:r></a:p></c:rich></c:tx></c:title>`
+  const EMPTY = '<a:pPr><a:defRPr/></a:pPr>'
+  const chartOf = (o: { size?: number; title?: string; axisTitle?: string }) =>
+    `<c:chartSpace ${NS}><c:chart>${o.title ?? ''}<c:plotArea>${bar(ser(0, 'Sales', [20, 35, 30]))}${axis('catAx', 1, 2, 'b', o.axisTitle)}${axis('valAx', 2, 1, 'l')}</c:plotArea></c:chart>${o.size ? `<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="${o.size * 100}"/></a:pPr></a:p></c:txPr>` : ''}</c:chartSpace>`
+
+  test("a chart's is a fifth larger than its text, and bold", async () => {
+    // written, from a cell, from the series' name, and where the file has no title at all
+    const cell = `<c:title><c:tx><c:strRef><c:f>S!$A$1</c:f><c:strCache>${pts(['Sales'])}</c:strCache></c:strRef></c:tx></c:title>`
+    for (const title of [rich(EMPTY), cell, '<c:title/>', '']) {
+      expect((await model(chartOf({ title }))).title).toMatchObject({ text: 'Sales', size: 12, bold: true })
+      expect((await model(chartOf({ title, size: 15 }))).title).toMatchObject({ size: 18, bold: true })
+    }
+    const own = '<a:pPr><a:defRPr sz="2000" b="0"/></a:pPr>'
+    expect((await model(chartOf({ title: rich(own), size: 15 }))).title).toMatchObject({ size: 20, bold: false })
+  })
+
+  test("an axis' has the size of the text, and is bold", async () => {
+    const title = async (size?: number) => (await model(chartOf({ axisTitle: rich(EMPTY), size }))).axes[0].title
+    expect(await title()).toMatchObject({ size: 10, bold: true })
+    expect(await title(15)).toMatchObject({ size: 15, bold: true })
+  })
+
+  test('a text without defaults is 18 pt and plain, whatever the size of the text', async () => {
+    for (const size of [undefined, 12]) {
+      const m = await model(chartOf({ title: rich(''), axisTitle: rich(''), size }))
+      for (const t of [m.title, m.axes[0].title]) expect(t).toMatchObject({ text: 'Sales', size: 18, bold: false })
+    }
+  })
+})
+
 describe('multi-level categories', () => {
   const lvl = (xs: [number, string][]) => `<c:lvl>${xs.map(([i, v]) => `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`).join('')}</c:lvl>`
   const cache = `<c:multiLvlStrCache><c:ptCount val="4"/>${lvl([[0, 'Q1'], [1, 'Q2'], [2, 'Q1'], [3, 'Q2']])}${lvl([[0, '2025'], [2, '2026']])}</c:multiLvlStrCache>`
@@ -254,7 +285,7 @@ describe('series and legend order', () => {
     const inner = (x: number, y: number, w: number, h: number, target = '<c:layoutTarget val="inner"/>') =>
       `<c:layout><c:manualLayout>${target}<c:xMode val="edge"/><c:yMode val="edge"/><c:x val="${x}"/><c:y val="${y}"/><c:w val="${w}"/><c:h val="${h}"/></c:manualLayout></c:layout>`
     const plot = bar(ser(0, A, [20, 35, 30]) + ser(1, B, [15, 10, 25]))
-    const title = '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+    const title = '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title>'
     const turned = '<c:txPr><a:bodyPr rot="-5400000"/><a:p/></c:txPr>'
     const split = (svg: string) => {
       const all = texts(svg)
@@ -684,7 +715,7 @@ describe('data labels', () => {
 
   test('a line chart puts labels where the file says: below, right, left', async () => {
     const place = async (pos: string) => at(await draw(chart(line(north({ after: dl(pos) })) + AXES)), '33')
-    const [above, below, right, left] = [await place(''), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]
+    const [above, below, right, left] = [await place('<c:dLblPos val="t"/>'), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]
     expect(below.y).toBeGreaterThan(above.y + 20)
     expect(right.x).toBeGreaterThan(above.x)
     expect(left.x).toBeLessThan(above.x)

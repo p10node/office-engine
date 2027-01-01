@@ -1,8 +1,10 @@
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DocComment } from '../src/core/comments'
 import { convertFlatOdf } from '../src/core/legacy'
 import type { SlideEl, SlideModel, Stroke } from '../src/core/pptx/types'
+import { tileSize } from '../src/core/pptx/picfill'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
@@ -493,7 +495,7 @@ describe('OpenDocument presentation conversion', () => {
     })
     const { slides, part } = await open(xml)
     expect(slides[0].bg).toMatchObject({ t: 'grad' })
-    expect((slides[0].bg as { css: string }).css).toContain('#000080 0%')
+    expect(said(slides[0].bg)).toContain('#000080 0%')
     const s1 = shapes(slides[0])
     expect(s1[0]).toMatchObject({ fill: { t: 'solid', c: '#123456' } })
     expect(s1.map(textOf).filter(Boolean)).toEqual(['March 2026', 'Quarterly review', '#1'])
@@ -539,6 +541,20 @@ describe('OpenDocument presentation conversion', () => {
     // a link around a field is on the field too
     expect((await part('ppt/notesSlides/notesSlide8.xml'))!.match(/<a:hlinkClick r:id="rId\d+"\/>/g)).toHaveLength(2)
     for (const n of [4, 5, 7]) await expect(part(`ppt/notesSlides/notesSlide${n}.xml`)).rejects.toThrow('Missing part')
+  })
+
+  test('an image fill repeated has the size it has in Impress, though PowerPoint takes a picture without a resolution at 72 dpi (#1661)', async () => {
+    const style = (n: number, more = '') => `<style:style style:name="t${n}" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="bitmap" draw:fill-image-name="Dots" style:repeat="repeat"${more}/></style:style>`
+    const auto = style(1) + style(2, ' draw:fill-image-width="60pt" draw:fill-image-height="15pt"') + style(3, ' draw:fill-image-width="50%" draw:fill-image-height="200%"')
+    const xml = fodp({
+      styles: `<draw:fill-image draw:name="Dots"><office:binary-data>${base64(png(40, 20))}</office:binary-data></draw:fill-image>`,
+      auto,
+      body: page([1, 2, 3].map((n) => `<draw:rect draw:style-name="t${n}" svg:x="${n * 5}cm" svg:y="1cm" svg:width="4cm" svg:height="2cm"/>`).join('')),
+    })
+    const { slides } = await open(xml)
+    const sizes = shapes(slides[0]).map((s) => (s.fill?.t === 'img' ? tileSize(png(40, 20), s.fill.tiling)!.map((v) => +v.toFixed(2)) : null))
+    // in px: 40 × 20 at 96 dpi, what is asked for, and a part of the first
+    expect(sizes).toEqual([[40, 20], [80, 20], [20, 40]])
   })
 
   test('a picture cropped by fo:clip, an image fill, a table with merged cells, an embedded object', async () => {

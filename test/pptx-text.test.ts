@@ -2,6 +2,7 @@
  * The text of a slide: tab stops (#262), equations (#263), and letter spacing, capitals, underlines, bullet sizes,
  * symbol characters, centred and turned text, compound lines and the table styles PowerPoint has built in (#267).
  */
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { strFromU8, strToU8, unzipSync, unzlibSync, zipSync } from 'fflate'
 import type { DrawItem, Matrix } from '../src/core/draw/types'
@@ -505,7 +506,7 @@ describe('outlines, gradients and underline colors of text (#886)', () => {
 
   test('are read, what a run says taking the place of what it inherits', async () => {
     const runs = (await read(slide)).paras[0].runs
-    expect(runs.map((r) => [r.line, r.hollow, r.grad, r.uColor, r.color])).toEqual([
+    expect(runs.map((r) => [r.line, r.hollow, r.grad && said(r.grad), r.uColor, r.color])).toEqual([
       [{ w: 2, c: '#c00000' }, true, undefined, undefined, '#000000'],
       [undefined, undefined, 'linear-gradient(90deg, #ff0000 0%, #0000ff 100%)', undefined, '#ff0000'],
       [undefined, undefined, undefined, '#c00000', '#000000'],

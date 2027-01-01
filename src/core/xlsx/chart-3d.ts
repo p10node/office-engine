@@ -11,8 +11,10 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, invertFill, inverts, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { axisScale, catLabels, cumulative, extent, fillPaint, gapsAt, gridPaint, highest, invertFill, inverts, isStacked, labelShown, linePaint, pointFill, pointLine, PX, surfaceBands, surfaceScale, textOf, tickLabels, type Box } from './chart-svg'
+import { everyBand, nameBeside, nameRow, nameSpace, rowHeight, turnedMax, turnedName, widestName, type NameRow } from './chart-names'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
+import { cased } from './chart-caps'
 
 type V3 = [number, number, number]
 
@@ -301,10 +303,8 @@ const sidesOf = (shape: string) => (shape === 'box' || shape.startsWith('pyramid
 
 /** a value axis' scale, ticks and their labels */
 function valueScale(m: ChartModel, g: ChartGroup, a: ChartAxis | undefined, len: number, across: boolean) {
-  const [lo, hi] = extent(g, m.blanks)
-  const whole = g.grouping === 'percentStacked'
-  const scale = niceScale(lo, hi, { min: a?.min ?? (whole ? lo : undefined), max: a?.max ?? (whole ? hi : undefined), major: a?.major, ticks: intervals(len, textOf(m, a?.text).size, across) })
-  const f = a?.format ?? (whole ? '0%' : g.series.find((s) => s.format)?.format)
+  const scale = g.type === 'surface' ? surfaceScale(g, m, a) : axisScale(m, a, extent(g, m.blanks), len, across, 'none')
+  const f = a?.format ?? (g.grouping === 'percentStacked' ? '0%' : g.series.find((s) => s.format)?.format)
   return { scale, labels: tickLabels(scale.ticks, a, f, m.date1904) }
 }
 
@@ -353,7 +353,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const showVal = !(valAxis?.deleted ?? false) && (valAxis?.labels ?? true)
   const showCat = !(catAxis?.deleted ?? false) && (catAxis?.labels ?? true)
   const showSer = rows > 1 && !!serAxis && !serAxis.deleted && serAxis.labels
-  const names = g.series.map((s) => s.name)
+  const names = g.series.map((s) => cased(s.name, serAxis?.text?.cap))
   let marks = 0
   for (const s of g.series) marks += s.values.length
   if ((surface ? (rows > 1 ? rows - 1 : 1) * (n - 1) : marks) > MAX_3D_MARKS) throw new Error(`a 3D chart of more than ${MAX_3D_MARKS} marks`)
@@ -363,56 +363,102 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const widest = (xs: string[], t: { size: number; bold?: boolean }) => (xs.length ? highest(xs.map((x) => textWidth(x, t.size, t.bold))) : 0)
   const titleRoom = (a: ChartAxis | undefined) => (a?.title && !a.deleted ? lineHeight(a.title.size * PX) + 4 : 0)
   const left = horizontal ? (showCat ? Math.min(area.w * 0.35, widest(cats, catT)) + 8 : 4) + titleRoom(catAxis) : (showVal ? widest(guess.labels, valT) + 8 : 4) + titleRoom(valAxis)
-  const bottom = horizontal ? (showVal ? lineHeight(valT.size) + 6 : 4) + titleRoom(valAxis) : (showCat ? lineHeight(catT.size) + 6 : 4) + titleRoom(catAxis)
+  const below = (names: number) => (horizontal ? (showVal ? lineHeight(valT.size) + 6 : 4) + titleRoom(valAxis) : (showCat ? names + 2 : 4) + titleRoom(catAxis))
   const right = showSer ? Math.min(area.w * 0.3, widest(names, serT)) + 10 : 6
   const top = lineHeight(valT.size) / 2
-  // (`measure`: nothing is drawn, only this room is asked for)
-  if (measure) return { left, right, top, bottom }
-  const box: Box = fixed ?? { x: area.x + left, y: area.y + top, w: Math.max(20, area.w - left - right), h: Math.max(20, area.h - top - bottom) }
+  const boxIn = (room: Room): Box => fixed ?? { x: area.x + room.left, y: area.y + room.top, w: Math.max(20, area.w - room.left - room.right), h: Math.max(20, area.h - room.top - room.bottom) }
 
   // the world: categories across (up, for horizontal bars), values up (across), rows into the depth, in pixels
   const depthUnits = (rows * v3.depthPercent) / 100
   // right-angle axes: a step into the depth moves across and up as far as the view's turn and tip would move it
   const cx = v3.rightAngle ? Math.sin(rad(v3.rotY)) : 0
   const cy = v3.rightAngle ? Math.sin(rad(v3.rotX)) * Math.cos(rad(v3.rotY)) : 0
-  let W: number
-  let H: number
-  let band: number
-  if (v3.rightAngle) {
-    if (horizontal) {
-      H = box.h / (1 + (depthUnits * Math.abs(cy)) / n)
+  /** the world's sizes and its view, drawn in `box` */
+  const placeIn = (box: Box) => {
+    let W: number
+    let H: number
+    let band: number
+    if (v3.rightAngle) {
+      if (horizontal) {
+        H = box.h / (1 + (depthUnits * Math.abs(cy)) / n)
+        band = H / n
+        W = Math.max(10, box.w - depthUnits * band * Math.abs(cx))
+      } else {
+        W = box.w / (1 + (depthUnits * Math.abs(cx)) / n)
+        band = W / n
+        H = Math.max(10, box.h - depthUnits * band * Math.abs(cy))
+      }
+    } else if (horizontal) {
+      H = box.h
       band = H / n
-      W = Math.max(10, box.w - depthUnits * band * Math.abs(cx))
+      W = v3.hPercent ? (H * 100) / v3.hPercent : box.w
     } else {
-      W = box.w / (1 + (depthUnits * Math.abs(cx)) / n)
+      // in perspective, without a height of its own: bars as tall as the plot allows, ribbons under half the width,
+      // areas and surfaces a third, as Office draws them
+      W = box.w
       band = W / n
-      H = Math.max(10, box.h - depthUnits * band * Math.abs(cy))
+      H = v3.hPercent ? (W * v3.hPercent) / 100 : g.type === 'bar' ? box.h : g.type === 'line' ? W * 0.45 : W / 3
     }
-  } else if (horizontal) {
-    H = box.h
-    band = H / n
-    W = v3.hPercent ? (H * 100) / v3.hPercent : box.w
-  } else {
-    // in perspective, without a height of its own: bars as tall as the plot allows, ribbons under half the width,
-    // areas and surfaces a third, as Office draws them
-    W = box.w
-    band = W / n
-    H = v3.hPercent ? (W * v3.hPercent) / 100 : g.type === 'bar' ? box.h : g.type === 'line' ? W * 0.45 : W / 3
+    const D = depthUnits * band
+    const view = v3.rightAngle
+      ? obliqueView(box.x + (cx < 0 ? D * -cx : 0), box.y + box.h - (cy < 0 ? D * -cy : 0), cx, cy)
+      : turnedView(v3, W, H, D, box)
+    return { box, W, H, band, D, view }
   }
-  const D = depthUnits * band
-  const view = v3.rightAngle
-    ? obliqueView(box.x + (cx < 0 ? D * -cx : 0), box.y + box.h - (cy < 0 ? D * -cy : 0), cx, cy)
-    : turnedView(v3, W, H, D, box)
+  // the names below the front edge: a band is as wide there as the view shows it, and that goes by the height they leave
+  const catW = showCat ? widestName(cats, catT) : 0
+  let row: NameRow = { angle: 0, wrapped: null }
+  let each = 0
+  const room: Room = { left, right, top, bottom: below(rowHeight(row, catW, catT, area)) }
+  let world = placeIn(boxIn(room))
+  const catReverse = catAxis?.reverse ?? false
+  // on tick marks ribbons, areas and surfaces go from one end of the box to the other
+  const onTicks = !!valAxis?.onTicks && n > 1 && g.type !== 'bar'
+  /** the middle of category `k` along an axis `len` long */
+  const middle = (k: number, len: number) => ((catReverse ? n - 1 - k : k) + (onTicks ? 0 : 0.5)) * (len / (onTicks ? n - 1 : n))
+  const everyName = () => (horizontal ? everyBand(lineHeight(catT.size), world.band, catAxis?.skip) : everyBand(nameSpace(row, catW, catT), each, catAxis?.skip))
+  /** how far the names below reach past the plot's box, at its left and its right */
+  const past = () => {
+    const by = { left: 0, right: 0 }
+    const [cos, sin, most] = [Math.cos(rad(row.angle)), Math.abs(Math.sin(rad(row.angle))), row.angle ? turnedMax(row.angle, catT, area) : 0]
+    const every = everyName()
+    for (let k = 0; k < cats.length && k < n; k += every) {
+      const x = world.view.at([middle(k, world.W), 0, 0]).x - world.box.x
+      const half = row.angle ? (lineHeight(catT.size) / 2) * sin : widestName(row.wrapped?.[k] ?? [cats[k]], catT) / 2
+      const long = row.angle ? Math.min(most, widestName([cats[k]], catT)) * cos : 0
+      by.left = Math.max(by.left, half + (row.angle < 0 ? long : 0) - x)
+      by.right = Math.max(by.right, half + (row.angle > 0 ? long : 0) + x - world.box.w)
+    }
+    return by
+  }
+  if (showCat && !horizontal)
+    for (let tries = 0; tries < 6; tries++) {
+      const { view, band } = world
+      each = Math.min(...[0, n - 1].map((k) => ((a, b) => Math.hypot(b.x - a.x, b.y - a.y))(view.at([k * band, 0, 0]), view.at([(k + 1) * band, 0, 0]))))
+      row = nameRow(cats, catT, each, area, catAxis?.rot)
+      const reach = past()
+      // (no side takes more than two fifths of the chart for them)
+      const next = { bottom: below(rowHeight(row, catW, catT, area)), left: Math.min(reach.left, area.w * 0.4), right: Math.min(reach.right, area.w * 0.4) }
+      if (next.bottom <= room.bottom && next.left <= room.left + 0.5 && next.right <= room.right + 0.5) break
+      for (const e of ['bottom', 'left', 'right'] as const) room[e] = Math.max(room[e], next[e])
+      world = placeIn(boxIn(room))
+    }
+  // (`measure`: nothing is drawn, only this room is asked for)
+  if (measure) return room
+  const { box, W, H, band, D, view } = world
   const catLen = horizontal ? H : W
   const valLen = horizontal ? W : H
-  const { scale, labels } = valueScale(m, g, valAxis, valLen, horizontal)
+  // its labels have the room it takes in the picture, turned and tipped (in perspective Excel's is a little lower)
+  const [foot, head] = [view.at([0, 0, 0]), view.at(horizontal ? [W, 0, 0] : [0, H, 0])]
+  const seen = Math.hypot(head.x - foot.x, head.y - foot.y) - (v3.rightAngle ? 0 : textOf(m, valAxis?.text).size / 2)
+  const { scale, labels } = valueScale(m, g, valAxis, seen, horizontal)
   const along = (v: number) => {
     let f = (v - scale.min) / (scale.max - scale.min || 1)
     if (valAxis?.reverse) f = 1 - f
     return Math.max(0, Math.min(1, f)) * valLen
   }
-  const catReverse = catAxis?.reverse ?? false
   const catAt = (k: number) => (catReverse ? n - 1 - k : k) * band
+  const catMid = (k: number) => middle(k, catLen)
   const P = (c: number, v: number, z: number): V3 => (horizontal ? [v, c, z] : [c, v, z])
   const rowDepth = D / rows
   // where columns stand: zero, or the bound nearest it
@@ -449,14 +495,14 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       else svg.text(p.x - 6, p.y, labels[k], { ...o(valT), anchor: 'end' })
     })
   if (showCat) {
-    const room = horizontal ? lineHeight(catT.size) : widest(cats, catT) + 4
-    // (a band is a fraction of a pixel where a series has more points than the plot is wide)
-    const every = Math.max(1, Math.ceil(room / Math.max(1e-6, band))) || 1
+    const every = everyName()
     cats.forEach((c, k) => {
       if (k % every || k >= n) return
-      const p = view.at(P(catAt(k) + band / 2, 0, 0))
-      if (horizontal) svg.text(p.x - 6, p.y, c, { ...o(catT), anchor: 'end' })
-      else svg.text(p.x, p.y + 4 + lineHeight(catT.size) / 2, c, { ...o(catT), anchor: 'middle' })
+      const p = view.at(P(catMid(k), 0, 0))
+      const lines = row.wrapped?.[k] ?? [c]
+      if (horizontal) svg.text(p.x - 6, p.y, nameBeside(c, catT, left - titleRoom(catAxis) - 8, band), { ...o(catT), anchor: 'end' })
+      else if (row.angle) turnedName(svg, c, p.x, p.y, row.angle, catT, area)
+      else svg.text(p.x, p.y + 4 + (lines.length * lineHeight(catT.size)) / 2, lines, { ...o(catT), anchor: 'middle' })
     })
   }
   if (showSer)
@@ -485,8 +531,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
         const a = s.values[k]
         const b = s.values[k + 1]
         if (a === null || b === null) continue
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
+        const c0 = catMid(k)
+        const c1 = catMid(k + 1)
         const ya = along(a)
         const yb = along(b)
         const front = [P(c0, ya - th, z0), P(c1, yb - th, z0), P(c1, yb, z0), P(c0, ya, z0)]
@@ -503,14 +549,20 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       const tops = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => along(v ?? 0))
       const below = isStacked(g) && i > 0 ? cumulative(g, g.series[i - 1]).map((v) => along(v ?? 0)) : tops.map(() => base)
       const face = s.look ? fillPaint(svg, s.fill, s.look) : undefined
-      for (let k = 0; k + 1 < tops.length; k++) {
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
-        const front = [P(c0, below[k], z0), P(c1, below[k + 1], z0), P(c1, tops[k + 1], z0), P(c0, tops[k], z0)]
+      // (an area ends at an empty cell, `gapsAt`)
+      const empty = (k: number) => gapsAt(m, g) && (s.values[k] ?? null) === null
+      const drawn = (k: number) => k >= 0 && k + 1 < tops.length && !empty(k) && !empty(k + 1)
+      const slab = (k: number, l: number, c0: number, c1: number) => {
+        const front = [P(c0, below[k], z0), P(c1, below[l], z0), P(c1, tops[l], z0), P(c0, tops[k], z0)]
         const back = front.map((p) => [p[0], p[1], z1] as V3)
         const center = mean([...front, ...back])
         // the faces between one stretch and the next lie inside the slab
-        solids.push({ faces: hexa(front, back, { left: k > 0, right: k + 2 < tops.length }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+        solids.push({ faces: hexa(front, back, { left: drawn(k - 1), right: drawn(l) }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+      }
+      for (let k = 0; k < tops.length; k++) {
+        if (drawn(k)) slab(k, k + 1, catMid(k), catMid(k + 1))
+        // (one value between two empty cells: a sheet of it, as it has no width)
+        else if (gapsAt(m, g) && !empty(k) && !drawn(k - 1)) slab(k, k, catMid(k) - 0.5, catMid(k) + 0.5)
       }
     })
   } else if (surface) {
@@ -528,7 +580,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       for (let k = 0; k + 1 < n; k++) {
         const vs = [ra.values[k], ra.values[k + 1], rb.values[k + 1], rb.values[k]].map((v) => clampV(v ?? 0))
         const zs = [z(r), z(r), z(Math.min(rows - 1, r + 1)), z(Math.min(rows - 1, r + 1))]
-        const cs = [catAt(k), catAt(k + 1), catAt(k + 1), catAt(k)].map((c) => c + band / 2)
+        const cs = [catMid(k), catMid(k + 1), catMid(k + 1), catMid(k)]
         const corners = vs.map((v, j) => ({ p: P(cs[j], along(v), zs[j]), v }))
         const center = mean(corners.map((c) => c.p))
         if (g.wireframe) {

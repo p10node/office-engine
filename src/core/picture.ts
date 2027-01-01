@@ -198,14 +198,14 @@ export function seenSize(i: PictureInfo): { w: number; h: number } {
 }
 
 /** a resolution that is believed: one below or above is a slip of the program that wrote it */
-const sane = (dpi: number | undefined) => (dpi && dpi >= 10 && dpi <= 10_000 ? dpi : 96)
+const sane = (dpi: number | undefined, unsaid: number) => (dpi && dpi >= 10 && dpi <= 10_000 ? dpi : unsaid)
 
 /**
- * The size a picture has on paper, in CSS px (96 to the inch): its pixels at its resolution, 96 dpi when it says none.
+ * The size a picture has on paper, in CSS px (96 to the inch): its pixels at its resolution, `unsaid` dpi when it says none.
  * `turned`: it is shown with its EXIF turn done.
  */
-export function printedSize(i: PictureInfo, turned: boolean): { w: number; h: number } {
-  const w = (i.w * 96) / sane(i.dpiX)
-  const h = (i.h * 96) / sane(i.dpiY)
+export function printedSize(i: PictureInfo, turned: boolean, unsaid = 96): { w: number; h: number } {
+  const w = (i.w * 96) / sane(i.dpiX, unsaid)
+  const h = (i.h * 96) / sane(i.dpiY, unsaid)
   return turned && i.orientation >= 5 ? { w: h, h: w } : { w, h }
 }

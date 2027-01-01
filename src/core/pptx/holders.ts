@@ -24,25 +24,72 @@ const sameIdx = (a: Placeholder, b: Placeholder) => (a.idx ?? '0') === (b.idx ??
 /** whether what a shape holds can be in the place `to` */
 const fits = (holds: Holds, to: Placeholder) => holds === 'text' || (phClass(to) !== 'title' && to.type !== 'body' && to.type !== 'subTitle')
 
+export interface Held {
+  ph: Placeholder
+  holds: Holds
+  /** nothing in it */
+  empty?: boolean
+  /** where it says it is itself (EMU) */
+  box?: Frame
+}
+interface Frame {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+/** (a place written from the px of a slide is not that of the layout to the last EMU) */
+const sameFrame = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 9525)
+
 /**
- * For each of `shapes` the one of `places` it takes, or none: a picture a picture place before all; then the place of
- * its own class and number; then one of its class; and a picture, table or chart a place for content. Each place is
- * taken once, those of an earlier rule first.
+ * For each of `shapes` the one of `places` it takes, or none, as PowerPoint gives them: a picture a picture place before
+ * all; then content a place for content and text one for text, the first the first, the second the second, whatever
+ * their order on the slide, so that each column stays where it is; then a picture, table or chart any place for content;
+ * and only what is left over a place of the other kind. `were`: the places of the layout the shapes are in, which say
+ * the first from the second (a number says it not: the left column has 1 in one layout and 2 in another). Each place is
+ * taken once: by what is in a place of the layout before what is in none of them any more (`NO_PLACE`; that says where it
+ * is itself), and by an empty shape last. Before all of that a shape that says it is just where a place is takes that
+ * one: it got its frame from there when a layout between had no place for it, and any other shape would lie on it.
  */
-export function matchHolders<F extends Placeholder>(shapes: { ph: Placeholder; holds: Holds }[], places: F[]): (F | undefined)[] {
+export function matchHolders<F extends Placeholder & { box?: Frame }>(shapes: Held[], places: F[], were?: Placeholder[]): (F | undefined)[] {
   const free = [...places]
   const out: (F | undefined)[] = shapes.map(() => undefined)
-  const match = (rule: (ph: Placeholder, holds: Holds, to: F) => boolean) =>
-    shapes.forEach(({ ph, holds }, k) => {
-      if (out[k]) return
-      const i = free.findIndex((to) => fits(holds, to) && rule(ph, holds, to))
-      if (i >= 0) [out[k]] = free.splice(i, 1)
-    })
-  match((ph, holds, to) => holds === 'picture' && to.type === 'pic' && sameIdx(ph, to))
-  match((_, holds, to) => holds === 'picture' && to.type === 'pic')
-  match((ph, _, to) => phClass(ph) === phClass(to) && sameIdx(ph, to))
-  match((ph, _, to) => phClass(ph) === phClass(to))
-  match((ph, holds, to) => (holds !== 'text' || OBJECTS.includes(ph.type ?? '')) && isContent(to))
+  const take = (k: number, to: F | undefined) => {
+    if (!to) return
+    out[k] = to
+    free.splice(free.indexOf(to), 1)
+  }
+  const before = (were ?? shapes.map((s) => s.ph)).filter((p) => p.idx !== NO_PLACE)
+  const rank = (s: Held) => (before.findIndex((p) => phClass(p) === phClass(s.ph) && sameIdx(p, s.ph)) + 1 || before.length + 1)
+  const order = shapes.map((_, k) => k).sort((a, b) => rank(shapes[a]) - rank(shapes[b]) || a - b)
+  shapes.forEach((s, k) => {
+    if (s.box && !s.empty) take(k, free.find((to) => phClass(to) === phClass(s.ph) && fits(s.holds, to) && sameFrame(s.box, to.box)))
+  })
+  const turn = (s: Held) => (s.empty ? 2 : s.ph.idx === NO_PLACE ? 1 : 0)
+  for (const now of [0, 1, 2]) {
+    const match = (rule: (ph: Placeholder, holds: Holds, to: F) => boolean) =>
+      order.forEach((k) => {
+        const s = shapes[k]
+        if (!out[k] && turn(s) === now) take(k, free.find((to) => fits(s.holds, to) && rule(s.ph, s.holds, to)))
+      })
+    match((ph, holds, to) => holds === 'picture' && to.type === 'pic' && sameIdx(ph, to))
+    match((_, holds, to) => holds === 'picture' && to.type === 'pic')
+    // (a title, and a place for one kind of thing alone, as a chart's: by class and number)
+    match((ph, _, to) => phClass(ph) !== 'body' && phClass(ph) === phClass(to) && sameIdx(ph, to))
+    match((ph, _, to) => phClass(ph) !== 'body' && phClass(ph) === phClass(to))
+    for (const content of [true, false]) {
+      const kind = (p: Placeholder) => phClass(p) === 'body' && isContent(p) === content
+      const [from, to] = [before.filter(kind), places.filter(kind)]
+      shapes.forEach((s, k) => {
+        const same = !out[k] && turn(s) === now && kind(s.ph) ? to[from.findIndex((p) => sameIdx(p, s.ph))] : undefined
+        if (same && free.includes(same) && fits(s.holds, same)) take(k, same)
+      })
+      // (more shapes than places, or the first of them gone)
+      match((ph, _, to) => kind(ph) && kind(to))
+    }
+    match((ph, holds, to) => (holds !== 'text' || OBJECTS.includes(ph.type ?? '')) && isContent(to))
+    match((ph, _, to) => phClass(ph) === phClass(to))
+  }
   return out
 }
 

@@ -2,6 +2,7 @@
  * What Word's own cover pages are made of: floats one over the other in the order the file says, boxes as high as their
  * text, and gradients that leave the direction to the theme. The numbers are what Word 16 draws of the same files.
  */
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { levelOf, PLACES } from '../src/core/docx/layout/place'
@@ -251,7 +252,7 @@ test('a gradient that says only its colors runs as the one of its style (the bac
     const run = shape(4 * CM, 2 * CM, `${geom('rect')}<a:gradFill>${stops}</a:gradFill>`, extra)
     const { input } = await open(p(run), parts)
     const x = input.blocks.flatMap((b: Block) => (b.t === 'p' ? b.runs : [])).find((r): r is Extract<Inline, { t: 'shape' }> => r.t === 'shape')!
-    return ((x.diagram!.els[0] as Extract<SlideEl, { t: 'shape' }>).fill as { css: string }).css
+    return said((x.diagram!.els[0] as Extract<SlideEl, { t: 'shape' }>).fill)
   }
   expect(await css(style(1002))).toStartWith('linear-gradient(180deg, #ffffff 0%')
   // of a style without a gradient, and without a style: from left to right

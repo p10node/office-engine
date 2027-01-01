@@ -9,6 +9,7 @@ import { cssFont } from '../fonts'
 import { labelsAt, type ChartModel, type ChartSeries, type DataLabels, type Fill, type FillLook, type TextRun } from './chart'
 import { fillPaint, linePaint } from './chart-svg'
 import { formatValue } from './numfmt'
+import { capRuns, cased } from './chart-caps'
 
 const PX = 96 / 72
 
@@ -60,14 +61,14 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
   let lines: (string | Span[])[]
   if (l.rich) {
     const span = (r: TextRun): Span => ({
-      text: ((r.field ? fields[r.field.toUpperCase()]?.() : undefined) ?? r.text).slice(0, MAX_TEXT),
+      text: r.text,
       ...(r.color ? { color: r.color } : {}),
       ...(r.size ? { size: r.size * PX } : {}),
       ...(r.bold !== undefined ? { bold: r.bold } : {}),
       ...(r.font ? { font: cssFont(r.font) } : {}),
     })
     lines = l.rich.flatMap((p): (string | Span[])[] => {
-      const spans = p.map(span)
+      const spans = p.flatMap((r) => capRuns({ ...r, text: ((r.field ? fields[r.field.toUpperCase()]?.() : undefined) ?? r.text).slice(0, MAX_TEXT) }, r.cap ?? l.text?.cap, r.size ?? l.text?.size ?? m.fontSize)).map(span)
       // a line break inside a field or a cell's text starts a line of its own
       return spans.some((x) => x.text.includes('\n')) ? spans.map((x) => x.text).join('').split(/\r?\n/) : [spans]
     })
@@ -80,7 +81,8 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
     if (l.percent && share !== undefined) parts.push(percent())
     if (l.bubbleSize && s.sizes) parts.push(fields.BUBBLESIZE()!)
     if (!parts.length) return undefined
-    lines = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split(/\r?\n/)
+    const said = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split(/\r?\n/)
+    lines = l.text?.cap === 'small' ? said.map((text) => capRuns<TextRun>({ text }, 'small', l.text!.size ?? m.fontSize).map((r): Span => ({ text: r.text, ...(r.size ? { size: r.size * PX } : {}) }))) : said.map((x) => cased(x, l.text?.cap))
   }
   // (nothing but empty cells)
   if (lines.every((line) => (typeof line === 'string' ? !line : line.every((x) => !x.text)))) return undefined
@@ -211,7 +213,13 @@ export function oneColor(m: ChartModel, labels: readonly { label: PointLabel; pl
  * Draws a point's label at its place, moved where the file moved it (a chart of `size` px), with a line back to the
  * place it left where the chart shows such lines.
  */
-export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: LabelPlace, size: { w: number; h: number }) {
+export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: LabelPlace, size: { w: number; h: number; whole?: boolean }) {
+  // (`whole`: moved back into the chart where it would reach over its left or right edge)
+  if (size.whole && !label.settings.move) {
+    const half = labelSize(label).w / 2
+    const mid = place.x + (place.anchor === 'start' ? half : place.anchor === 'end' ? -half : 0)
+    place = { ...place, x: place.x + Math.min(Math.max(mid, half + 2), size.w - half - 2) - mid }
+  }
   const { move, leader } = label.settings
   let { x, y } = place
   if (place.edge) y += (Math.max(0, labelSize(label).h - lineHeight(label.size)) / 2) * Math.sign(place.edge) * Math.min(1, 2 * Math.abs(place.edge))

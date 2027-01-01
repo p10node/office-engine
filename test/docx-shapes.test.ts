@@ -224,9 +224,15 @@ describe('pictures (#783)', () => {
     const [page] = await layout(p(picture(geom('ellipse') + ln('00B050', '', 57150))), await redBlue())
     const image = flat(page.items).find((x) => x.it.t === 'image')!
     expect(image.clipped).toBe(true)
+    if (image.it.t !== 'image') throw new Error('no picture')
     const [line] = paths(page.items)
-    expect(line.stroke?.width).toBe(6)
-    expect(line.d.some((s) => s.k === 'C')).toBe(true)
+    // (6 px outside of the ellipse everywhere, as PowerPoint has it, and 1 px over the edge of the picture)
+    expect(line.stroke?.width).toBe(7)
+    const at = line.d.flatMap((s) => (s.k === 'Z' ? [] : [[s.x, s.y]]))
+    const [xs, ys] = [at.map((q) => q[0]), at.map((q) => q[1])]
+    const [w, h] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
+    expect([w, h].map(Math.round)).toEqual([image.it.w + 5, image.it.h + 5].map(Math.round))
+    expect(at.length).toBeGreaterThan(40)
   })
 
   test('a group of pictures is each of them at its place, not the first over all', async () => {

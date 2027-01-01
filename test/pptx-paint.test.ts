@@ -1,8 +1,9 @@
 /** How shapes, pictures and table cells of a slide are painted: what the file says reaches the view and the PDF. */
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync, zlibSync } from 'fflate'
-import { cssPaint, drawingColor, sheetColor } from '../src/core/color'
+import { drawingColor, sheetColor } from '../src/core/color'
 import { decodePng } from '../src/core/draw/image'
 import type { DrawItem } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
@@ -11,7 +12,7 @@ import { parsePath } from '../src/core/draw/path'
 import { insidePath, slidePage } from '../src/core/pptx/draw'
 import { LINE_GEOMS, pictureOutline, presetNames, shapeParts } from '../src/core/pptx/geometry'
 import { paintPixels, pathFill, pictureSteps } from '../src/core/pptx/paint'
-import type { SlideEl, SlideModel } from '../src/core/pptx/types'
+import type { Fill, SlideEl, SlideModel } from '../src/core/pptx/types'
 import { Engine } from '../src/core/worker/engine'
 import { parseTheme } from '../src/core/theme'
 import type { XEl } from '../src/core/xml'
@@ -362,7 +363,7 @@ describe('the paths of a custom shape', () => {
 
   test('a fill is shaded in all its colors', () => {
     expect(pathFill({ t: 'solid', c: 'rgba(100,100,100,0.5)' }, 'darkenLess')).toEqual({ t: 'solid', c: 'rgba(80,80,80,0.5)' })
-    expect(pathFill({ t: 'grad', css: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' }, 'lightenLess')).toEqual({ t: 'grad', css: 'linear-gradient(90deg, #333333 0%, #ffffff 100%)' })
+    expect(pathFill({ t: 'grad', grad: { stops: [{ at: 0, c: '#000000' }, { at: 1, c: '#ffffff' }], ang: 0 } }, 'lightenLess')).toEqual({ t: 'grad', grad: { stops: [{ at: 0, c: '#333333' }, { at: 1, c: '#ffffff' }], ang: 0 } })
   })
 
   test('100,000 paths are read and drawn in time that grows with them, not with their square', async () => {
@@ -432,7 +433,7 @@ describe('the area of a preset', () => {
     expect(clips).toHaveLength(2)
     expect(clips.some((c) => insidePath(c, 100, 100)(0.5, 0.19))).toBe(true)
     // the line along the picture still draws the front edge of the lid
-    expect(pictureOutline({ geom: 'can' }, 100, 100)!.line).toContain('M100 12.5 A50 12.5 0 0 1 0 12.5')
+    expect(pictureOutline({ geom: 'can' }, 100, 100)!.lines.join(' ')).toContain('M100 12.5 A50 12.5 0 0 1 0 12.5')
   })
 
   test('a picture cut to several paths is cut to what they enclose together', async () => {
@@ -558,18 +559,18 @@ describe('radial and rectangular gradients (#826)', () => {
     const d = await open(deck(rows.map((f, i) => sp(10 + i, f)).join('')))
     const m = await d.slide()
     const fills = rows.map((_, i) => own(m, 10 + i, 'shape').fill)
-    expect(fills.slice(0, 6)).toEqual([
-      { t: 'grad', css: `radial-gradient(circle at 0% 0%, ${stops})` },
-      { t: 'grad', css: `radial-gradient(circle at 100% 100%, ${stops})` },
-      { t: 'grad', css: `radial-gradient(circle, ${stops})` },
-      { t: 'grad', css: `radial-gradient(circle, ${stops})` },
-      { t: 'grad', css: `radial-gradient(circle at 50% -80%, ${stops})` },
-      { t: 'grad', css: `radial-gradient(circle, ${stops})`, rect: [0.5, 0.5, 0.5, 0.5] },
+    expect(fills.slice(0, 6).map(said)).toEqual([
+      `radial-gradient(circle at 0% 0%, ${stops})`,
+      `radial-gradient(circle at 100% 100%, ${stops})`,
+      `radial-gradient(circle, ${stops})`,
+      `radial-gradient(circle, ${stops})`,
+      `radial-gradient(circle at 50% -80%, ${stops})`,
+      `radial-gradient(circle, ${stops}) rect 0.5 0.5 0.5 0.5`,
     ])
     // (numbers that are none: bounded)
-    expect(cssPaint((fills[6] as { css: string }).css)).toBeDefined()
+    expect(said(fills[6])).toStartWith('radial-gradient(circle at 550% 50%, ')
     // a darkened path of a shape keeps the rectangle
-    expect(pathFill(fills[5]!, 'darken')).toMatchObject({ rect: [0.5, 0.5, 0.5, 0.5] })
+    expect(pathFill(fills[5]!, 'darken')).toMatchObject({ grad: { path: { kind: 'rect', to: [0.5, 0.5, 0.5, 0.5] } } })
   })
 
   test('a gradient that does not turn with its shape stays where it is on the slide (#833)', async () => {
@@ -582,17 +583,17 @@ describe('radial and rectangular gradients (#826)', () => {
       ['rot="5400000"', cornered], ['rot="10800000" flipH="1"', cornered], ['rot="16200000"', cornered], ['flipV="1"', cornered], ['flipH="1"', cornered],
     ]
     const m = await (await open(deck(rows.map(([a, f], i) => at(10 + i, a, f)).join('')))).slide()
-    const fills = rows.map((_, i) => own(m, 10 + i, 'shape').fill as { css: string; rect?: number[] })
+    const fills = rows.map((_, i) => own(m, 10 + i, 'shape').fill)
     // the way the colors run, turned and flipped as the shape is: to the right of the slide, but for the first two
-    expect(fills.slice(0, 6).map((f) => /[\d.]+(?=deg)/.exec(f.css)![0])).toEqual(['90', '90', '60', '300', '120', '270'])
-    expect(fills.slice(6).map((f) => f.rect)).toEqual([[0, 1, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1], [0, 1, 1, 0], [1, 0, 0, 1]])
+    expect(fills.slice(0, 6).map((f) => /[\d.]+(?=deg)/.exec(said(f))![0])).toEqual(['90', '90', '60', '300', '120', '270'])
+    expect(fills.slice(6).map((f) => f?.t === 'grad' && f.grad.path?.to)).toEqual([[0, 1, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1], [0, 1, 1, 0], [1, 0, 0, 1]])
 
     // the same of the theme's gradient, and of the group's in a shape of the group
     const style = '<p:style><a:lnRef idx="0"/><a:fillRef idx="1"/><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style>'
     const themed = deck(at(30, 'flipH="1"', '').replace('</p:sp>', `${style}</p:sp>`) + grp(40, lin(still), at(41, 'flipH="1"', '<a:grpFill/>') + grp(42, '<a:grpFill/>', at(43, 'rot="1800000"', '<a:grpFill/>'))), {
       'ppt/theme/theme1.xml': (x) => x.replace(/(<a:fillStyleLst>)<a:solidFill>.*?<\/a:solidFill>/s, `$1${lin(still)}`),
     })
-    const all = (await (await open(themed)).slide()).els.map((e) => (e as { fill: { css: string } }).fill.css)
+    const all = (await (await open(themed)).slide()).els.map((e) => said((e as { fill: Fill }).fill))
     expect(all.map((c) => /[\d.]+(?=deg)/.exec(c)![0])).toEqual(['270', '270', '60'])
   })
 
@@ -626,7 +627,7 @@ describe('radial and rectangular gradients (#826)', () => {
     const slide = rows.map(([f, i], k) => styled(10 + k, f, i)).join('') + held(30, 71, `<a:gradFill>${own}</a:gradFill>`) + held(31, 72, `<a:gradFill>${own}</a:gradFill>`) + held(32, 72, `<a:gradFill>${own}</a:gradFill>`, style(2)) + turned
     const rels = strFromU8(SAMPLE['ppt/slides/_rels/slide1.xml.rels'])
     const m = await (await open(deck(slide, { 'ppt/theme/theme1.xml': theme, [`ppt/slideLayouts/${/slideLayouts\/([^"]+)/.exec(rels)![1]}`]: layout }))).slide()
-    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [e.fill.css] : []))
+    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [said(e.fill)] : []))
     expect(css).toEqual([...rows.map((r) => r[2]), `linear-gradient(180deg, ${blue})`, `linear-gradient(90deg, ${blue})`, `linear-gradient(180deg, ${blue})`,
       // (the style's stays where it is on the slide when the shape is turned, and so does this one)
       `linear-gradient(90deg, ${blue})`])
@@ -637,7 +638,7 @@ describe('radial and rectangular gradients (#826)', () => {
     const theme = (x: string) => x.replace(/<a:fillStyleLst>.*?<\/a:fillStyleLst>/s, `<a:fillStyleLst><a:gradFill><a:gsLst><a:gs pos="0">${tone('<a:shade val="0"/>')}</a:gs><a:gs pos="100000">${tone('')}</a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></a:fillStyleLst>`)
     const styled = (id: number, fill: string, c: string) => sp(id, fill).replace('</p:sp>', `<p:style><a:lnRef idx="0"/><a:fillRef idx="1">${rgb(c)}</a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style></p:sp>`)
     const m = await (await open(deck(styled(10, '<a:gradFill/>', '1F4E79') + styled(11, '<a:gradFill><a:lin ang="0"/></a:gradFill>', 'C00000') + styled(12, '', '1F4E79'), { 'ppt/theme/theme1.xml': theme }))).slide()
-    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [e.fill.css] : []))
+    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [said(e.fill)] : []))
     expect(css).toEqual(['linear-gradient(180deg, #000000 0%, #1f4e79 100%)', 'linear-gradient(90deg, #000000 0%, #c00000 100%)', 'linear-gradient(180deg, #000000 0%, #1f4e79 100%)'])
   })
 
@@ -651,7 +652,8 @@ describe('radial and rectangular gradients (#826)', () => {
       }
     }
     walk((await d.page()).items)
-    expect(paints[0].fill).toMatchObject({ t: 'radial', cx: 0, cy: 0, r: Math.hypot(100, 100) })
+    // (from the corner to the circle through all four, #1654)
+    expect(paints[0].fill).toMatchObject({ t: 'radial', cx: 50, cy: 50, fx: expect.closeTo(0, 1), fy: expect.closeTo(0, 1), r: Math.hypot(50, 50) })
     // from the top left corner: across the box, and towards the bottom under the diagonal (none above, none left)
     expect(paints.slice(1).map((p) => [p.fill!.t, p.d.flatMap((s) => (s.k === 'Z' ? [] : [[s.x, s.y]]))])).toEqual([
       ['linear', [[0, 0], [100, 0], [100, 100], [0, 100]]],

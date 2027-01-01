@@ -5,6 +5,7 @@
  */
 import { el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, setAttr, setOrdered, type RChild, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
+import { acrossOf } from './direction'
 import { heightFor, widthFor } from './textframe'
 import type { SlideEl, SlideModel, TextBody } from './types'
 
@@ -119,13 +120,13 @@ function held(t: TextBody): [number, number] {
 
 /**
  * Sizes `shape`, the shape with id `sid` of the slide `nodes` (read as `model`), to its text. Nothing is done for a
- * shape that does not grow to its text, for vertical text or columns, and for a size it has. Where Office keeps the text in
+ * shape that does not grow to its text, for vertical text or columns, for upright text in a shape on its side, and for a size it has. Where Office keeps the text in
  * less than the whole shape (an ellipse), the shape gets the size that gives the text its room. Returns whether it changed.
  */
 export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid: number, size: TextSize): boolean {
   const drawn = model.els.find((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
   const text = drawn?.text
-  if (!drawn || !text || text.autofit !== 'shape' || text.vert || (text.cols && text.cols.n > 1)) return false
+  if (!drawn || !text || text.autofit !== 'shape' || text.vert || (text.upright && acrossOf(drawn.box.rot).side) || (text.cols && text.cols.n > 1)) return false
   const { box } = drawn
   const good = (v: unknown): v is number => typeof v === 'number' && v > 0 && v < 1e6
   // (the size comes from the client: what is not a number is none)
@@ -165,8 +166,9 @@ export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid:
   const f = frameOf(xfrm)!
   const was = groups.map(heldBy)
   // on the slide, the middle moves away from the side that stays; said in the place the shape's groups give it
-  // (of a shape flipped vertically the text is upside down: its sides are the opposite ones)
-  const [hx, hy] = held(text).map((v) => (box.flipV ? 1 - v : v))
+  // (of a shape flipped vertically the text is upside down, as is text that stands in a shape on its head: its sides are
+  // the opposite ones of the shape)
+  const [hx, hy] = held(text).map((v) => ((text.upright ? acrossOf(box.rot).over : box.flipV) ? 1 - v : v))
   const [dx, dy] = at(turn(((box.rot ?? 0) * Math.PI) / 180), (0.5 - hx) * (w - box.w), (0.5 - hy) * (h - box.h))
   const m = groups.reduce<M2>((k, g) => mul(placing(xfrmOf(g)), k), [EMU_PER_PX ** -1, 0, 0, EMU_PER_PX ** -1])
   const det = m[0] * m[3] - m[1] * m[2]

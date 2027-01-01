@@ -4,10 +4,11 @@
  */
 import { hexToRgb, LUMA, rgbToHex } from '../color'
 import { parseColor } from '../draw/path'
+import { gradientDef } from '../draw/gradient'
 import type { Rgba, Stop } from '../draw/types'
 import { patternCover } from '../pattern'
 import type { PathFill } from './geometry'
-import type { Fill, PicFx } from './types'
+import type { Fill, Gradient, PicFx } from './types'
 
 /** a `lighten` or `darken` path: the color it is mixed with, and how much of it */
 const SHADES: Record<Exclude<PathFill, 'none'>, [to: number, k: number]> = {
@@ -34,17 +35,28 @@ export function patternMix(fg: string, bg: string, prst: string): string {
   return recolored(bg, (c) => c.map((v, i) => v + (over[i] - v) * k))
 }
 
+/** the gradients already made lighter or darker: a slide is drawn again at every key typed in it */
+const shades = new WeakMap<Gradient, Map<string, Gradient>>()
+
+function shaded(grad: Gradient, mode: string, shade: (c: string) => string): Gradient {
+  let of = shades.get(grad)
+  if (!of) shades.set(grad, (of = new Map()))
+  let out = of.get(mode)
+  if (!out) of.set(mode, (out = { ...grad, stops: grad.stops.map((s) => ({ ...s, c: shade(s.c) })) }))
+  return out
+}
+
 /** the fill of one path of a shape: the shape's, made lighter or darker as the path says (a picture stays as it is) */
 export function pathFill(fill: Fill, mode: PathFill | undefined): Fill {
   if (!mode || mode === 'none' || !Object.hasOwn(SHADES, mode)) return fill
   const [to, k] = SHADES[mode]
   const shade = (c: string) => recolored(c, (rgb) => rgb.map((v) => v + (to - v) * k))
   if (fill.t === 'solid') return { ...fill, c: shade(fill.c), ...(fill.patt ? { patt: { prst: fill.patt.prst, bg: shade(fill.patt.bg) } } : {}) }
-  if (fill.t === 'grad') return { ...fill, css: fill.css.replace(/#[0-9a-f]{6}\b|rgba\([\d.,]+\)/gi, shade) }
+  if (fill.t === 'grad') return { ...fill, grad: shaded(fill.grad, mode, shade) }
   return fill
 }
 
-/** the color stops of a gradient as the model writes it (`Fill`), each with its place */
+/** the color stops of a gradient of CSS (that of a cell or of a data bar), each with its place */
 export function gradStops(css: string): Stop[] {
   const stops: { at: number; color: Rgba }[] = []
   const re = /(#[0-9a-f]{3,8}|rgba?\([^)]*\))\s*(-?[\d.]+)?%?/gi
@@ -68,7 +80,7 @@ export interface SidePart {
 }
 
 /**
- * A rectangular gradient of a `w` × `h` box (`a:path path="rect"`), from the rectangle `rect` (`Fill`) out to the
+ * A rectangular gradient of a `w` × `h` box (`a:path path="rect"`), from the rectangle `rect` (`Gradient`) out to the
  * four sides: across the whole box from left to right first, then over it the parts towards the top and the bottom
  * (each drawn over what has its color along their edge: no seam shows between them)
  */
@@ -96,9 +108,8 @@ export function rectGradient(stops: Stop[], rect: [number, number, number, numbe
 /** the parts as an SVG picture that stretches over any box, of numbers and colors read as such and nothing else */
 export function rectGradientSvg(stops: Stop[], rect: [number, number, number, number]): string {
   const n = (v: number) => +v.toFixed(4)
-  const stop = ({ at, color: c }: Stop) => `<stop offset="${n(at)}" stop-color="rgb(${c.r},${c.g},${c.b})"${c.a < 1 ? ` stop-opacity="${n(c.a)}"` : ''}/>`
   const parts = rectGradient(stops, rect, 100, 100).map(({ points, line: [x0, y0, x1, y1], stops }, i) => {
-    return `<linearGradient id="g${i}" gradientUnits="userSpaceOnUse" x1="${n(x0)}" y1="${n(y0)}" x2="${n(x1)}" y2="${n(y1)}">${stops.map(stop).join('')}</linearGradient><path d="M${points.map((p) => p.map(n).join(' ')).join('L')}Z" fill="url(#g${i})"/>`
+    return `${gradientDef({ t: 'linear', x0, y0, x1, y1, stops }, `g${i}`)}<path d="M${points.map((p) => p.map(n).join(' ')).join('L')}Z" fill="url(#g${i})"/>`
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">${parts.join('')}</svg>`
 }

@@ -308,9 +308,9 @@ describe('slides drawn', () => {
   })
 
   test('a tiled picture is drawn as tiles of its own size, mirrored as asked; a pattern as its colors mixed', async () => {
-    // a PNG header of 20 × 10 pixels (only the size is read for the tiles)
+    // a PNG header of 20 × 10 pixels (only the size is read for the tiles) and no resolution: 72 dpi
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 20, 0, 0, 0, 10, 8, 2, 0, 0, 0])
-    const page = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 40, h: 20 }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 0, ty: 0, sx: 1, sy: 1, flip: 'x' } } }]), { fonts: book(), part: async () => png })
+    const page = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 40, h: 20 }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 0, ty: 0, sx: 0.75, sy: 0.75, flip: 'x' } } }]), { fonts: book(), part: async () => png })
     const images = flat(page.items).filter((i) => i.t === 'image')
     expect(images.length).toBe(4)
     const tiles = (((page.items[0] as Group).items[1] as Group).items[0] as Group).items[0] as Group
@@ -321,7 +321,7 @@ describe('slides drawn', () => {
       [-1, 0, 0, 1, 40, 10],
     ])
     // an offset far away is whole periods away: the same tiles, at once
-    const far = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 40, h: 20 }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 1e18, ty: -1e18, sx: 1, sy: 1 } } }]), { fonts: book(), part: async () => png })
+    const far = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 40, h: 20 }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 1e18, ty: -1e18, sx: 0.75, sy: 0.75 } } }]), { fonts: book(), part: async () => png })
     expect(flat(far.items).filter((i) => i.t === 'image').length).toBeLessThanOrEqual(9)
     const patt = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 40, h: 20 }, geom: 'rect', fill: { t: 'solid', c: '#000000', patt: { prst: 'pct25', bg: '#ffffff' } } }]), opts)
     expect((flat(patt.items)[1] as Path).fill).toEqual({ t: 'color', color: { r: 191, g: 191, b: 191, a: 1 } })
@@ -555,9 +555,9 @@ describe('PDF files: outline, links between pages, notes pages, a host\'s backen
 
 describe('what a file may ask for: names that are no names, tiles and shadows without end', () => {
   const slide = (els: SlideModel['els']): SlideModel => ({ index: 0, w: 400, h: 300, els })
-  // a PNG header of 1 × 1 pixels (only the size is read for the tiles)
+  // a PNG header of 1 × 1 pixels (only the size is read for the tiles) and no resolution: 72 dpi
   const dot = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0])
-  const tiled = (w: number, h: number, algn?: string): SlideEl => ({ t: 'shape', box: { x: 0, y: 0, w, h }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 0, ty: 0, sx: 1, sy: 1, ...(algn ? { algn } : {}) } } })
+  const tiled = (w: number, h: number, algn?: string): SlideEl => ({ t: 'shape', box: { x: 0, y: 0, w, h }, geom: 'rect', fill: { t: 'img', target: 'a.png', tile: true, tiling: { tx: 0, ty: 0, sx: 0.75, sy: 0.75, ...(algn ? { algn } : {}) } } })
   const images = (page: Page) => flat(page.items).filter((i): i is Extract<DrawItem, { t: 'image' }> => i.t === 'image')
   const STRETCHED = 'A tiled picture of too many tiles is stretched over its shape'
 

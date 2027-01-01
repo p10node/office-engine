@@ -247,6 +247,19 @@ function clipboard() {
   return { data, at: { setData: (k: string, v: string) => void data.set(k, v), getData: (k: string) => data.get(k) ?? '' } as unknown as DataTransfer }
 }
 
+test('letters with a gradient that are cut and pasted in their own text are one run with the letters beside them', async () => {
+  const grad = '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0"/></a:gradFill>'
+  for (const look of [grad, `<a:ln w="12700">${grad}</a:ln>`]) {
+    const d = await open(deck([[2, shape(2, para(run('ABCDEF', '', look), END))]]))
+    const e = await editing(d, 2)
+    const cut = clipboard()
+    expect(e.editor.copy({ a: { pa: '0', o: 2 }, f: { pa: '0', o: 4 } }, cut.at, true)).toBe(true)
+    expect(e.editor.pasteRich(e.select(0, 2), cut.at)).toBe(true)
+    // (each run has the whole of the gradient: as three it would begin anew in each)
+    expect(e.editor.paras[0].runs.map((r) => r.text)).toEqual(['ABCDEF'])
+  }
+})
+
 describe('equations are items of a text', () => {
   const box = async (...paras: string[]) => {
     const d = await open(deck([[2, shape(2, paras.join(''))]]))

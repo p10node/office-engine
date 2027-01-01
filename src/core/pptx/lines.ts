@@ -1,6 +1,7 @@
 /**
- * How a line of a slide (`a:ln`) is drawn: its dashes, caps and corners, its ends, which it stops short under, and
- * compound lines (`cmpd`): the lines of one outline side by side. The screen and the PDF draw from what is said here.
+ * How a line of a slide (`a:ln`) is drawn: where it lies about the outline, its dashes, caps and corners, its ends, which
+ * it stops short under, and compound lines (`cmpd`): the lines of one outline side by side. The screen and the PDF draw
+ * what `outlineInks` says.
  */
 import type { Seg } from '../draw/types'
 import { subpaths } from './geometry'
@@ -14,11 +15,17 @@ const COMPOUND: Record<string, [w: number, off: number][]> = Object.assign(Objec
   tri: [[1 / 6, 5 / 12], [1 / 3, 0], [1 / 6, -5 / 12]],
 })
 
+/** what the gradient of the line `s` of a `w` × `h` box spans: the box with the line on it, inside it or outside */
+export function lineArea(s: Stroke, w: number, h: number, place?: 'in' | 'out') {
+  const out = place === 'in' ? 0 : place === 'out' ? s.w : s.w / 2
+  return { x: -out, y: -out, w: w + 2 * out, h: h + 2 * out }
+}
+
 export const isCompound = (cmpd: string | undefined): boolean => !!cmpd && cmpd in COMPOUND
 
 type Pt = { x: number; y: number }
 
-/** an outline as polylines: curves in 16 steps */
+/** an outline as polylines: curves in 16 steps, longer ones in more (so that none is seen: less than 0.1 px off) */
 function flatten(d: Seg[]): { pts: Pt[]; closed: boolean }[] {
   const out: { pts: Pt[]; closed: boolean }[] = []
   let cur: { pts: Pt[]; closed: boolean } | undefined
@@ -32,8 +39,10 @@ function flatten(d: Seg[]): { pts: Pt[]; closed: boolean }[] {
     else if (s.k === 'L') add({ x: s.x, y: s.y })
     else if (s.k === 'C') {
       const a = cur.pts[cur.pts.length - 1]
-      for (let i = 1; i <= 16; i++) {
-        const t = i / 16
+      const long = Math.hypot(s.x1 - a.x, s.y1 - a.y) + Math.hypot(s.x2 - s.x1, s.y2 - s.y1) + Math.hypot(s.x - s.x2, s.y - s.y2)
+      const steps = Math.min(128, Math.max(16, Math.ceil(1.5 * Math.sqrt(long)))) || 16
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps
         const u = 1 - t
         add({ x: u * u * u * a.x + 3 * u * u * t * s.x1 + 3 * u * t * t * s.x2 + t * t * t * s.x, y: u * u * u * a.y + 3 * u * u * t * s.y1 + 3 * u * t * t * s.y2 + t * t * t * s.y })
       }
@@ -73,6 +82,147 @@ export function compoundLines(d: Seg[], w: number, cmpd: string): { d: Seg[]; w:
   return (COMPOUND[cmpd] ?? []).map(([k, off]) => ({ d: parts.flatMap((p) => moved(p, off * w)), w: k * w }))
 }
 
+/** subpaths past which an outline is not moved: which of them lie in another is asked for each two */
+const MAX_MOVED = 64
+
+/** how far a pointed corner of a moved outline goes, in parts of the way it is moved */
+const MOST_POINTED = 10
+
+/**
+ * A closed polyline whose sides are moved `off` px to their left (of the way it runs, y down), its corners as sharp as
+ * they were: undefined where nothing is left of it. A side that would run backwards, as one of a short edge or of a
+ * tight curve does, is left out, and the two beside it meet.
+ */
+function shifted(pts: Pt[], off: number): Pt[] | undefined {
+  const n = pts.length
+  const dir = pts.map((p, i) => {
+    const q = pts[(i + 1) % n]
+    const len = Math.hypot(q.x - p.x, q.y - p.y) || 1
+    return { x: (q.x - p.x) / len, y: (q.y - p.y) / len }
+  })
+  const [prev, next] = [pts.map((_, i) => (i + n - 1) % n), pts.map((_, i) => (i + 1) % n)]
+  /** where the moved sides `i` and `j` meet */
+  const meet = (i: number, j: number): Pt => {
+    const [u, v, a, b] = [dir[i], dir[j], pts[i], pts[j]]
+    const p = { x: a.x + u.y * off, y: a.y - u.x * off }
+    const q = { x: b.x + v.y * off, y: b.y - v.x * off }
+    const cross = u.x * v.y - u.y * v.x
+    if (Math.abs(cross) < 1e-9) return q
+    const k = ((q.x - p.x) * v.y - (q.y - p.y) * v.x) / cross
+    return { x: p.x + u.x * k, y: p.y + u.y * k }
+  }
+  const at = pts.map((_, i) => meet(prev[i], i))
+  let left = n
+  let last = 0
+  const gone = new Uint8Array(n)
+  // (each side is looked at again only when one beside it goes)
+  const ask = pts.map((_, i) => i)
+  while (ask.length) {
+    const i = ask.pop()!
+    if (gone[i]) continue
+    const j = next[i]
+    if ((at[j].x - at[i].x) * dir[i].x + (at[j].y - at[i].y) * dir[i].y >= -1e-9) continue
+    if (--left < 3) return undefined
+    gone[i] = 1
+    const h = prev[i]
+    next[h] = j
+    prev[j] = h
+    at[j] = meet(h, j)
+    ask.push(h, j)
+    last = j
+  }
+  const out: Pt[] = []
+  while (gone[last]) last = next[last]
+  // (it begins where it began, for the dashes)
+  let first = last
+  for (let i = next[last]; i !== last; i = next[i]) if (i < first) first = i
+  for (let i = first, k = 0; k < left; i = next[i], k++) {
+    const [a, p, b] = [dir[prev[i]], at[i], dir[i]]
+    const corner = pts[i]
+    const far = Math.hypot(p.x - corner.x, p.y - corner.y)
+    // (a corner that points out of the outline, very sharp: cut)
+    if (far > MOST_POINTED * Math.abs(off) && (a.x * b.y - a.y * b.x) * off > 0) out.push({ x: corner.x + a.y * off, y: corner.y - a.x * off }, { x: corner.x + b.y * off, y: corner.y - b.x * off })
+    else out.push(p)
+  }
+  return out
+}
+
+const areaOf = (pts: Pt[]) => pts.reduce((a, p, i) => a + p.x * pts[(i + 1) % pts.length].y - pts[(i + 1) % pts.length].x * p.y, 0) / 2
+
+function holds(pts: Pt[], p: Pt): boolean {
+  let inside = false
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const [a, b] = [pts[i], pts[j]]
+    if (a.y > p.y !== b.y > p.y && p.x < a.x + ((p.y - a.y) / (b.y - a.y)) * (b.x - a.x)) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * The outline `d` moved `off` px into what it encloses, or out of it. Of a shape with a hole the hole's edge moves the
+ * other way. What is open encloses nothing, and stays. `full`: the parts too narrow to be moved so far in, with the holes
+ * in them.
+ */
+export function movedOutline(d: Seg[], off: number, place: 'in' | 'out'): { d: Seg[]; full: Seg[] } {
+  const parts = flatten(d)
+  const out = { d: [] as Seg[], full: [] as Seg[] }
+  if (parts.length > MAX_MOVED || !(off > 0)) return { ...out, d }
+  const all = parts.map(({ pts, closed }) => {
+    const area = closed && pts.length > 2 ? areaOf(pts) : 0
+    // (one with nothing in it is a line)
+    if (Math.abs(area) < 1e-6) return { pts, closed, now: pts, around: [] }
+    const around = parts.filter((o) => o.pts !== pts && o.closed && holds(o.pts, pts[0])).map((o) => parts.indexOf(o))
+    const grows = (place === 'out') === (around.length % 2 === 0)
+    // (run clockwise on the screen, the outside is on the left)
+    const now = shifted(pts, area > 0 === grows ? off : -off)
+    return { pts, closed, now: now ?? (grows ? pts : undefined), around }
+  })
+  const add = (to: Seg[], pts: Pt[], closed: boolean) => {
+    pts.forEach((p, i) => to.push({ k: i ? 'L' : 'M', ...p }))
+    if (closed) to.push({ k: 'Z' })
+  }
+  const narrow = (p: (typeof all)[number]) => place === 'in' && !p.now
+  for (const p of all) {
+    if (narrow(p) || p.around.some((i) => narrow(all[i]))) add(out.full, p.pts, true)
+    // (else a hole that is closed by what grows into it)
+    else if (p.now) add(out.d, p.now, p.closed)
+  }
+  return out
+}
+
+/** one thing an outline is drawn by: a path stroked as `line` says, or, without it, filled */
+export interface Ink {
+  d: Seg[]
+  rule?: 'evenodd'
+  line?: LineStyle & { w: number }
+}
+
+/** how far (px) the line around a picture lies over its edge: beside one another, both soft at the edge, they let the slide through between them */
+const OVER = 1
+
+/**
+ * All that is drawn of the line `s` along `d`. `place`: it lies inside the outline (`algn="in"`) or, around a picture,
+ * outside of it, as PowerPoint draws them: along the outline moved by half its width with its corners kept, which
+ * themselves are then as round, or pointed, as the line's are. `head`, `tail`: the path is the one with that end.
+ */
+export function outlineInks(d: Seg[], s: Stroke, { place, head, tail }: { place?: 'in' | 'out'; head?: boolean; tail?: boolean } = {}): Ink[] {
+  const over = place === 'out' ? Math.min(OVER, s.w / 4) : 0
+  const w = s.w + over
+  const { d: along, full } = place ? movedOutline(d, (s.w - over) / 2, place) : { d, full: [] }
+  const ended = (head && s.head) || (tail && s.tail)
+  const { line, heads } = ended ? withEnds(along, { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined }) : { line: along, heads: [] }
+  const lines = !line.length ? [] : isCompound(s.cmpd) ? compoundLines(line, w, s.cmpd!) : [{ d: line, w }]
+  return [
+    // (a line wider than there is room for in the shape covers it)
+    ...(full.length ? [{ d: full, rule: 'evenodd' as const }] : []),
+    ...lines.map((l) => ({ d: l.d, line: { w: l.w, ...lineStyle(s, l.w) } })),
+    ...heads.map((h): Ink => (h.open ? { d: h.d, line: { w: s.w, cap: 'round', join: 'miter', miter: 10 } } : { d: h.d })),
+  ]
+}
+
+/** whether `outlineInks` is the path itself, stroked: nothing more need be asked */
+export const plainOutline = (s: Stroke, place?: 'in' | 'out', head?: boolean, tail?: boolean): boolean => !place && !isCompound(s.cmpd) && !(head && s.head) && !(tail && s.tail)
+
 export const pathData = (d: Seg[]): string =>
   d.map((s) => (s.k === 'Z' ? 'Z' : s.k === 'C' ? `C${[s.x1, s.y1, s.x2, s.y2, s.x, s.y].map((v) => +v.toFixed(2)).join(' ')}` : `${s.k}${+s.x.toFixed(2)} ${+s.y.toFixed(2)}`)).join(' ')
 
@@ -104,10 +254,12 @@ export function lineStyle(s: Stroke, width = s.w, join: 'miter' | 'round' = 'rou
 }
 
 const END_SIZE: Record<EndSize, number> = { sm: 2, med: 3, lg: 5 }
+/** an open arrow's, from edge to edge of its strokes (measured in PowerPoint) */
+const OPEN_SIZE: Record<EndSize, number> = { sm: 3.5, med: 4.5, lg: 6 }
 
 /**
  * A line end at (x, y) pointing along (ux, uy), sized as PowerPoint sizes them (2, 3 or 5 times the line's width, a
- * width under 2 pt counted as 2 pt): its outline, whether it is stroked (an open arrow), how far the line stops short
+ * width under 2 pt counted as 2 pt; an open arrow 3.5, 4.5 or 6 times): its outline, whether it is stroked (an open arrow), how far the line stops short
  * of its end under it, and how long it is behind that end
  */
 export function lineEnd(kind: string, x: number, y: number, ux: number, uy: number, lineW: number, w?: EndSize, len?: EndSize): { d: Seg[]; open?: boolean; inset: number; length: number } | null {
@@ -137,8 +289,13 @@ export function lineEnd(kind: string, x: number, y: number, ux: number, uy: numb
       d.push({ k: 'Z' })
       return { d, inset: 0, length: a }
     }
-    case 'arrow':
-      return { d: [{ k: 'M', ...p(-l, hw) }, { k: 'L', ...p(0, 0) }, { k: 'L', ...p(-l, -hw) }], open: true, inset: lineW / 2, length: l }
+    case 'arrow': {
+      // two strokes as wide as the line, round at the back; the point they meet in, not their middle, is the line's end
+      const half = (base * (OPEN_SIZE[w ?? 'med'] - 1)) / 2
+      const long = base * (OPEN_SIZE[len ?? 'med'] - 1.5)
+      const back = (lineW / 2) * (Math.hypot(half, long) / half)
+      return { d: [{ k: 'M', ...p(-back - long, half) }, { k: 'L', ...p(-back, 0) }, { k: 'L', ...p(-back - long, -half) }], open: true, inset: back, length: back + long }
+    }
     default:
       return null
   }

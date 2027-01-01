@@ -15,7 +15,7 @@ import {
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation } from './parser'
-import { throughGroup } from './group'
+import { onSide, throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
 import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
@@ -246,8 +246,7 @@ function groupable(node: RNode): Box | undefined {
 /** the rectangle a group takes for its children: a child turned nearer to a quarter turn than not counts as turned by one */
 function groupFrame(boxes: Box[]) {
   const sides = boxes.map((b) => {
-    const t = (((b.rot ?? 0) % 180) + 180) % 180
-    const [w, h] = t >= 45 && t < 135 ? [b.h, b.w] : [b.w, b.h]
+    const [w, h] = onSide(b.rot) ? [b.h, b.w] : [b.w, b.h]
     return { l: b.x + (b.w - w) / 2, t: b.y + (b.h - h) / 2, r: b.x + (b.w + w) / 2, b: b.y + (b.h + h) / 2 }
   })
   const x = Math.round(Math.min(...sides.map((s) => s.l)))
@@ -1350,14 +1349,14 @@ const holderOf = (ph: RNode): Placeholder => ({ type: getAttr(ph, 'type'), idx: 
 const FOOTERS = ['dt', 'ftr', 'sldNum']
 
 /** the placeholders a layout has, with their names */
-async function layoutHolders(pres: PptxPresentation, layoutPath: string | undefined): Promise<(Placeholder & { name?: string })[]> {
+async function layoutHolders(pres: PptxPresentation, layoutPath: string | undefined): Promise<(Placeholder & { name?: string; box?: Box })[]> {
   if (!layoutPath || !pres.pkg.has(layoutPath)) return []
   const nodes = parseRaw(await pres.pkg.text(layoutPath))
   const tree = kidOf(kidOf(rootEl(nodes), 'cSld'), 'spTree')
   return kidsOf(tree, 'sp').flatMap((sp) => {
     const ph = phElement(sp)
     const nv = kidOf(kidOf(sp, 'nvSpPr'), 'cNvPr')
-    return ph ? [{ ...holderOf(ph), name: nv && getAttr(nv, 'name') }] : []
+    return ph ? [{ ...holderOf(ph), name: nv && getAttr(nv, 'name'), box: emuBox(sp) }] : []
   })
 }
 
@@ -1552,10 +1551,10 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
+    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), box: emuBox(all[0]), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
   })
   const places = await layoutHolders(pres, layout)
-  matchHolders(slide, places).forEach((to, i) => (slide[i].to = to))
+  matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))
   const free = places.filter((f) => !slide.some((s) => s.to === f))
   // (the frames the pictures are in, before the layout is another)
   for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
@@ -1570,7 +1569,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
         setAttr(ph, 'type', s.to.type)
         setAttr(ph, 'idx', s.to.idx)
       }
-    } else if (s.all.every(emptyShape)) {
+    } else if (s.empty) {
       let noted = pres.deleted.get(path)
       if (!noted) pres.deleted.set(path, (noted = new Set()))
       noteDeleted(s.top, (prefixes ??= relPrefixes(before)), rels, noted)

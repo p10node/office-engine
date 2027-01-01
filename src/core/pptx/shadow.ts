@@ -8,10 +8,16 @@ import { multiply } from '../draw/path'
 import type { ImageData, Matrix, Rgba } from '../draw/types'
 import { crc32 } from '../zipwrite'
 import { ALIGN } from './picfill'
-import type { Box, Shadow } from './types'
+import { patternMix } from './paint'
+import { parseColor } from '../draw/path'
+import type { Box, Shadow, TCell } from './types'
 
 /** whether a shadow is its shape scaled or slanted, not only moved */
 export const slanted = (sh: Shadow): boolean => (sh.sx ?? 1) !== 1 || (sh.sy ?? 1) !== 1 || !!sh.kx || !!sh.ky
+
+/** whether nothing is seen through any cell of a table: as a whole it casts the shadow, not each cell, line and letter */
+export const solidTable = (rows: { cells: TCell[] }[]): boolean =>
+  rows.length > 0 && rows.every((r) => r.cells.every(({ hidden, fill }) => hidden || (fill?.t === 'solid' && parseColor(fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c)?.a === 1)))
 
 /**
  * Where an outer shadow is, for a point of its shape, both in the box's own space (before the box's turn): scaled and

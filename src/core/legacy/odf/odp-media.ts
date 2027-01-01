@@ -1,5 +1,6 @@
 /** Images of an OpenDocument package for the PPTX: their type from their bytes, natural size, unique names. */
 import { pictureInfo, pictureType, printedSize } from '../../picture'
+import { tileUnit } from '../../pptx/picfill'
 import type { ONode, OdfPackage } from './common'
 
 /** image type from the first bytes: png, jpeg, gif, bmp, webp, svg, emf, wmf, tiff (others: undefined) */
@@ -8,12 +9,15 @@ export const sniffImage = (b: Uint8Array): string | undefined => {
   return type === 'heic' || type === 'avif' ? undefined : type
 }
 
-/** the natural size of an image in points (its pixels, as stored, at its resolution, 96 dpi when it has none) */
-export function naturalSize(b: Uint8Array): { w: number; h: number } | undefined {
+/**
+ * the natural size of an image in points (its pixels, as stored, at its resolution, 96 dpi when it has none), and how
+ * much of the tile PowerPoint makes of it that is
+ */
+export function naturalSize(b: Uint8Array): { w: number; h: number; ofTile: number } | undefined {
   const info = pictureInfo(b)
   if (!info || !(info.w > 0 && info.h > 0)) return undefined
   const { w, h } = printedSize(info, false)
-  return { w: w * 0.75, h: h * 0.75 }
+  return { w: w * 0.75, h: h * 0.75, ofTile: w / tileUnit(info).w }
 }
 
 export interface MediaFile {
@@ -22,6 +26,7 @@ export interface MediaFile {
   type: string
   w?: number
   h?: number
+  ofTile?: number
 }
 
 /** the images copied into ppt/media, once each */

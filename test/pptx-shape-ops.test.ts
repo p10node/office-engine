@@ -203,6 +203,29 @@ describe('group and ungroup (#383)', () => {
     expect(await partOfSave((await engine.call('save', [])) as Blob)).toContain('spid="20"')
   })
 
+  test('a turned shape in a group stretched one way has the size PowerPoint gives it, before and after Ungroup (#1649)', async () => {
+    // (twice as wide and half as high as its children's space; PowerPoint: the scales as they are, exchanged from 45° to 135°)
+    const stretched = (deg: number, inner = el(23, 100, 200, 60, 200, ` rot="${deg * 60000}"`)) =>
+      `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${50 * EMU}" y="${60 * EMU}"/><a:ext cx="${400 * EMU}" cy="${200 * EMU}"/><a:chOff x="0" y="0"/><a:chExt cx="${200 * EMU}" cy="${400 * EMU}"/></a:xfrm></p:grpSpPr>${inner}</p:grpSp>`
+    const asIs = [120, 100]
+    const exchanged = [30, 400]
+    for (const [deg, size] of [[0, asIs], [30, asIs], [44.9, asIs], [45, exchanged], [60, exchanged], [90, exchanged], [134.9, exchanged], [135, asIs], [210, asIs], [240, exchanged], [315, asIs], [-60, exchanged]] as [number, number[]][]) {
+      const d = await open(stretched(deg))
+      const before = (await d.model()).els[0].box
+      expect([deg, ...[before.w, before.h].map((v) => Math.round(v * 100) / 100)]).toEqual([deg, ...size])
+      // (its middle goes where the group puts it, whatever its turn: (130, 300) of the group's space)
+      expect(before.x + before.w / 2).toBeCloseTo(310, 6)
+      expect(before.y + before.h / 2).toBeCloseTo(210, 6)
+      const after = await d.run({ op: 'ungroup', top: 20 })
+      expect([after.els[0].box.w, after.els[0].box.h].map((v) => Math.round(v * 100) / 100)).toEqual(size)
+      expect(await d.saved()).toContain(`<a:ext cx="${size[0] * EMU}" cy="${size[1] * EMU}"/>`)
+    }
+    // one group in another: each scales what it holds by the turn that has there (30° in the inner, 60° once that turned it)
+    const inner = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="21" name="In"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="${100 * EMU}" cy="${100 * EMU}"/><a:chOff x="0" y="0"/><a:chExt cx="${100 * EMU}" cy="${200 * EMU}"/></a:xfrm></p:grpSpPr>${el(23, 10, 10, 40, 40, ' rot="1800000"')}</p:grpSp>`
+    const { box } = (await (await open(stretched(0, inner))).model()).els[0]
+    expect([box.w, box.h, box.rot].map((v) => Math.round(v! * 100) / 100)).toEqual([20, 40, 60])
+  })
+
   test('in a room a group made while another moves one of its shapes ends alike in both copies, and Undo takes it apart', async () => {
     const r = await room(FLAT)
     await Promise.all([

@@ -86,7 +86,7 @@ export class OdpConverter {
       nextField: () => ++this.fieldCount,
       image: async (el) => {
         const f = await media.get(el)
-        return f ? { rid: part.rel('image', '../media/' + f.name), ext: f.type, w: f.w, h: f.h } : undefined
+        return f ? { rid: part.rel('image', '../media/' + f.name), ext: f.type, w: f.w, h: f.h, ofTile: f.ofTile } : undefined
       },
       isChart: (object) => this.pkg.isChart(object),
       lost: () => void (this.pkg.lostObjects = true),

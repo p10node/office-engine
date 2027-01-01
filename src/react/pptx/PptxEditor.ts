@@ -2,8 +2,9 @@ import { cssFont } from '../../core/fonts'
 import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
-import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
+import { acrossOf } from '../../core/pptx/direction'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import type { Gradient, ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
 import { Behind } from '../common/behind'
@@ -178,7 +179,21 @@ export function shapeText(st: PptxFormat, run: (op: TextOp) => void): TextComman
   }
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
+/** the gradients of the texts being edited, each once: only runs that hold the same object are joined (`sameRecord`) */
+const grads = new Map<string, Gradient>()
+
+/** the one object for all gradients that say what `g` says */
+function oneGrad(g: Gradient | undefined): Gradient | undefined {
+  if (!g) return undefined
+  const key = JSON.stringify(g)
+  const had = grads.get(key)
+  if (had) return had
+  if (grads.size >= 200) grads.clear()
+  grads.set(key, g)
+  return g
+}
+
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -1066,7 +1081,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   pasteRich(sel: Sel, data: DataTransfer): boolean {
     const clip = data.getData(CLIP)
-    const read = clip ? (JSON.parse(clip) as Copied) : undefined
+    const read = clip ? (JSON.parse(clip, (k, v) => (k === 'grad' ? oneGrad(v) : v)) as Copied) : undefined
     // (the paragraphs' properties, fields and equations are told by where they are in this text: another has none of them)
     const own = read?.of === this.clip ? read : undefined
     const html = own ? '' : data.getData('text/html')
@@ -1324,7 +1339,8 @@ export class PptxEditor implements RichHost<EPara> {
         const p = paras[i]
         if (!p) return
         const above = spaceAbove(p, i)
-        Object.assign(el.style, { [columned ? 'marginBlockStart' : 'paddingBlockStart']: above ? `${above}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        const { down, lead } = lineShift(p, i)
+        Object.assign(el.style, { paddingBlockStart: '', marginBlockStart: lead ? `${lead}px` : '', ...(above ? { [columned ? 'marginBlockStart' : 'paddingBlockStart']: `${above}px` } : {}), position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean
@@ -1349,6 +1365,8 @@ export class PptxEditor implements RichHost<EPara> {
   private textSize(): TextSize | undefined {
     const { body } = this
     if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
+    const shape = this.shape?.(this.slide, this.sid)
+    if (body.upright && acrossOf(shape?.box.rot).side) return undefined
     if (this.paras === this.first?.paras) return this.first.size
     const box = this.input.root?.closest<HTMLElement>('.de-txt')
     if (!box?.isConnected || !box.parentElement) return undefined
@@ -1361,7 +1379,6 @@ export class PptxEditor implements RichHost<EPara> {
       const { width, height } = getComputedStyle(copy)
       return { w: parseFloat(width), h: parseFloat(height) }
     }
-    const shape = this.shape?.(this.slide, this.sid)
     let size: TextSize & { h: number }
     if (!body.wrap) size = measure(0, 0)
     else {

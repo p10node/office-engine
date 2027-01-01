@@ -3,7 +3,7 @@
  * PDF draw the same. Nothing here reads a file (drawings.ts does), so the view carries no reader.
  */
 import { geomPaths } from '../pptx/geometry'
-import { throughGroup } from '../pptx/group'
+import { onSide, throughGroup } from '../pptx/group'
 import type { Box, SlideEl } from '../pptx/types'
 import type { SheetDrawing } from './drawings'
 
@@ -13,9 +13,7 @@ import type { SheetDrawing } from './drawings'
  * unturned box), so the unturned one is that again.
  */
 export function unturned(rot: number | undefined, w: number, h: number): { x: number; y: number; w: number; h: number } {
-  const turn = (((rot ?? 0) % 360) + 360) % 360
-  const swapped = (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315)
-  return swapped ? { x: (w - h) / 2, y: (h - w) / 2, w: h, h: w } : { x: 0, y: 0, w, h }
+  return onSide(rot) ? { x: (w - h) / 2, y: (h - w) / 2, w: h, h: w } : { x: 0, y: 0, w, h }
 }
 
 /** whether a line along a row or a column is on one that is hidden: it goes with it */

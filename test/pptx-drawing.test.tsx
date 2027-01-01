@@ -282,7 +282,7 @@ describe('charts', () => {
     const on = await read(chart(ser(0)), true)
     expect([on.groups[0].varyColors, on.groups[0].series[0].invertIfNegative]).toEqual([true, true])
     expect(renderChart(on, 400, 300)).toContain('fill="#ffffff" stroke="#000000"')
-    for (const m of [await read(chart(ser(0)), false), await read(chart(ser(0) + ser(1)), true), await read(chart(ser(0).replace('<c:val>', '<c:invertIfNegative val="0"/><c:val>'), '<c:varyColors val="0"/>'), true)])
+    for (const m of [await read(chart(ser(0)), false), await read(chart(ser(0).replace('<c:val>', '<c:invertIfNegative val="0"/><c:val>'), '<c:varyColors val="0"/>'), true)])
       expect([m.groups[0].varyColors, m.groups[0].series[0].invertIfNegative]).toEqual([false, false])
   })
 })

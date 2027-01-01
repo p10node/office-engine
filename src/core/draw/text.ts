@@ -37,6 +37,8 @@ export interface RunStyle {
   highlight?: Rgba
   /** an outline of the characters; with `hollow` it is all that is drawn of them */
   outline?: { color: Rgba; width: number }
+  /** a gradient the outline is drawn with, over the same box as `gradient` */
+  outlineGradient?: RunStyle['gradient']
   hollow?: boolean
   /** a gradient over the characters, spanning the box it is given: that of the run's part of a line */
   gradient?: (box: { x: number; y: number; w: number; h: number }) => Extract<Paint, { t: 'linear' | 'radial' }> | null
@@ -102,6 +104,17 @@ export interface LayoutOptions {
    * left (without it, every such line starts at the left)
    */
   spill?: boolean
+  /**
+   * what a line's height differs from a single one (1.2 of the size) is all above its text, as PowerPoint has it, not half
+   * of it below (as CSS); `first`: what the first line of all has above it besides, for a line `mult` single ones high, in
+   * shares of its size
+   */
+  leading?: { first: (mult: number) => number }
+  /**
+   * the lines are drawn turned by 90° (vertical text), with letters that stand in it: all (`all`: stacked, `gap` more
+   * above each in shares of the size) or those East Asian text has upright (`mixed`)
+   */
+  standing?: { letters: 'all' | 'mixed'; gap?: number }
   /** told of text set in Helvetica: no font file serves it, and the font book has no platform measurer */
   onMissing?: (font: string) => void
 }
@@ -135,6 +148,10 @@ interface Measured {
   adv: Float64Array
   /** 1 where a cluster starts: a line is never broken inside one (a character of two UTF-16 units, a letter and its marks) */
   starts: Uint8Array
+  /**
+   * the letters that stand in turned lines, by where their cluster starts: how wide each is, its height along the line and
+   * what is left free before it */
+  standing?: Map<number, { w: number; h: number; gap: number }>
   ascent: number
   descent: number
   br?: boolean
@@ -249,6 +266,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
     ascent = STD_ASCENT * size
     descent = STD_DESCENT * size
   }
+  const standing = opts.standing && stand(text, adv, starts, opts.standing, size, ascent + descent)
   if (st.lineSize) (ascent *= st.lineSize / st.size), (descent *= st.lineSize / st.size)
   if (st.spacing) {
     // (after the last glyph of each cluster; none after a character that is not drawn)
@@ -260,7 +278,30 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(lvl !== undefined ? { lvl } : {}) }
+  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }
+}
+
+/** letters that lie on their side in vertical East Asian text though they are of it: brackets, dashes, halfwidth forms */
+const LIES = /[\u3008-\u3011\u3014-\u301F\u3030\u30A0\u30FC\uFE59-\uFE5E\uFF08\uFF09\uFF0D\uFF1A-\uFF1E\uFF3B\uFF3D\uFF3F\uFF5B-\uFFDF\uFFE3\uFFE8-\uFFEF]/
+/** those that stand (UAX #50, by its blocks) */
+const stands = (cp: number, c: string) => ((cp >= 0x1100 && cp <= 0x11ff) || isCjk(cp) || (cp >= 0xa000 && cp <= 0xa4cf) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0x1f000 && cp <= 0x1faff)) && !LIES.test(c)
+
+/** gives each letter of `text` that stands in a turned line the height it takes along it: an ideograph its size, another its font's */
+function stand(text: string, adv: Float64Array, starts: Uint8Array, how: NonNullable<LayoutOptions['standing']>, size: number, height: number): NonNullable<Measured['standing']> {
+  const out: NonNullable<Measured['standing']> = new Map()
+  for (let i = 0; i < text.length; i++) {
+    if (!starts[i] || /[\t\n\r\v]/.test(text[i])) continue
+    const cp = text.codePointAt(i)!
+    const own = stands(cp, text[i])
+    if (isHidden(cp) || !(own || how.letters === 'all')) continue
+    let w = adv[i]
+    for (let k = i + 1; k < text.length && !starts[k]; k++) (w += adv[k]), (adv[k] = 0)
+    const h = own || isCjk(cp) ? size : height
+    const gap = (how.gap ?? 0) * size
+    out.set(i, { w, h, gap })
+    adv[i] = h + gap
+  }
+  return out
 }
 
 function orderOf(clusters: number[]): 'asc' | 'desc' | null {
@@ -338,6 +379,8 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
   const laidLines: NonNullable<LaidOut['lines']> = []
   let y = 0
   let widest = 0
+  /** what stands above the first line of all when a line of text of `size` px is `height` px high */
+  const lead = (height: number, size: number) => (opts.leading && !laidLines.length && size > 0 ? opts.leading.first(height / (size * 1.2)) * size : 0)
   for (const p of paras) {
     y += p.before
     const rtl = !!p.rtl
@@ -364,7 +407,9 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
-      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length })
+      const top = y
+      y += lead(h, p.emptySize)
+      laidLines.push({ top, bottom: y + h, start: items.length, end: items.length })
       y += h + p.after
       continue
     }
@@ -376,21 +421,29 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       // centres an inline box's glyphs in its line-height
       let above = 0
       let below = 0
-      forEach(runs, line, (r) => {
-        const lh = p.linePx ?? (r.style.lineSize ?? r.size) * (p.lineMult ?? 1.2)
-        const half = (lh - (r.ascent + r.descent)) / 2
-        above = Math.max(above, r.ascent + half + r.rise)
-        below = Math.max(below, r.descent + half - r.rise)
-      })
+      let size = 0
+      const holds = (r: Measured) => {
+        const own = r.style.lineSize ?? r.size
+        const lh = p.linePx ?? own * (p.lineMult ?? 1.2)
+        const under = r.descent + ((opts.leading ? own * 1.2 : lh) - (r.ascent + r.descent)) / 2
+        above = Math.max(above, lh - under + r.rise)
+        below = Math.max(below, under - r.rise)
+        size = Math.max(size, own)
+      }
+      forEach(runs, line, holds)
       // (the bullet has no part in it, however large it is; but one before nothing but a break stands on a line of text)
       if (li === 0 && bullet && !above && !below) {
-        const size = runs[line.from.run]?.size ?? p.emptySize
+        size = runs[line.from.run]?.size ?? p.emptySize
         const lh = p.linePx ?? size * (p.lineMult ?? 1.2)
-        above = (lh + ((bullet.ascent - bullet.descent) * size) / bullet.size) / 2
-        below = lh - above
+        below = ((opts.leading ? size * 1.2 : lh) - ((bullet.ascent - bullet.descent) * size) / bullet.size) / 2
+        above = lh - below
       }
       // a line of nothing but a break: as high as an empty paragraph
-      if (!above && !below) above = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
+      if (!above && !below) {
+        size = p.linePx === undefined ? p.emptySize : (runs[line.from.run]?.size ?? p.emptySize)
+        above = p.linePx ?? size * (p.lineMult ?? 1.2)
+      }
+      y += lead(above + below, size)
       const baseline = y + above
       const room = Math.max(0, width - marR - (li === 0 ? firstX : p.marL))
       const extra = Math.max(0, room - line.width)
@@ -622,10 +675,40 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
 
 /** draws `r.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
 function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: { stretch: number; spaces: number }): number {
-  const st = r.style
   const mark = items.length
-  const y = baseline - r.rise
-  const startX = x
+  const end = r.standing ? standingGlyphs(items, r, a, b, x, baseline - r.rise, just) : glyphs(items, r, a, b, x, baseline - r.rise, just)
+  decorate(items, mark, r, x, baseline - r.rise, end - x)
+  return end
+}
+
+/** marks that stand in the lower left of their square across, and in the upper right of it in vertical text */
+const HANGS = /[\u3001\u3002\uFF0C\uFF0E]/
+
+/** the same for a run with letters that stand in turned lines: each is turned back about the middle of its place */
+function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+  // (what is between the line's middle and the baseline, of a letter on its side and of one that stands)
+  const middle = (r.ascent - r.descent) / 2
+  for (let i = a; i < b; ) {
+    const own = r.standing!.get(i)
+    let to = i + 1
+    while (to < b && (own ? !r.starts[to] : !r.standing!.has(to))) to++
+    if (!own) x = glyphs(items, r, i, to, x, y, just)
+    else {
+      const letter: DrawItem[] = []
+      const off = HANGS.test(r.text[i]) ? 0.58 * r.size : 0
+      glyphs(letter, r, i, to, off - own.w / 2, middle - off, { stretch: 0, spaces: 0 })
+      if (letter.length) items.push({ t: 'group', transform: [0, -1, 1, 0, x + own.gap + own.h / 2, y - middle], items: letter })
+      x += r.adv[i]
+      if (just.spaces > 0 && r.text[i] === ' ') (x += just.stretch), just.spaces--
+    }
+    i = to
+  }
+  return x
+}
+
+/** draws the glyphs of `r.text[a, b)` from the pen at `x` on `y`; returns where the pen ends */
+function glyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+  const st = r.style
   // the pieces in the line: they follow one another through the text, so the first is found by halving
   let lo = 0
   let hi = r.pieces.length
@@ -694,7 +777,24 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
       })
     }
   }
-  const w = x - startX
+  return x
+}
+
+/** draws the texts of `items`, from `mark` on, in the gradients of their run, which go over `box` */
+function paintOver(items: DrawItem[], mark: number, st: RunStyle, box: { x: number; y: number; w: number; h: number }) {
+  const paint = !st.hollow && st.gradient?.(box)
+  const edge = st.outline && st.outlineGradient?.(box)
+  for (let i = mark; i < items.length; i++) {
+    const it = items[i]
+    if (it.t === 'text') items[i] = { ...it, ...(paint ? { paint } : {}), ...(edge && it.outline ? { outline: { ...it.outline, paint: edge } } : {}) }
+    // (a letter that stands in a turned line, see `standingGlyphs`: the box as that letter has it)
+    else if (it.t === 'group' && it.transform) paintOver(it.items, 0, st, { x: it.transform[5] - box.y - box.h, y: box.x - it.transform[4], w: box.h, h: box.w })
+  }
+}
+
+/** what goes with the glyphs `items[mark…]` of a run drawn from `startX`, `w` wide: highlight, gradient, lines and links */
+function decorate(items: DrawItem[], mark: number, r: Measured, startX: number, y: number, w: number) {
+  const st = r.style
   if (w > 0) {
     const top = y - r.ascent
     const h = r.ascent + r.descent
@@ -702,14 +802,12 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (st.highlight) items.splice(mark, 0, { t: 'path', d: rectPath(startX, top, w, h), fill: { t: 'color', color: st.highlight } })
     // the lines a browser draws: under the baseline by a tenth of the size, through it at a third
     const thick = Math.max(0.5, r.size / 15)
-    const paint = !st.hollow && st.gradient?.({ x: startX, y: top, w, h })
-    if (paint) for (let i = mark; i < items.length; i++) if (items[i].t === 'text') items[i] = { ...(items[i] as Extract<DrawItem, { t: 'text' }>), paint }
+    if (st.gradient || (st.outline && st.outlineGradient)) paintOver(items, mark, st, { x: startX, y: top, w, h })
     if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
     if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
     else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
-  return x
 }
 
 /** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */

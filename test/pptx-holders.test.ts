@@ -30,24 +30,41 @@ const LAYOUTS: Record<string, string[]> = {
 
 describe('which place each shape takes', () => {
   // the shapes as `placeholder/what it holds`, and for each the place it takes in the layout
-  const cases: [string, string, string[], (string | undefined)[]][] = [
+  const cases: [string, string, string[], (string | undefined)[], from?: string][] = [
     ['a picture of a picture place, to two contents', 'twoObj', ['title/text', 'pic:1/picture', 'body:2/text'], ['title', '-:1', '-:2']],
-    ['the same, to a comparison: no place for text', 'twoTxTwoObj', ['title/text', 'pic:1/picture', 'body:2/text'], ['title', '-:4', '-:2']],
+    ['the same, to a comparison: no place for text', 'twoTxTwoObj', ['title/text', 'pic:1/picture', 'body:2/text'], ['title', '-:2', 'body:1']],
     ['the same, to content with a caption', 'objTx', ['title/text', 'pic:1/picture', 'body:2/text'], ['title', '-:1', 'body:2']],
     ['a picture back from a content place', 'picTx', ['title/text', '-:1/picture', '-:2/text'], ['title', 'pic:1', 'body:2']],
     ['a picture where only text goes', 'secHead', ['title/text', 'pic:1/picture'], ['title', undefined]],
     ['a picture and no content place', 'titleOnly', ['title/text', 'pic:1/picture'], ['title', undefined]],
-    ['two columns to a picture place: one has none', 'picTx', ['title/text', '-:1/text', '-:2/text'], ['title', undefined, 'body:2']],
+    ['two columns to a picture place: one has none', 'picTx', ['title/text', '-:1/text', '-:2/text'], ['title', 'body:2', undefined]],
     ['a table to two contents', 'twoObj', ['title/text', '-:1/object', '-:2/text'], ['title', '-:1', '-:2']],
     ['a table takes no place for text', 'secHead', ['title/text', '-:1/object'], ['title', undefined]],
     ['text of two columns to a title slide', 'title', ['title/text', '-:1/text', '-:2/text'], ['ctrTitle', 'subTitle:1', undefined]],
     ['one with no number yet goes back to a place', 'twoObj', ['title/text', '-:4294967295/text', '-:1/text'], ['title', '-:2', '-:1']],
+    // (#1555)
+    ['two columns to a comparison: each stays in its column', 'twoTxTwoObj', ['title/text', '-:1/text', '-:2/text'], ['title', '-:2', '-:4']],
+    ['the same, the right one first on the slide', 'twoTxTwoObj', ['title/text', '-:2/text', '-:1/text'], ['title', '-:4', '-:2'], 'twoObj'],
+    ['the right column alone', 'twoTxTwoObj', ['title/text', '-:2/text'], ['title', '-:4'], 'twoObj'],
+    ['the right column alone, to one content', 'obj', ['title/text', '-:2/text'], ['title', '-:1'], 'twoObj'],
+    ['one content to a comparison', 'twoTxTwoObj', ['title/text', '-:1/text'], ['title', '-:2']],
+    ['a table and a list to a comparison', 'twoTxTwoObj', ['title/text', '-:1/object', '-:2/text'], ['title', '-:2', '-:4']],
+    ['a comparison to two contents', 'twoObj', ['title/text', 'body:1/text', '-:2/text', 'body:3/text', '-:4/text'], ['title', undefined, '-:1', undefined, '-:2']],
+    ['a comparison to one content', 'obj', ['title/text', 'body:1/text', '-:2/text', 'body:3/text', '-:4/text'], ['title', undefined, '-:1', undefined, undefined]],
+    ['a comparison to content with a caption', 'objTx', ['title/text', 'body:1/text', '-:2/text', 'body:3/text', '-:4/text'], ['title', 'body:2', '-:1', undefined, undefined]],
+    ['the headings of a comparison alone', 'twoObj', ['title/text', 'body:1/text', 'body:3/text'], ['title', '-:1', '-:2']],
+    ['content with a caption to a section', 'secHead', ['title/text', '-:1/text', 'body:2/text'], ['title', undefined, 'body:1']],
+    ['content with a caption to a comparison', 'twoTxTwoObj', ['title/text', '-:1/text', 'body:2/text'], ['title', '-:2', 'body:1']],
+    ['an empty one leaves its place to one with something in it', 'obj', ['title/text', '-:1/text/empty', '-:2/text'], ['title', undefined, '-:1']],
+    ['two columns to a section, the right one first on the slide: the left one takes the place', 'secHead', ['title/text', '-:2/text', '-:1/text'], ['title', undefined, 'body:1'], 'twoObj'],
+    ['one content to a section', 'secHead', ['title/text', '-:1/text'], ['title', 'body:1']],
   ]
-  for (const [name, layout, shapes, want] of cases)
+  for (const [name, layout, shapes, want, from] of cases)
     test(name, () => {
       const got = matchHolders(
-        shapes.map((s) => ({ ph: ph(s.split('/')[0]), holds: s.split('/')[1] as Holds })),
+        shapes.map((s) => ({ ph: ph(s.split('/')[0]), holds: s.split('/')[1] as Holds, empty: s.endsWith('/empty') })),
         LAYOUTS[layout].map(ph),
+        from ? LAYOUTS[from].map(ph) : undefined,
       )
       expect(got).toEqual(want.map((w) => (w === undefined ? undefined : ph(w))))
     })
@@ -155,6 +172,118 @@ describe('another layout for a slide with a picture (#1337)', () => {
     })
 })
 
+/** two people in a room with the same file, and a wait until both have the same */
+async function room(src: Blob) {
+  const hub = new CollabHub()
+  const join = async (name: string) => {
+    const x = await open(src)
+    const collab: Collab = startCollab(x.client, { transport: new MemoryTransport(hub, () => 0), room: 'r', user: { name } })
+    return { ...x, collab }
+  }
+  const [a, b] = [await join('Ann'), await join('Bob')]
+  const settle = async () => {
+    for (let i = 0; i < 300; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+      await Promise.all([a, b].map((x) => x.collab.session.idle()))
+      if ([a, b].every((x) => x.collab.pending === 0) && a.collab.session.rev === b.collab.session.rev) return
+    }
+    throw new Error('did not settle')
+  }
+  const close = () => {
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  }
+  await settle()
+  return { a, b, settle, close }
+}
+
+describe('each column stays in its column (#1555)', () => {
+  const list = (id: number, holder: string, text: string) => sp(id, holder, [text, text])
+  const title = sp(2, 'type="title"', ['Title'])
+  const two = () => deck(4, title + list(3, 'sz="half" idx="1"', 'Left') + list(4, 'sz="half" idx="2"', 'Right'))
+  /** the texts of the slide's shapes, by where they are: from the left, the title and headings first */
+  const seen = (m: SlideModel) =>
+    m.els.flatMap((e) => (e.t === 'shape' && e.text?.paras.some((p) => p.runs.some((r) => 'text' in r && r.text)) ? [{ sid: e.top, x: e.box.x + e.box.w / 2, y: e.box.y, h: e.box.h, bullets: e.text.paras.map((p) => !!p.bullet) }] : []))
+
+  test('two contents to a comparison and back: the lists keep their columns and bullets, the headings are empty; Undo', async () => {
+    const { client, to } = await open(two())
+    const was = await slideXml(client)
+    const m = await to('twoTxTwoObj')
+    const [head, left, right] = seen(m)
+    expect(left.x).toBeLessThan(right.x)
+    expect([left.sid, right.sid, left.bullets, right.bullets]).toEqual([3, 4, [true, true], [true, true]])
+    // (under the title and the two headings, in boxes of one size)
+    expect(left.y).toBe(right.y)
+    expect(left.y).toBeGreaterThan(head.y + head.h)
+    const empty = m.els.filter((e) => e.t === 'shape' && ![2, 3, 4].includes(e.top!))
+    expect(empty.length).toBe(2)
+    for (const e of empty) expect(e.box.y + e.box.h).toBeLessThanOrEqual(left.y + 1)
+    expect((await slideXml(client)).match(/<p:ph [^>]*>/g)).toEqual(['<p:ph type="title"/>', '<p:ph sz="half" idx="2"/>', '<p:ph sz="half" idx="4"/>', expect.stringContaining('idx="1"'), expect.stringContaining('idx="3"')])
+
+    const back = seen(await to('twoObj'))
+    expect(back.map((s) => s.sid)).toEqual([2, 3, 4])
+    expect(back[1].x).toBeLessThan(back[2].x)
+    expect((await slideXml(client)).match(/<p:ph /g)).toHaveLength(3)
+    await client.call('pptx.undo', false)
+    await client.call('pptx.undo', false)
+    expect(await slideXml(client)).toBe(was)
+    client.destroy()
+  })
+
+  test('the right column alone stays at the right', async () => {
+    const { client, to } = await open(deck(4, title + list(4, 'sz="half" idx="2"', 'Right')))
+    const m = await to('twoTxTwoObj')
+    const right = seen(m)[1]
+    expect(right.x).toBeGreaterThan(seen(m)[0].x)
+    client.destroy()
+  })
+
+  test('through other layouts and back: each text is in its column, none on another', async () => {
+    const comparison = title + sp(3, 'type="body" idx="1"', ['Head left']) + list(4, 'sz="half" idx="2"', 'Left') + sp(5, 'type="body" sz="quarter" idx="3"', ['Head right']) + list(6, 'sz="quarter" idx="4"', 'Right')
+    const caption = title + list(3, 'idx="1"', 'Content') + sp(4, 'type="body" sz="half" idx="2"', ['Caption'])
+    const reversed = title + list(4, 'sz="half" idx="2"', 'Right') + list(3, 'sz="half" idx="1"', 'Left')
+    const ways: [number, string, string, string[][]][] = [
+      [4, 'twoObj', reversed, [['title'], ['secHead'], ['picTx', 'twoTxTwoObj']]],
+      [4, 'twoObj', title + list(3, 'sz="half" idx="1"', 'Left') + list(4, 'sz="half" idx="2"', 'Right'), [['title', 'twoTxTwoObj'], ['secHead', 'objTx']]],
+      [5, 'twoTxTwoObj', comparison, [['obj', 'title'], ['twoObj', 'secHead'], ['title', 'twoObj']]],
+      [8, 'objTx', caption, [['title', 'obj'], ['obj', 'picTx']]],
+    ]
+    for (const [n, own, shapes, tries] of ways)
+      for (const by of tries) {
+        const { client, to } = await open(deck(n, shapes))
+        const places = (m: SlideModel) => Object.fromEntries(m.els.flatMap((e) => (e.t === 'shape' && !e.text?.empty ? [[e.top, [e.box.x, e.box.y, e.box.w, e.box.h].map(Math.round).join()]] : [])))
+        const was = places((await client.call('pptx.slide', 0)) as SlideModel)
+        for (const type of by) await to(type)
+        const back = await to(own)
+        const now = places(back)
+        // (a list given a frame of its own on the way has that still: it may be a little higher than it was)
+        const column = (p: Record<string, string>) => Object.entries(p).map(([top, box]) => [top, box.split(',')[0]])
+        expect(column(now), `${own} by ${by}`).toEqual(column(was))
+        expect(new Set(Object.values(now)).size, `${own} by ${by}`).toBe(Object.keys(was).length)
+        expect(back.els.length).toBe(Object.keys(was).length)
+        client.destroy()
+      }
+  })
+
+  test('in a room both have the same, and Undo takes it back in both', async () => {
+    const { a, b, settle, close } = await room(two())
+    const was = await slideXml(a.client)
+    await a.to('twoTxTwoObj')
+    await settle()
+    expect(await slideXml(b.client)).toBe(await slideXml(a.client))
+    const [, left, right] = seen((await b.client.call('pptx.slide', 0)) as SlideModel)
+    expect([left.sid, right.sid]).toEqual([3, 4])
+    expect(left.x).toBeLessThan(right.x)
+    await a.client.call('pptx.undo', false)
+    await settle()
+    expect(await slideXml(a.client)).toBe(was)
+    expect(await slideXml(b.client)).toBe(was)
+    close()
+  }, 20_000)
+})
+
 describe('what has no place in another layout (#1346)', () => {
   const columns = () => deck(4, sp(2, 'type="title"', ['Title']) + sp(3, 'sz="half" idx="1"', ['Left one', 'Left two']) + sp(4, 'sz="half" idx="2"', ['Right']))
 
@@ -165,36 +294,26 @@ describe('what has no place in another layout (#1346)', () => {
       return el?.t === 'shape' ? el.text!.paras.map((p) => [!!p.bullet, p.marL > 0]) : []
     }
     const was = await client.call('pptx.slide', 0) as SlideModel
-    expect(bullets(was, 3)).toEqual([[true, true], [true, true]])
+    expect(bullets(was, 4)).toEqual([[true, true]])
     const m = await to('picTx')
-    expect(bullets(m, 3)).toEqual(bullets(was, 3))
-    expect(m.els.find((e) => e.top === 3)!.box).toEqual(was.els.find((e) => e.top === 3)!.box)
+    // (the left column takes the place for text, the right one has none)
+    expect(bullets(m, 3)).toEqual([[false, false], [false, false]])
+    expect(bullets(m, 4)).toEqual(bullets(was, 4))
+    expect(m.els.find((e) => e.top === 4)!.box).toEqual(was.els.find((e) => e.top === 4)!.box)
     const xml = await slideXml(client)
     expect(xml).toContain('idx="4294967295"')
     expect(xml.match(/idx="1"/g)).toHaveLength(1)
     await to('twoObj')
     expect(await slideXml(client)).not.toContain('4294967295')
+    // (each in its own column again, no empty one beside them)
+    const back = (await client.call('pptx.slide', 0)) as SlideModel
+    expect(back.els.length).toBe(3)
+    expect(back.els.find((e) => e.top === 3)!.box.x).toBeLessThan(back.els.find((e) => e.top === 4)!.box.x)
     client.destroy()
   })
 
   test('in a room both copies have the same slide, and Undo takes it back in both', async () => {
-    const hub = new CollabHub()
-    const src = pictureDeck()
-    const join = async (name: string) => {
-      const x = await open(src)
-      const collab: Collab = startCollab(x.client, { transport: new MemoryTransport(hub, () => 0), room: 'r', user: { name } })
-      return { ...x, collab }
-    }
-    const [a, b] = [await join('Ann'), await join('Bob')]
-    const settle = async () => {
-      for (let i = 0; i < 300; i++) {
-        await new Promise((r) => setTimeout(r, 10))
-        await Promise.all([a, b].map((x) => x.collab.session.idle()))
-        if ([a, b].every((x) => x.collab.pending === 0) && a.collab.session.rev === b.collab.session.rev) return
-      }
-      throw new Error('did not settle')
-    }
-    await settle()
+    const { a, b, settle, close } = await room(pictureDeck())
     const was = await slideXml(a.client)
     await a.to('twoObj')
     await settle()
@@ -205,10 +324,7 @@ describe('what has no place in another layout (#1346)', () => {
     await settle()
     expect(await slideXml(a.client)).toBe(was)
     expect(await slideXml(b.client)).toBe(was)
-    for (const x of [a, b]) {
-      x.collab.close()
-      x.client.destroy()
-    }
+    close()
   }, 20_000)
 })
 

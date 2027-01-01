@@ -7,6 +7,7 @@
  */
 import { esc } from '../diagram/svg'
 import { glyphTexts } from './glyphs'
+import { gradientDef } from './gradient'
 import type { Font } from '../font/font'
 import { unkerned } from '../font/platform'
 import { isPlatformFont, type DrawItem, type Page, type Paint, type Rgba, type Seg } from './types'
@@ -89,7 +90,7 @@ function movable(items: DrawItem[]): boolean {
   return items.every((it) => {
     if (it.t === 'group') return move(it) !== undefined && movable(it.items)
     if (it.t === 'path') return (!it.fill || it.fill.t === 'color') && (!it.stroke || it.stroke.paint.t === 'color')
-    return it.t !== 'text' || !it.paint
+    return it.t !== 'text' || !(it.paint || it.outline?.paint)
   })
 }
 
@@ -177,9 +178,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   const paint = (p: Paint, attr: 'fill' | 'stroke'): string => {
     if (p.t === 'color') return ` ${attr}="${color(p.color)}"${p.color.a < 1 ? ` ${attr}-opacity="${n(p.color.a)}"` : ''}`
     const key = `${opts.idPrefix ?? ''}g${++id}`
-    const stops = p.stops.map((s) => `<stop offset="${n(s.at)}" stop-color="${color(s.color)}"${s.color.a < 1 ? ` stop-opacity="${n(s.color.a)}"` : ''}/>`).join('')
-    if (p.t === 'linear') defs.push(`<linearGradient id="${key}" gradientUnits="userSpaceOnUse" x1="${n(p.x0)}" y1="${n(p.y0)}" x2="${n(p.x1)}" y2="${n(p.y1)}">${stops}</linearGradient>`)
-    else defs.push(`<radialGradient id="${key}" gradientUnits="userSpaceOnUse" cx="${n(p.cx)}" cy="${n(p.cy)}" r="${n(p.r)}" fx="${n(p.fx)}" fy="${n(p.fy)}">${stops}</radialGradient>`)
+    defs.push(gradientDef(p, key))
     return ` ${attr}="url(#${key})"`
   }
   const clipPath = (d: string, rule?: string) => {
@@ -208,7 +207,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
       if (!('font-kerning' in common)) style += ' font-kerning="normal"'
     } else style = attrs(look)
     if (it.paint) style += paint(it.paint, 'fill')
-    if (it.outline) style += `${paint({ t: 'color', color: it.outline.color }, 'stroke')} stroke-width="${n(it.outline.width)}" stroke-linejoin="round"`
+    if (it.outline) style += `${paint(it.outline.paint ?? { t: 'color', color: it.outline.color }, 'stroke')} stroke-width="${n(it.outline.width)}" stroke-linejoin="round"`
     style += clip
     const y = n(it.y + oy)
     if (opts.words || isPlatformFont(it.font)) {

@@ -467,14 +467,21 @@
  *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
  *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
  *   is not. The picture of a Mermaid Gantt chart has an axis and bars for its length, however short, months and years by
- *   the calendar, milestones in the middle of their time, and `until` with several tasks; a label of a mind map that
- *   goes over several lines is one node. A text not drawn is another number of paragraphs than a picture, so older
- *   operations do not apply to the document of a file with such diagrams: see `DRAWN_REV`.
+ *   the calendar, milestones in the middle of their time, and `until` with several tasks; one without dates begins on no
+ *   day of the calendar, not on the present one; a label of a mind map that goes over several lines is one node. A text
+ *   not drawn is another number of paragraphs than a picture, so older operations do not apply to the document of a file
+ *   with such diagrams: see `DRAWN_REV`.
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
+ * - 163: Ungroup of a group stretched more one way than the other gives a turned shape the size PowerPoint gives it. A
+ *   picture without a resolution that fills a shape of an .odp again and again is written with another scale (each copy
+ *   converts the upload itself). Another layout for a slide gives lists places for content and texts places for text,
+ *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
+ *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
+ *   lies on its side
  */
-export const OPS_REV = 162
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

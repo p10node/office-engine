@@ -8,6 +8,7 @@ import type { SheetDrawing } from '../src/core/xlsx/drawings'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import { niceScale, renderChart } from '../src/core/xlsx/chart-svg'
 import { labelsAt } from '../src/core/xlsx/chart'
+import { textWidth } from '../src/core/diagram/svg'
 
 const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -243,7 +244,8 @@ describe('xlsx charts: model', () => {
     expect(model!.axes.some((a) => a.kind === 'ser')).toBe(true)
     const svg = renderChart(model!, 400, 300)
     expect(svg).toContain('>0-5<')
-    expect(svg).toContain('>20-25<')
+    expect(svg).toContain('>15-20<')
+    expect(svg).not.toContain('>20-25<')
     const colors = new Set([...svg.matchAll(/<rect [^>]*fill="(#[0-9a-f]{6})"/gi)].map((m) => m[1].toLowerCase()))
     expect(colors.size).toBeGreaterThanOrEqual(4)
     expect(svg).not.toContain('NaN')
@@ -424,6 +426,116 @@ describe('xlsx charts: drawing', () => {
   })
 })
 
+describe('xlsx charts: scatter points on the category axis of lines or columns (#1605)', () => {
+  const DOT = '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="12"/></c:marker>'
+  const scatter = (x: string, y: number[], ids = ['1', '2'], more = '') =>
+    `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:idx val="5"/><c:order val="5"/>${DOT}${more}${x && `<c:xVal>${x}</c:xVal>`}<c:yVal><c:numLit><c:ptCount val="${y.length}"/>${y.map((v, k) => (Number.isNaN(v) ? '' : `<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`)).join('')}</c:numLit></c:yVal></c:ser><c:axId val="${ids[0]}"/><c:axId val="${ids[1]}"/></c:scatterChart>`
+  const lit = (x: number[]) => `<c:numLit><c:ptCount val="${x.length}"/>${x.map((v, k) => `<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numLit>`
+  const COLS = CLUSTERED.replace(AXES, '')
+  const LINES = `<c:lineChart><c:grouping val="standard"/>${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]))}<c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+  const draw = async (plot: string, change: (m: ChartModel) => void = () => {}) => {
+    const { model } = await modelOf(await withChart(plot))
+    model!.legend = undefined
+    change(model!)
+    const svg = renderChart(model!, 500, 300)
+    const name = (t: string) => Number(svg.match(new RegExp(`<text x="([\\d.]+)"[^>]*>${t}</text>`))?.[1])
+    return { svg, dots: [...svg.matchAll(/<circle cx="([\d.-]+)"/g)].map((m) => Number(m[1])), names: ['Q1', 'Q2', 'Q3'].map(name) }
+  }
+
+  test('the axis keeps the names; a point without an X value stands at the category of its number', async () => {
+    for (const first of [LINES, COLS]) {
+      const { svg, dots, names } = await draw(first + scatter('', [NaN, 6]) + AXES)
+      expect(names.every(Number.isFinite)).toBe(true)
+      expect(dots).toHaveLength(1)
+      expect(dots[0]).toBeCloseTo(names[1], 1)
+      expect(svg).not.toMatch(/>0\.5</)
+    }
+  })
+
+  test('X values count the categories from 1, also between two of them, and the other way round on a reversed axis', async () => {
+    const plot = LINES + scatter(lit([1, 2.5, 3]), [5, 6, 7]) + AXES
+    for (const reverse of [false, true]) {
+      const { dots, names } = await draw(plot, (m) => (m.axes.find((a) => a.kind !== 'val')!.reverse = reverse))
+      expect(dots[0]).toBeCloseTo(names[0], 1)
+      expect(dots[1]).toBeCloseTo((names[1] + names[2]) / 2, 1)
+      expect(dots[2]).toBeCloseTo(names[2], 1)
+      expect(names[0] < names[2]).toBe(!reverse)
+    }
+  })
+
+  test('one past the categories is not drawn, nor is its label; more points than names make more places', async () => {
+    const labels = '<c:dLbls><c:showVal val="1"/></c:dLbls>'
+    const far = await draw(LINES + scatter(lit([2, 40, -7]), [5, 6789, 6788], ['1', '2'], labels) + AXES, (m) => (m.axes.find((a) => a.kind === 'val')!.max = 7000))
+    expect(far.dots).toHaveLength(1)
+    expect(far.svg).not.toMatch(/>678\d</)
+    const more = await draw(LINES + scatter('', [5, 6, 7, 8, 9]) + AXES)
+    expect(more.dots).toHaveLength(5)
+    expect(more.dots.slice(0, 3).map(Math.round)).toEqual(more.names.map(Math.round))
+  })
+
+  test('one at a name that the line has no value for keeps its place', async () => {
+    for (const left of [2, 0]) {
+      const { dots, names } = await draw(LINES + scatter(lit([1, 3]), [5, 6]) + AXES, (m) => (m.groups[0].series[0].values = m.groups[0].series[0].values.slice(0, left)))
+      expect(dots.map(Math.round)).toEqual([names[0], names[2]].map(Math.round))
+    }
+  })
+
+  test('error bars and a trend line of theirs go with the points', async () => {
+    const extra = '<c:trendline><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline><c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="1"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:errBars>'
+    const { svg, dots } = await draw(LINES + scatter(lit([1, 3]), [5, 7], ['1', '2'], extra) + AXES)
+    const trend = svg.match(/<path d="M([\d.]+) [\d.]+ L([\d.]+) [\d.]+"[^>]*stroke="#123456"/)!
+    expect([Number(trend[1]), Number(trend[2])].map(Math.round)).toEqual(dots.map(Math.round))
+    const bars = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"[^>]*stroke="#654321"/g)].map((m) => Math.round(Number(m[1])))
+    expect(bars).toEqual(dots.map(Math.round))
+  })
+
+  test('on a date axis an X value is a date; without them the points have the dates of the categories', async () => {
+    const plot = (x: string) => LINES + scatter(x, [5, 6, 7]) + AXES
+    const dates = [45000, 45001, 45010]
+    const at = async (x: string) =>
+      draw(plot(x), (m) => {
+        m.axes.find((a) => a.kind !== 'val')!.kind = 'date'
+        for (const s of m.groups[0].series) (s.catValues = dates), (s.marker = { ...m.groups[1].series[0].marker! })
+      })
+    for (const x of ['', lit(dates)]) {
+      const { dots } = await at(x)
+      expect(dots).toHaveLength(6)
+      expect(dots.slice(3).map(Math.round)).toEqual(dots.slice(0, 3).map(Math.round))
+      expect((dots[2] - dots[1]) / (dots[1] - dots[0])).toBeCloseTo(9, 0)
+    }
+  })
+
+  test('on an axis of months the ends of months stand over the values of the line, error bars too', async () => {
+    const bars = '<c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="1"/><c:val val="1"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:errBars>'
+    // 31 January, 28 February and 30 April
+    const dates = [46053, 46081, 46142]
+    const { svg, dots } = await draw(LINES.replace('<c:cat>', `${bars}<c:cat>`) + scatter(lit(dates), [5, 6, 7], ['1', '2'], bars) + AXES, (m) => {
+      const [cat, value] = [m.axes.find((a) => a.kind !== 'val')!, m.axes.find((a) => a.kind === 'val')!]
+      ;(cat.kind = 'date'), (value.onTicks = true)
+      for (const s of m.groups[0].series) (s.catValues = dates), (s.marker = { ...m.groups[1].series[0].marker! })
+    })
+    expect(dots).toHaveLength(6)
+    expect(dots.slice(3)).toEqual(dots.slice(0, 3))
+    const at = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"[^>]*stroke="#654321"/g)].map((m) => Math.round(Number(m[1])))
+    expect(at).toEqual(dots.map(Math.round))
+  })
+
+  test('with bubbles on the same axis it stays one of numbers', async () => {
+    const both = LINES + scatter(lit([1, 3]), [5, 6]) + scatter(lit([2, 4]), [5, 6]).replaceAll('scatterChart', 'bubbleChart').replace('<c:scatterStyle val="lineMarker"/>', '').replaceAll('<c:idx val="5"/><c:order val="5"/>', '<c:idx val="6"/><c:order val="6"/>')
+    const { names, dots, svg } = await draw(both + AXES)
+    expect(names.some(Number.isFinite)).toBe(false)
+    const at = (t: number) => Number(svg.match(new RegExp(`<text x="([\\d.]+)"[^>]*text-anchor="middle"[^>]*>${t}</text>`))?.[1])
+    expect(dots.slice(-2).map(Math.round)).toEqual([at(1), at(3)].map(Math.round))
+  })
+
+  test('one on axes of its own has its own numbers, as before', async () => {
+    const own = '<c:valAx><c:axId val="3"/><c:axPos val="b"/><c:crossAx val="4"/></c:valAx><c:valAx><c:axId val="4"/><c:axPos val="r"/><c:crossAx val="3"/><c:crosses val="max"/></c:valAx>'
+    const { names, dots } = await draw(LINES + scatter(lit([10, 20, 30]), [5, 6, 7], ['3', '4']) + AXES + own)
+    expect(names.some(Number.isFinite)).toBe(false)
+    expect(dots).toHaveLength(3)
+  })
+})
+
 describe('xlsx charts: files that ask for more than they hold', () => {
   test('a saved point count is capped before anything is allocated for it', async () => {
     const huge = `<c:numRef><c:f>SalesRange</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>7</c:v></c:pt><c:pt idx="999999999"><c:v>8</c:v></c:pt></c:numCache></c:numRef>`
@@ -516,6 +628,72 @@ describe('xlsx charts: large series, log axes, hidden points, markers', () => {
     expect(model!.groups[0].series[0].marker).toBeNull()
     const { model: on } = await modelOf(await withChart(LINE()))
     expect(on!.groups[0].series[0].marker).not.toBeNull()
+  })
+})
+
+describe('xlsx charts: labels inside the end of a bar (#1723)', () => {
+  /** the bars of 100, 1 and `last`, the label of each saying `label 100` and so on, with its width measured as drawn */
+  const draw = async (dir: 'bar' | 'col', last = 0, of: { reverse?: boolean; crosses?: 'max' } = {}) => {
+    const plot = CLUSTERED.replace('<c:barDir val="col"/>', `<c:barDir val="${dir}"/>`)
+    const { model } = await modelOf(await withChart(plot))
+    const g = model!.groups[0]
+    g.series = [{ ...g.series[0], values: [100, 1, last], labels: { value: true, category: false, series: false, percent: false, pos: 'inEnd', format: '"label "0' } }]
+    model!.legend = undefined
+    model!.axes.find((a) => a.id === g.axIds[1])!.reverse = !!of.reverse
+    if (of.crosses) model!.axes.find((a) => a.id === g.axIds[0])!.crosses = of.crosses
+    const svg = renderChart(model!, 500, 300)
+    const bars = [...svg.split('clip-path="url(#de-plot)"')[1].matchAll(/<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)].map((m) => m.slice(1).map(Number))
+    const labels = [...svg.matchAll(/<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>(-?label \d+)<\/text>/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), half: textWidth(m[3], 12) / 2 }))
+    return { bars, labels }
+  }
+
+  test('one longer than its bar begins at the base, not over the names; a longer bar has it at its end', async () => {
+    const { bars, labels } = await draw('bar')
+    const base = bars[0][0]
+    const starts = labels.map((l) => l.x - l.half)
+    expect(starts[0]).toBeGreaterThan(base + bars[0][2] / 2)
+    for (const s of starts.slice(1)) {
+      expect(s).toBeGreaterThan(base)
+      expect(s).toBeLessThan(base + 12)
+    }
+  })
+
+  test('the same upright', async () => {
+    const up = await draw('col')
+    const foot = up.bars[0][1] + up.bars[0][3]
+    // (the labels of 1 and 0 stand on the axis: their middle is above it)
+    for (const l of up.labels.slice(1)) expect(l.y).toBeLessThan(foot)
+    expect(up.labels[0].y).toBeLessThan(foot - up.bars[0][3] / 2)
+  })
+
+  test('in a stack only one at the axis moves: one of a later part reaches back over the part before it', async () => {
+    const plot = CLUSTERED.replace('<c:barDir val="col"/>', '<c:barDir val="bar"/>').replace('<c:grouping val="clustered"/>', '<c:grouping val="percentStacked"/><c:overlap val="100"/>')
+    const { model } = await modelOf(await withChart(plot))
+    const g = model!.groups[0]
+    const labels = { value: true, category: false, series: false, percent: false, pos: 'inEnd' as const, format: '"label "0' }
+    g.series = [1, 98, 2].map((v) => ({ ...g.series[0], values: [v], labels }))
+    model!.legend = undefined
+    const svg = renderChart(model!, 500, 300)
+    const [x, , w] = svg.match(/<clipPath id="de-plot"><rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)"/)!.slice(1).map(Number)
+    const at = (v: number) => { const m = Number(svg.match(new RegExp(`<text x="([\\d.-]+)"[^>]*>label ${v}</text>`))![1]); const half = textWidth(`label ${v}`, 12) / 2; return [m - half, m + half] }
+    // (the clip has a margin of 6 px)
+    expect(at(1)[0]).toBeGreaterThan(x + 6)
+    for (const v of [98, 2]) expect(at(v)[1]).toBeLessThan(x + w - 6)
+  })
+
+  test('none goes to the side the names are on: a zero on a reversed axis, a negative value, bars from the highest value', async () => {
+    const back = await draw('bar', 0, { reverse: true })
+    const right = back.bars[0][0] + back.bars[0][2]
+    for (const l of back.labels.slice(1)) expect(l.x + l.half).toBeLessThan(right)
+    const down = await draw('col', 0, { reverse: true })
+    for (const l of down.labels.slice(1)) expect(l.y).toBeGreaterThan(down.bars[0][1])
+    // (at the end of its bar, and past the axis to the free side)
+    const less = await draw('bar', -2)
+    expect(less.labels[2].x - less.labels[2].half).toBeGreaterThan(less.bars[2][0])
+    expect(less.labels[2].x + less.labels[2].half).toBeGreaterThan(less.bars[0][0])
+    // (the names are at the right of the highest value, the bars go from there to the left)
+    const from = await draw('bar', 99, { crosses: 'max' })
+    expect(from.labels[2].x + from.labels[2].half).toBeLessThan(from.bars[2][0] + from.bars[2][2])
   })
 })
 
@@ -721,6 +899,108 @@ describe('xlsx charts: hostile input', () => {
       expect(Number.isFinite(s.min) && Number.isFinite(s.max) && s.max > s.min).toBe(true)
       expect(s.ticks.length).toBeGreaterThan(1)
       expect(s.ticks.every(Number.isFinite)).toBe(true)
+    }
+  })
+})
+
+describe('xlsx charts: capitals, and turned labels of a value axis (#1726)', () => {
+  const texts = (svg: string) => [...svg.matchAll(/<text [^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]*>/g, ''))
+  const tx = (rPr: string, body = '') => `<c:txPr><a:bodyPr${body}/><a:p><a:pPr><a:defRPr${rPr}/></a:pPr></a:p></c:txPr>`
+  const rich = (rPr: string, text: string, def = '') => `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr${def}/></a:pPr><a:r><a:rPr${rPr}/><a:t>${text}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
+  const axes = (cat: string, value: string) => AXES.replace('<c:axPos val="b"/>', `<c:axPos val="b"/>${cat}`).replace('<c:axPos val="l"/>', `<c:axPos val="l"/>${value}`)
+  const withAxes = (cat: string, value: string, dir = 'col') => CLUSTERED.replace(AXES, axes(cat, value)).replace('<c:barDir val="col"/>', `<c:barDir val="${dir}"/>`)
+
+  test('titles, axis labels and data labels are in capitals where their text says so', async () => {
+    const labels = `<c:dLbls>${tx(' cap="all"')}<c:showSerName val="1"/></c:dLbls>`
+    const { model } = await modelOf(await withChart(withAxes(rich(' cap="all"', 'Forecast revenue') + tx(' cap="all"'), rich('', 'In euros', ' cap="all"')).replace('<c:cat>', `${labels}<c:cat>`), { titleXml: rich(' cap="none"', 'Kept', ' cap="all"') }))
+    model!.legend!.text = { cap: 'all' }
+    model!.groups[0].series[0].cats = ['Jan', 'straße', 'Mar']
+    const all = texts(renderChart(model!, 600, 400))
+    for (const t of ['FORECAST REVENUE', 'IN EUROS', 'Kept', 'JAN', 'STRASSE', 'SALES', 'COST']) expect(all).toContain(t)
+    expect(all.filter((t) => t === 'SALES')).toHaveLength(4)
+    expect(all).not.toContain('Sales')
+  })
+
+  test('small capitals of a title and of a data label are smaller than the others', async () => {
+    const labels = `<c:dLbls>${tx(' cap="small" sz="1000"')}<c:showSerName val="1"/></c:dLbls>`
+    const { model } = await modelOf(await withChart(CLUSTERED.replace('<c:cat>', `${labels}<c:cat>`), { titleXml: rich(' cap="small" sz="2000"', 'Net Income 2026') }))
+    expect(model!.title!.runs!.flat().map((r) => [r.text, r.size])).toEqual([['N', 20], ['ET', 16], [' I', 20], ['NCOME', 16], [' 2026', 20]])
+    const all = texts(renderChart(model!, 600, 400))
+    expect(all).toContain('NET INCOME 2026')
+    expect(all.filter((t) => t === 'SALES')).toHaveLength(3)
+  })
+
+  const turned = (svg: string) => [...svg.matchAll(/<g transform="rotate\((-?[\d.]+) (\d+) (\d+)\)"><text x="([\d.]+)" y="[\d.]+"([^>]*)>([\d.]+)</g)].map((m) => ({ by: Number(m[1]), x: Number(m[2]), y: Number(m[3]), anchor: m[5].match(/text-anchor="(\w+)"/)?.[1] ?? 'start', text: m[6] }))
+
+  test('the numbers under horizontal bars are turned as the file says, each at its gridline, and the plot leaves them room', async () => {
+    const plain = await modelOf(await withChart(withAxes('', '', 'bar')))
+    const foot = (svg: string) => {
+      const b = svg.match(/<clipPath id="de-plot"><rect x="[\d.-]+" y="([\d.-]+)" width="[\d.]+" height="([\d.]+)"/)!
+      return Number(b[1]) + Number(b[2])
+    }
+    for (const by of [-90, 90, -45]) {
+      const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`), 'bar')))
+      model!.axes.find((a) => a.kind === 'val')!.format = '0000'
+      const svg = renderChart(model!, 500, 300)
+      const at = turned(svg)
+      expect(at.length).toBeGreaterThan(3)
+      expect(at.map((t) => t.by)).toEqual(at.map(() => by))
+      expect(at[0].anchor).toBe(by < 0 ? 'end' : 'start')
+      const grid = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"/g)].map((m) => Number(m[1]))
+      for (const t of at) expect(grid.some((x) => Math.abs(x - t.x) <= 1)).toBe(true)
+      expect(foot(svg)).toBeLessThan(foot(renderChart(plain.model!, 500, 300)) - 5)
+    }
+  })
+
+  test('those beside columns too: fewer where they would lie over each other; none are turned without an angle', async () => {
+    const { model } = await modelOf(await withChart(withAxes('', tx('', ' rot="-5400000"'))))
+    const v = model!.axes.find((a) => a.kind === 'val')!
+    Object.assign(v, { min: 0, max: 20, major: 1, format: '0000.00' })
+    const at = turned(renderChart(model!, 500, 260))
+    expect(at.length).toBeGreaterThan(1)
+    for (const [k, t] of at.entries()) if (k) expect(at[k - 1].y - t.y).toBeGreaterThan(textWidth(t.text, (model!.fontSize * 96) / 72))
+    v.rot = 0
+    expect(turned(renderChart(model!, 500, 260))).toEqual([])
+  })
+
+  test('X values of a scatter chart are turned as well', async () => {
+    const xy = `<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:idx val="0"/><c:order val="0"/><c:marker><c:symbol val="circle"/></c:marker><c:xVal>${numRef('Data!$B$2:$B$4', [0, 0, 0])}</c:xVal><c:yVal>${numRef('Data!$C$2:$C$4', [0, 0, 0])}</c:yVal></c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="0000" sourceLinked="0"/>${tx('', ' rot="-5400000"')}<c:crossAx val="2"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>`
+    const { model } = await modelOf(await withChart(xy))
+    const at = turned(renderChart(model!, 500, 300))
+    expect(at.length).toBeGreaterThan(2)
+    for (const t of at) expect([t.by, t.anchor, t.text.length]).toEqual([-90, 'end', 4])
+  })
+
+  test('a number is never cut: a long one has its room, and where the plot would have too little left none is turned', async () => {
+    for (const dir of ['col', 'bar'])
+      for (const by of [-90, -45, 60]) {
+        const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`), dir)))
+        const v = model!.axes.find((a) => a.kind === 'val')!
+        Object.assign(v, { min: 0, max: 20, format: '0000000000.00' })
+        const at = turned(renderChart(model!, 480, 320))
+        expect(at.length).toBeGreaterThan(1)
+        for (const t of at) expect(t.text).toHaveLength(13)
+        v.format = '0" kilograms of apples and of pears, sold in all the shops of the year"'
+        const svg = renderChart(model!, 480, 320)
+        expect(svg).not.toContain('…')
+        expect(svg).not.toContain('rotate(')
+      }
+
+    // (under horizontal bars, where level ones would lie over each other, they may take more of the chart)
+    const { model } = await modelOf(await withChart(withAxes('', tx('', ' rot="-5400000"'), 'bar')))
+    model!.axes.find((a) => a.kind === 'val')!.format = '0,000.00" dollars a year"'
+    expect(renderChart(model!, 480, 280)).toMatch(/rotate\(-90 \d+ \d+\)"><text [^>]*>[\d,.]+ dollars a year</)
+  })
+
+  test('beside an upright axis a slanted label ends at its tick, whatever its length', async () => {
+    for (const by of [-45, 45]) {
+      const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`))))
+      const v = model!.axes.find((a) => a.kind === 'val')!
+      Object.assign(v, { min: 0, max: 20, format: '[=0]0;00000.00' })
+      const at = turned(renderChart(model!, 500, 300))
+      expect(at.length).toBeGreaterThan(3)
+      expect(new Set(at.map((t) => t.text.length)).size).toBe(2)
+      for (const t of at) expect([t.anchor, t.x]).toEqual(['end', at[0].x])
     }
   })
 })

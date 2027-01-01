@@ -5,7 +5,8 @@
  */
 import type { Rels } from '../opc'
 import { diagramIn } from '../pptx/group-fx'
-import { gradStops, patternMix } from '../pptx/paint'
+import { stopsOf } from '../pptx/gradient'
+import { patternMix } from '../pptx/paint'
 import { bodyPlace, wordElements, type HeldText } from '../pptx/parser'
 import { frameOfText } from '../pptx/textframe'
 import type { Box, Fill, SlideEl } from '../pptx/types'
@@ -50,7 +51,7 @@ export interface ReadDrawing {
 function behind(fill: Fill | undefined): string | undefined {
   if (fill?.t === 'solid') return fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c
   if (fill?.t !== 'grad') return undefined
-  const c = gradStops(fill.css)[0]?.color
+  const c = stopsOf(fill.grad)[0]?.color
   return c && c.a >= 0.5 ? '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('') : undefined
 }
 

@@ -1,11 +1,12 @@
 import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { cssColor, cssPaint, LUMA } from '../../core/color'
-import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
-import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
-import { ALIGN, tileSize } from '../../core/pptx/picfill'
+import { cssColor, LUMA } from '../../core/color'
+import { isCompound, lineArea, lineStyle, outlineInks, pathData, plainOutline, type LineStyle } from '../../core/pptx/lines'
+import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Gradient, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
+import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
-import { shadowMatrix, slanted } from '../../core/pptx/shadow'
-import { frameOfText, markPlace, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { shadowMatrix, slanted, solidTable } from '../../core/pptx/shadow'
+import { flowOf, spacedAbove, STACKED_GAP, uprightBox } from '../../core/pptx/direction'
+import { firstIndent, frameOfText, largest, lineShift, markPlace, NO_SHIFT, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -20,7 +21,9 @@ import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { langOf, useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
-import { fitDiagram, gradStops, pathFill, patternMix, pictureSteps, rectGradientSvg } from '../../core/pptx/paint'
+import { gradientDef } from '../../core/draw/gradient'
+import { edgeImage, evenly, gradientCss, gradientPaint, shapeGradient } from '../../core/pptx/gradient'
+import { fitDiagram, pathFill, patternMix, pictureSteps } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
 import { mergedTexts, settleRows } from './table-rows'
@@ -85,8 +88,8 @@ function tiled(t: Tiling | undefined, size: [number, number] | null | undefined)
 }
 
 /**
- * A fill as CSS. `background` loads what a url() in it names, so a color or gradient of the model (read from the
- * file, or sent by a peer) is only used when it is exactly that: see `cssColor`.
+ * A fill as CSS. `background` loads what a url() in it names, so a color of the model (read from the file, or sent by a
+ * peer), those of a gradient too, is only used when it is exactly that: see `cssColor`.
  */
 function fillCss(fill: Fill | undefined, url: string | null | undefined, tile?: [number, number] | null, size?: [number, number], grows?: boolean): CSSProperties | undefined {
   if (!fill) return undefined
@@ -106,14 +109,9 @@ function fillCss(fill: Fill | undefined, url: string | null | undefined, tile?: 
       }
     }
     case 'grad': {
-      const css = cssPaint(fill.css)
+      const css = gradientCss(fill.grad, size)
       if (!css) return undefined
-      const stops = fill.rect && gradStops(css)
-      if (!stops?.length) return { background: css }
-      // along the sides: a picture of its own over the box, with the round one under it where a host's content policy
-      // lets no data: picture in (not under colors it would show through)
-      const sides = `url("data:image/svg+xml,${encodeURIComponent(rectGradientSvg(stops, fill.rect!))}")`
-      return { backgroundImage: stops.every((s) => s.color.a >= 1) ? `${sides}, ${css}` : sides, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' }
+      return css.startsWith('url(') ? { backgroundImage: css, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' } : { background: css }
     }
     case 'img':
       return url && url !== 'unsupported' ? { backgroundImage: `url("${url}")`, ...(fill.tile ? tiled(fill.tiling, tile) : placed(fill.at, size, grows)) } : undefined
@@ -153,7 +151,13 @@ function useTileSize(client: DocumentClient, fill: Fill | undefined, enabled: bo
 /** an underline that CSS cannot put on the same element as a line through: the line through goes inside */
 const struckApart = (r: TRun) => !!(r.strike && r.u && (r.uColor || (r.uStyle && underlineOf(r.uStyle).style !== 'solid')))
 
-function runStyle(r: TRun): CSSProperties {
+/**
+ * Text whose outline is a gradient, which no CSS says: a filter draws it (`EdgeInk`), from the letters painted red in it
+ * and their outline green. (Not in the text being edited: the caret and the selection would go through it too.)
+ */
+const edged = (r: TRun) => !!r.line?.grad && !!r.text && !r.math && !(r.u && r.uColor) && !(r.hollow && (r.u || r.strike))
+
+function runStyle(r: TRun, edge?: boolean): CSSProperties {
   const s: CSSProperties = { fontSize: `${r.baseline ? r.sz * 0.65 : r.sz}pt` }
   if (r.b) s.fontWeight = 700
   if (r.i) s.fontStyle = 'italic'
@@ -176,15 +180,18 @@ function runStyle(r: TRun): CSSProperties {
   if (r.caps) s.textTransform = 'uppercase'
   const hl = cssColor(r.hl)
   if (r.u && r.uColor) s.textDecorationColor = cssColor(r.uColor)
+  // (drawn with the letters, as part of their fill)
+  if (edge && deco) s.textDecorationColor = '#f00'
   // (the outline over the fill, as PowerPoint draws it)
   const line = r.line && cssColor(r.line.c)
   if (line) s.WebkitTextStroke = `${+r.line!.w}px ${line}`
   // (the color stays the text's, for the underline and the caret: the fill of the characters alone goes)
-  const grad = r.grad ? cssPaint(r.grad) : undefined
+  const grad = r.grad && !edge ? gradientCss(r.grad, undefined, true) : undefined
   if (grad || r.hollow) s.WebkitTextFillColor = 'transparent'
   if (grad) {
     // the gradient shows through the letters, each line's part of the run with the whole of it (as in a PDF)
     s.backgroundImage = hl ? `${grad}, linear-gradient(${hl}, ${hl})` : grad
+    s.backgroundSize = '100% 100%'
     s.backgroundClip = s.WebkitBackgroundClip = hl ? 'text, border-box' : 'text'
     s.boxDecorationBreak = s.WebkitBoxDecorationBreak = 'clone'
   } else if (hl) s.background = hl
@@ -204,11 +211,56 @@ export interface TextEdit {
 }
 
 /** what a run draws: its equation typeset (`alone` in its paragraph: on a line of its own), else its text */
-function runContent(r: TRun, tabbed: boolean, alone: boolean): ReactNode {
+function runContent(r: TRun, tabbed: boolean, alone: boolean, edge?: string): ReactNode {
   if (r.math) return mathEl(alone && r.math.a?.displaystyle ? { ...r.math, a: { ...r.math.a, display: 'block' } } : r.math)
   const text = r.sym ? symbolShown(r.symText ? symbolTyped(r.text, r.sym) : r.text, r.sym) : r.text
   const out = tabbed ? tabPieces(text) : text
-  return struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
+  const drawn = struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
+  return edge ? <EdgeInk run={r} id={edge}>{drawn}</EdgeInk> : drawn
+}
+
+/** the letters of `run` filled as it says and outlined by its gradient; `id`: of this drawing of it alone */
+function EdgeInk({ run: r, id, children }: { run: TRun; id: string; children: ReactNode }) {
+  // (how wide the run is only the page knows: near enough for the way of a gradient that is not level or upright)
+  const size: [number, number] = [Math.max(1, r.text.length * r.sz * 0.67), r.sz * 1.6]
+  const line = edgeImage(r.line!.grad!, size)
+  const fill = r.hollow ? undefined : r.grad && edgeImage(r.grad, size)
+  const color = parseColor(r.color) ?? { r: 0, g: 0, b: 0, a: 1 }
+  const image = (g: NonNullable<ReturnType<typeof edgeImage>>, over: string, name: string) => (
+    <>
+      {/* (its first color, where no data: picture is let in) */}
+      <feFlood floodColor={cssColor(g.color)} floodOpacity={g.opaque ? undefined : 0} result={`${name}0`} />
+      <feImage href={g.url} x="-0.5" y="-0.5" width="2" height="2" preserveAspectRatio="none" result={`${name}1`} />
+      <feMerge result={`${name}2`}>
+        <feMergeNode in={`${name}0`} />
+        <feMergeNode in={`${name}1`} />
+      </feMerge>
+      <feComposite in={`${name}2`} in2={over} operator="in" result={name} />
+    </>
+  )
+  return (
+    <span style={{ filter: `url(#${id})`, WebkitTextFillColor: '#f00', WebkitTextStroke: `${+r.line!.w}px #0f0`, color: '#f00', background: 'none' }}>
+      <svg width="0" height="0" aria-hidden style={{ position: 'absolute' }}>
+        <filter id={id} x="-0.5" y="-0.5" width="2" height="2" primitiveUnits="objectBoundingBox" colorInterpolationFilters="sRGB">
+          {/* (on black: how much of each is in a pixel is then its red and its green) */}
+          <feFlood floodColor="#000" result="black" />
+          <feMerge result="ink">
+            <feMergeNode in="black" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+          <feColorMatrix in="ink" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0" result="edge" />
+          {!r.hollow && <feColorMatrix in="ink" type="matrix" values={fill ? '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0' : `0 0 0 0 ${color.r / 255} 0 0 0 0 ${color.g / 255} 0 0 0 0 ${color.b / 255} ${color.a} 0 0 0 0`} result="fill" />}
+          {fill && image(fill, 'fill', 'inside')}
+          {line && image(line, 'edge', 'line')}
+          <feMerge>
+            {!r.hollow && <feMergeNode in={fill ? 'inside' : 'fill'} />}
+            {line && <feMergeNode in="line" />}
+          </feMerge>
+        </filter>
+      </svg>
+      {children}
+    </span>
+  )
 }
 
 /** tabs of one text laid out to their stops: of more, the rest are left to the browser (each costs a layout) */
@@ -369,24 +421,31 @@ export const shownText = new WeakMap<Element, TextBody>()
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, cell, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
+export const TextView = memo(function TextView({ text, cell, edit, bare, upended, box: shape, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** the box of its shape, where the text does not turn with that (`upright`) */ box?: Box; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
   const str = useStrings()
+  const id = useId().replace(/:/g, '')
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
-  const [l, t, r, b] = text.ins.map((v, i) => v + (frame?.[i] ?? 0))
+  const flow = flowOf(text.vert)
+  const upright = text.upright && shape ? uprightBox(shape, frame) : undefined
+  const [l, t, r, b] = text.ins.map((v, i) => v + (upright ? 0 : (frame?.[i] ?? 0)))
+  const stacked = flow?.letters === 'upright'
+  const look = stacked ? (r: TRun, edge?: boolean): CSSProperties => ({ ...runStyle(r, edge), letterSpacing: `calc(${r.spc ?? 0}pt + ${STACKED_GAP}em)` }) : runStyle
   const style: CSSProperties = {
     // (from the lines of the grid, not from inside the borders: these take no room of a cell in PowerPoint)
     ...(cell === 'grows' ? { position: 'relative', inset: 'auto', margin: 'var(--de-over)', minHeight: 'calc(100% + var(--de-lines))' } : cell ? { inset: 'var(--de-over)' } : {}),
     padding: `${t}px ${r}px ${b}px ${l}px`,
     justifyContent: text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
   }
-  if (text.vert) style.writingMode = text.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl'
+  if (flow) Object.assign(style, { writingMode: flow.mode, textOrientation: flow.letters })
+  if (upright) Object.assign(style, { inset: 'auto', left: upright.x, top: upright.y, width: upright.w, height: upright.h, boxSizing: 'border-box' })
   // (turned about the box's centre, the editor's caret and selection with it)
-  const turn = (text.rot ?? 0) + (upended ? 180 : 0)
+  const turn = (text.rot ?? 0) + (upright ? -(shape!.rot ?? 0) : upended ? 180 : 0)
   if (turn % 360) style.transform = `rotate(${turn}deg)`
   // columns filled one after the other, as PowerPoint fills them. CSS columns are no flex box: they are in a block of
   // their own, no taller than the text box, which the box anchors as a whole (as the PDF does)
   const cols = text.cols && text.cols.n > 1 ? text.cols : undefined
+  const above = spacedAbove(flow)
   // (vertical text with columns is as it was, a block at the top: its columns run the other way, and "no taller than
   // the box" is not what bounds them)
   // (a block centred between the sides, `anchorCtr`, is one of its own too: as wide as its widest line)
@@ -414,6 +473,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
       spellCheck={edit ? false : undefined}
     >
       {text.paras.map((p, i) => {
+        const { down, lead } = above ? lineShift(p, i) : NO_SHIFT
         const bullet = p.runs.some((r) => r.fld || r.br || r.text) ? p.bullet : undefined
         const place = markPlace(p)
         const ps: CSSProperties = {
@@ -422,7 +482,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
           paddingInlineEnd: p.marR || undefined,
-          textIndent: (bullet ? place.at - p.marL : p.indent) || undefined,
+          textIndent: (bullet ? place.at - p.marL : firstIndent(p)) || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
           // (what is said after the last paragraph of a cell takes no room)
@@ -431,6 +491,10 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,
         }
+        if (lead) ps.marginBlockStart = lead
+        if (down) (ps.position = 'relative'), (ps.insetBlockStart = down)
+        // (CSS spaces letters after each, PowerPoint before)
+        if (stacked) (ps.position = 'relative'), (ps.insetInlineStart = +(STACKED_GAP * largest(p)).toFixed(2))
         // lines that do not wrap: a paragraph is as wide as its longest (at least the box's width), and a longer one runs
         // over the box on the sides its alignment gives (CSS aligns no line wider than its block)
         if (!text.wrap && !cols) Object.assign(ps, { inlineSize: 'max-content', minInlineSize: '100%', alignSelf: p.algn === 'center' ? 'center' : p.algn === 'right' ? 'flex-end' : 'flex-start' })
@@ -445,6 +509,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
           const at = o
+          const edge = !edit && !cast && edged(r) ? `te${id}-${i}-${k}` : undefined
           // (a run with nothing in it makes no line higher, whatever its size)
           const none = !r.text && !r.br && !r.fld
           if (none && !edit) return null
@@ -452,12 +517,12 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           if (edit) {
             if (r.fld)
               return (
-                <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
+                <span key={k} data-o={at} data-obj="" contentEditable={false} style={look(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
                   {runContent(r, laid, alone)}
                 </span>
               )
             return (
-              <span key={k} data-o={at} style={none ? { ...runStyle(r), lineHeight: 0, verticalAlign: 'middle' } : runStyle(r)}>
+              <span key={k} data-o={at} style={none ? { ...look(r), lineHeight: 0, verticalAlign: 'middle' } : look(r)}>
                 {r.br ? '\n' : runContent(r, laid, alone)}
               </span>
             )
@@ -466,7 +531,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
             return r.br ? (
               <br key={k} />
             ) : (
-              <span key={k} style={runStyle(r)}>
+              <span key={k} style={look(r)}>
                 {runContent(r, laid, alone)}
               </span>
             )
@@ -475,12 +540,12 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
             <br key={k} data-r={k} />
           ) : href ? (
             <a key={k} data-r={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
-              <span style={runStyle(r)}>{runContent(r, laid, alone)}</span>
+              <span style={look(r, !!edge)}>{runContent(r, laid, alone, edge)}</span>
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
-            <span key={k} data-r={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
-              {runContent(r, laid, alone)}
+            <span key={k} data-r={k} style={look(r, !!edge)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
+              {runContent(r, laid, alone, edge)}
             </span>
           )
         })
@@ -540,25 +605,27 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   )
 })
 
-/** a line's stroke as SVG says it, `width` wide; `join`: what its corners are where the file says nothing */
-function strokeProps(s: Stroke, color: string | undefined, width = s.w, join?: 'miter' | 'round') {
-  const look = lineStyle(s, width, join)
-  return { stroke: color ?? 'none', strokeWidth: width, strokeDasharray: look.dash?.join(' '), strokeLinecap: look.cap, strokeLinejoin: look.join, strokeMiterlimit: look.miter }
-}
+/** a stroke as SVG says it */
+const strokeProps = (look: LineStyle & { w: number }, color: string | undefined) => ({ stroke: color ?? 'none', strokeWidth: look.w, strokeDasharray: look.dash?.join(' '), strokeLinecap: look.cap, strokeLinejoin: look.join, strokeMiterlimit: look.miter })
 
 /**
- * A path with the line `s` along it and its ends on it, the line stopped short under them (`withEnds`). A see-through
- * line is drawn solid and made see-through as a whole, so that line and ends are of one color where they overlap.
+ * The line `s` along a path where it is more than the path stroked (see `outlineInks`), in `color` (default its own). A
+ * see-through line with ends is drawn solid and made see-through as a whole, so that line and ends are of one color
+ * where they overlap. With a gradient `color` is its name, and `whole`, where it is as see-through everywhere, that of
+ * it with nothing seen through (see `evenly`).
  */
-function EndedLine({ d, line: s, head, tail, transform }: { d: string; line: Stroke; head: boolean; tail: boolean; transform?: string }) {
-  const c = parseColor(s.c)
-  if (!c) return null
-  const color = `rgb(${c.r},${c.g},${c.b})`
-  const { line, heads } = withEnds(parsePath(d), { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
+function LineInks({ d, line: s, place, head, tail, transform, color, whole }: { d: string; line: Stroke; place?: 'in' | 'out'; head?: boolean; tail?: boolean; transform?: string; color?: string; whole?: { a: number; color: string } }) {
+  // (worked out from every point of the path: not again while they are as they were)
+  const inks = useMemo(() => outlineInks(parsePath(d), s, { place, head, tail }).map(({ d, ...ink }) => ({ ...ink, d: pathData(d) })), [d, s, place, head, tail])
+  const c = parseColor(color ?? s.c)
+  if (!color && !c) return null
+  const ended = (head && s.head) || (tail && s.tail)
+  const solid = ended ? (c ? { a: c.a, color: `rgb(${c.r},${c.g},${c.b})` } : whole) : undefined
+  const see = solid?.a ?? 1
+  const ink = solid?.color ?? color ?? cssColor(s.c)
   return (
-    <g transform={transform} opacity={c.a < 1 ? c.a : undefined}>
-      {isCompound(s.cmpd) ? <CompoundLine d={pathData(line)} line={s} color={color} /> : <path d={pathData(line)} fill="none" {...strokeProps(s, color)} />}
-      {heads.map((h, i) => (h.open ? <path key={i} d={pathData(h.d)} fill="none" stroke={color} strokeWidth={s.w} strokeLinejoin="miter" /> : <path key={i} d={pathData(h.d)} fill={color} />))}
+    <g transform={transform} opacity={see < 1 ? see : undefined}>
+      {inks.map(({ d, line, rule }, i) => (line ? <path key={i} d={d} fill="none" {...strokeProps(line, ink)} /> : <path key={i} d={d} fill={ink} fillRule={rule} />))}
     </g>
   )
 }
@@ -595,11 +662,11 @@ function CastShadow({ shadow: sh, box, pad, children }: { shadow: Shadow; box: B
 /** black, as see-through as `color`: of the copy a shadow is made of */
 const castInk = (color: string | undefined) => `rgba(0,0,0,${(color && parseColor(color)?.a) ?? 1})`
 
-/** the same for a fill (a gradient as its most opaque stop, as a PDF has it) */
-function fillInk(fill: Fill): string {
-  const colors = fill.t === 'solid' ? [fill.c] : fill.t === 'grad' ? (fill.css.match(/#[0-9a-f]{6}\b|rgba\([\d.,]+\)/gi) ?? []) : []
-  return `rgba(0,0,0,${colors.length ? Math.max(...colors.map((c) => parseColor(c)?.a ?? 1)) : 1})`
-}
+/** the same for a gradient: as see-through as its most opaque stop, as a PDF has it */
+const gradInk = (g: Gradient) => `rgba(0,0,0,${Math.max(0, ...g.stops.map((s) => parseColor(s.c)?.a ?? 1))})`
+/** the same for a fill, and for a line */
+const fillInk = (fill: Fill) => (fill.t === 'grad' ? gradInk(fill.grad) : castInk(fill.t === 'solid' ? fill.c : undefined))
+const lineInk = (s: Stroke) => (s.grad ? gradInk(s.grad) : castInk(s.c))
 
 /** an outer shadow as CSS: of what the element draws (its transparent pixels cast none), turned with it */
 function shadowCss(sh: Shadow | undefined): CSSProperties {
@@ -620,7 +687,7 @@ function boxShadow(el: Extract<SlideEl, { t: 'shape' }>): CSSProperties | undefi
   const { shadow: sh, stroke: s, fill, box } = el
   const c = sh && cssColor(sh.c)
   if (!sh || !c || slanted(sh) || el.path || fill?.t !== 'solid' || fill.patt || !opaque(cssColor(fill.c))) return undefined
-  if (s && (s.dash || !(s.w > 0) || !opaque(cssColor(s.c)))) return undefined
+  if (s && (s.dash || s.grad || !(s.w > 0) || !opaque(cssColor(s.c)))) return undefined
   const ss = Math.min(box.w, box.h)
   const r =
     el.geom === 'rect' || el.geom === 'flowChartProcess'
@@ -633,7 +700,7 @@ function boxShadow(el: Extract<SlideEl, { t: 'shape' }>): CSSProperties | undefi
   if (r === undefined) return undefined
   const f = (n: number) => +n.toFixed(2)
   // (a filter's blur is a standard deviation, a box-shadow's twice that)
-  return { borderRadius: r, boxShadow: `${f(sh.dx)}px ${f(sh.dy)}px ${f(sh.blur)}px ${f((s?.w ?? 0) / 2)}px ${c}` }
+  return { borderRadius: r, boxShadow: `${f(sh.dx)}px ${f(sh.dy)}px ${f(sh.blur)}px ${f(s?.algn ? 0 : (s?.w ?? 0) / 2)}px ${c}` }
 }
 
 export interface SlideEditing {
@@ -651,11 +718,11 @@ const flipCss = (b: Box) => (b.flipH || b.flipV ? `scale(${b.flipH ? -1 : 1}, ${
 /** the same for a path of the box's own SVG */
 const flipPath = (b: Box) => (b.flipH || b.flipV ? `translate(${b.flipH ? b.w : 0} ${b.flipV ? b.h : 0}) scale(${b.flipH ? -1 : 1} ${b.flipV ? -1 : 1})` : undefined)
 
-/** the lines of a compound line along the path `d` */
-function CompoundLine({ d, line, transform, color = cssColor(line.c) }: { d: string; line: Stroke; transform?: string; color?: string }) {
-  return compoundLines(parsePath(d), line.w, line.cmpd!).map((ln, i) => (
-    <path key={i} d={pathData(ln.d)} transform={transform} fill="none" {...strokeProps(line, color, ln.w)} />
-  ))
+/** the gradient of the line `s` around a `w` × `h` box under the name `id`, which is of this drawing of it alone */
+function LineGradient({ id, line: s, w, h, place }: { id: string; line: Stroke; w: number; h: number; place?: 'in' | 'out' }) {
+  // (worked out from numbers and colors read as such: nothing of the file's text is in it)
+  const def = useMemo(() => ((p) => p && gradientDef(p, id))(s.grad && gradientPaint(s.grad, lineArea(s, w, h, place))), [s, id, w, h, place])
+  return def ? <defs dangerouslySetInnerHTML={{ __html: def }} /> : null
 }
 
 /** `Effects` as an SVG filter: of the outline alone, the text over it stays as it is. `alone`: the glow without what glows */
@@ -712,14 +779,15 @@ function EffectsFilter({ id, fx, w, h, x = 0, y = 0, alone }: { id: string; alon
 const fromBox = (b: Box) => `translate(${b.w / 2}px, ${b.h / 2}px) rotate(${-(b.rot ?? 0)}deg) translate(${-b.w / 2 - b.x}px, ${-b.h / 2 - b.y}px)`
 
 /**
- * The part of the slide's background under the path `d` of a shape at `box`: a box of the slide's size, put back where
- * the slide is, seen through the outline. The shape's turn and flips move the outline, not what shows in it.
+ * What the path `d` of a shape at `box` shows of a fill laid over a place of the slide (`area`: all of it, for the
+ * slide's background; the rectangle around the shape, for a picture that stays upright): a box put back where that is,
+ * seen through the outline. The shape's turn and flips move the outline, not what shows in it.
  */
-function Under({ d, box, slide: [w, h], fill, url, tile }: { d: string; box: Box; slide: [number, number]; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
+function Under({ d, box, area: { x, y, w, h }, fill, url, tile }: { d: string; box: Box; area: { x: number; y: number; w: number; h: number }; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
   const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
   return (
     <div className="de-under" style={{ position: 'absolute', inset: 0, clipPath: clipPathOf(box.flipH || box.flipV ? pathData(transformPath(parsePath(d), flip)) : d) }}>
-      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: fromBox(box), background: 'var(--de-page, #fff)' }}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: `${fromBox(box)} translate(${x}px, ${y}px)`, background: fill.under ? 'var(--de-page, #fff)' : undefined }}>
         <div style={{ position: 'absolute', inset: 0, ...fillCss(fill, url, tile, [w, h]) }} />
       </div>
     </div>
@@ -739,13 +807,22 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   // one color is painted by the SVG (which can name a url() too); what is more than a color, by a box of CSS under it
   const plain = !isLine && fill?.t === 'solid' && !fill.patt && !fill.under
   const solid = plain ? cssColor(fill.c) : undefined
-  // (the slide's background is drawn by itself, over the slide's area)
-  const under = !isLine && fill?.under ? fill : undefined
+  // (and so is a gradient that CSS has not: by its name, one for each way a path of the shape is shaded)
+  const inked = useMemo(() => {
+    if (isLine || fill?.t !== 'grad' || fill.under || !shapeGradient(fill.grad, box.w, box.h)) return undefined
+    return [...new Set(parts.map((p) => p.fill).filter((f) => f !== 'none'))].map((mode) => ((f) => gradientDef(shapeGradient(f.t === 'grad' ? f.grad : fill.grad, box.w, box.h)!, `fg${id}${mode ?? ''}`))(pathFill(fill, mode))).join('')
+  }, [fill, parts, box.w, box.h, id])
+  // (the slide's background, and a picture that stays upright, are drawn by themselves, over their area of the slide)
   const slide = useContext(SlideSize)
-  const css = !isLine && !plain && !under ? fillCss(fill, url, tile, [box.w, box.h]) : undefined
+  const area = isLine || !fill ? undefined : fill.under ? { x: 0, y: 0, w: slide[0], h: slide[1] } : uprightArea(fill, box)
+  const under = area && fill
+  const css = !isLine && !plain && !under && !inked ? fillCss(fill, url, tile, [box.w, box.h]) : undefined
   const s = el.stroke
   const w = Math.max(box.w, 1)
   const h = Math.max(box.h, 1)
+  // (with a gradient, what draws it in SVG by its name)
+  const grad = s?.grad ? `url(#ln${id})` : undefined
+  const even = useMemo(() => (s?.grad && (s.head || s.tail) ? ((e) => e && { a: e.a, color: `url(#lw${id})`, line: { ...s, grad: e.grad } })(evenly(s.grad)) : undefined), [s, id])
   const boxed = !isLine && !el.effects ? boxShadow(el) : undefined
   const lined = parts.filter((p) => p.stroke !== false)
   // A line, and an outlined shape with neither fill nor text, takes the pointer on what is drawn of it only: a click
@@ -768,69 +845,60 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               if (!filled && !line) return null
               const head = !!line?.head && p === ends.head
               const tail = !!line?.tail && p === ends.tail
+              const plain = line && plainOutline(line, line.algn, head, tail)
               return (
                 <Fragment key={i}>
-                  <path d={p.d} transform={flip} fill={filled ? fillInk(fill!) : 'none'} fillRule="evenodd" {...(line && !head && !tail ? strokeProps(line, castInk(line.c)) : { stroke: 'none' })} />
-                  {(head || tail) && <EndedLine d={p.d} line={{ ...line!, c: castInk(line!.c) }} head={head} tail={tail} transform={flip} />}
+                  <path d={p.d} transform={flip} fill={filled ? fillInk(fill!) : 'none'} fillRule="evenodd" {...(plain ? strokeProps({ w: line.w, ...lineStyle(line) }, lineInk(line)) : { stroke: 'none' })} />
+                  {line && !plain && <LineInks d={p.d} line={line} color={lineInk(line)} place={line.algn} head={head} tail={tail} transform={flip} />}
                 </Fragment>
               )
             })}
           </svg>
-          {(!fill || fill.t === 'none') && el.text && !(editing && !editing.cell && editing.sid === el.sid) && <TextView text={el.text} upended={box.flipV} client={client} live={live} frame={frame} bare cast />}
+          {(!fill || fill.t === 'none') && el.text && !(editing && !editing.cell && editing.sid === el.sid) && <TextView text={el.text} upended={box.flipV} box={box} client={client} live={live} frame={frame} bare cast />}
         </CastShadow>
       )}
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
       {el.effects && <EffectsFilter id={`fx${id}`} fx={el.effects} w={w} h={h} />}
       {((outline) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#fx${id})` }}>{outline}</div> : outline))(
         isRect && !s && !under && (solid || css) ? (
-          // (a picture is mirrored with it, as in PowerPoint 2016; a pattern, and a picture that is not to turn with the shape, are not)
-          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }), transform: fill?.t === 'grad' || (fill?.t === 'img' && !fill.still) ? flipCss(box) : undefined }} />
+          // (a picture is mirrored with it, as in PowerPoint 2016; a pattern is not)
+          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }), transform: fill?.t === 'grad' || fill?.t === 'img' ? flipCss(box) : undefined }} />
         ) : (
           <>
             {under &&
-              parts.map((p, i) => (p.fill === 'none' ? null : <Under key={i} d={p.d} box={box} slide={slide} fill={pathFill(under, p.fill)} url={url} tile={tile} />))}
+              parts.map((p, i) => (p.fill === 'none' ? null : <Under key={i} d={p.d} box={box} area={area!} fill={pathFill(under, p.fill)} url={url} tile={tile} />))}
             {css &&
               parts.map((p, i) =>
                 p.fill === 'none' ? null : (
                   <div key={i} style={{ position: 'absolute', inset: 0, ...(p.fill ? fillCss(pathFill(fill!, p.fill), url, tile, [box.w, box.h]) : css), clipPath: isRect ? undefined : clipPathOf(p.d), transform: flipCss(box) }} />
                 ),
               )}
-            {(solid || s) && (
+            {(solid || inked || s) && (
               <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
+                {inked && <defs dangerouslySetInnerHTML={{ __html: inked }} />}
+                {grad && <LineGradient id={`ln${id}`} line={s!} w={box.w} h={box.h} place={s!.algn} />}
+                {even && <LineGradient id={`lw${id}`} line={even.line} w={box.w} h={box.h} place={s!.algn} />}
                 {parts.map((p, i) => {
-                  const paint = solid && p.fill !== 'none' ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
+                  const paint = p.fill === 'none' ? undefined : inked ? `url(#fg${id}${p.fill ?? ''})` : solid ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
                   const line = p.stroke === false ? undefined : s
                   if (!paint && !line) return null
                   // (a path with a line end: its line is not its outline as it is)
                   const head = !!line?.head && p === ends.head
                   const tail = !!line?.tail && p === ends.tail
-                  const outline = (stroked: Stroke | undefined) => (
-                    <path
-                      key={i}
-                      d={p.d}
-                      transform={flip}
-                      fill={paint ?? 'none'}
-                      fillRule="evenodd"
-                      // (a compound line is the paths below)
-                      {...(stroked && !isCompound(stroked.cmpd) ? strokeProps(stroked, cssColor(stroked.c)) : { stroke: 'none' })}
-                    />
-                  )
-                  if (!head && !tail) return outline(line)
+                  const plain = line && plainOutline(line, line.algn, head, tail)
                   return (
                     <Fragment key={i}>
-                      {paint && outline(undefined)}
-                      <EndedLine d={p.d} line={line!} head={head} tail={tail} transform={flip} />
+                      {(paint || plain) && <path d={p.d} transform={flip} fill={paint ?? 'none'} fillRule="evenodd" {...(plain ? strokeProps({ w: line.w, ...lineStyle(line) }, grad ?? cssColor(line.c)) : { stroke: 'none' })} />}
+                      {line && !plain && <LineInks d={p.d} line={line} color={grad} whole={even} place={line.algn} head={head} tail={tail} transform={flip} />}
                     </Fragment>
                   )
                 })}
-                {/* (over the fill) */}
-                {s && isCompound(s.cmpd) && lined.map((p, i) => ((s.head && p === ends.head) || (s.tail && p === ends.tail) ? null : <CompoundLine key={`c${i}`} d={p.d} line={s} transform={flip} />))}
               </svg>
             )}
           </>
         ),
       )}
-      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} cast={copied} upended={box.flipV} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
+      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} box={box} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} cast={copied} upended={box.flipV} box={box} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
       {/* (the outline again, unseen: a thin one is 12px on the screen for the pointer, at any zoom) */}
       {hollow && (
         <svg className="de-hits" width={w} height={h} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
@@ -866,20 +934,21 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   let outline = pictureOutline(el, box.w, box.h)
   // what the frame makes of the bitmap, for a copy of the picture as it is seen (see common/copied-pictures.ts)
   const framing: Framing = { w: box.w, h: box.h, crop: el.crop, rot: box.rot, flipH: box.flipH, flipV: box.flipV, clip: outline?.areas }
-  // Use the same SVG stroke as a cut picture: a CSS outline cannot express the dash lengths.
+  // The line is outside of the picture, as PowerPoint has it. That of a plain box, thin or with pointed corners, is a
+  // CSS outline, which costs nothing; a CSS outline has no dashes of its own lengths and no rounded corners.
   // (an effect is of what is drawn inside the outline: a plain box is cut to one too, so that its line is in it)
+  const s = el.stroke
+  const place = s?.algn ?? 'out'
   const cast = !!el.shadow && slanted(el.shadow)
-  if (!outline && (el.stroke?.dash || el.effects || cast)) {
+  if (!outline && ((s && (s.dash || s.grad || s.algn || isCompound(s.cmpd) || (s.w > 2 && s.join !== 'miter'))) || el.effects || cast)) {
     const rect = `M0 0H${box.w}V${box.h}H0Z`
-    // (the line around the box, outside it, as the outline of a plain one and a PDF have it)
-    const out = (el.stroke?.w ?? 0) / 2
-    outline = { areas: [rect], line: `M${-out} ${-out}H${box.w + out}V${box.h + out}H${-out}Z` }
+    outline = { areas: [rect], lines: [rect] }
   }
   const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
   // a plain rectangle needs only a CSS outline
-  const line = el.stroke && cssColor(el.stroke.c)
-  if (el.stroke && !outline) style.outline = el.stroke.cmpd ? strokeCss(el.stroke) : `${el.stroke.w}px solid ${line ?? 'transparent'}`
+  const line = s && (s.grad ? `url(#${id}l)` : cssColor(s.c))
+  if (s && !outline) style.outline = `${s.w}px solid ${line ?? 'transparent'}`
   let img: CSSProperties = { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }
   // (a cut picture is flipped with its outline, by the box that cuts it)
   const flip = outline ? undefined : flipCss(box)
@@ -940,11 +1009,8 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
           )}
           {outline && line && (
             <svg width={Math.max(box.w, 1)} height={Math.max(box.h, 1)} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
-              {isCompound(el.stroke!.cmpd) ? (
-                <CompoundLine d={outline.line} line={el.stroke!} transform={flipPath(box)} />
-              ) : (
-                <path d={outline.line} transform={flipPath(box)} fill="none" {...strokeProps(el.stroke!, line)} />
-              )}
+              {s!.grad && <LineGradient id={`${id}l`} line={s!} w={box.w} h={box.h} place={place} />}
+              {outline.lines.map((d, i) => <LineInks key={i} d={d} line={s!} color={line} place={place} transform={flipPath(box)} />)}
             </svg>
           )}
         </>,
@@ -986,7 +1052,7 @@ function Diagonals({ cell }: { cell: TCell }) {
   return (
     <svg className="de-diag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
       {lines.map(([s, y1, y2]) => (
-        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" {...strokeProps(s!, cssColor(s!.c), Math.max(1, s!.w))} />
+        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" {...strokeProps({ w: Math.max(1, s!.w), ...lineStyle(s!, Math.max(1, s!.w)) }, cssColor(s!.c))} />
       ))}
     </svg>
   )
@@ -1129,8 +1195,21 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
     }
   })
   return (
-    <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table ref={ref} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
+    <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto', ...shadowCss(el.shadow) }} data-top={el.top}>
+      {el.shadow && slanted(el.shadow) && (
+        <CastShadow shadow={el.shadow} box={el.box} pad={8}>
+          {solidTable(el.rows) ? (
+            <div style={{ position: 'absolute', inset: 0, background: '#000' }} />
+          ) : (
+            <Copied.Provider value={true}>
+              <div style={{ position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: fromBox(el.box) }}>
+                <Els els={castEls([el], 0)} client={client} live={live} />
+              </div>
+            </Copied.Provider>
+          )}
+        </CastShadow>
+      )}
+      <table ref={ref} style={el.shadow && slanted(el.shadow) ? { position: 'relative' /* (over that) */ } : undefined} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />

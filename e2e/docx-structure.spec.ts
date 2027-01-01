@@ -74,12 +74,15 @@ describe('structure on the screen', () => {
     const long = table([['Name', 'Value'], ...Array.from({ length: 600 }, (_, i) => [`row ${i}`, `${i}`])], { header: 1 })
     const bytes = Buffer.from(await (await bareDocx(long, { rPrDefault: parts.rPrDefault })).arrayBuffer())
     const v = await viewer({ src: 'a.docx' }, { setup: (v) => v.page.route('**/a.docx', (r) => r.fulfill({ body: bytes })) })
-    await v.page.evaluate(() => {
-      let sc = document.querySelector<HTMLElement>('.de-pages')!.parentElement!
-      while (sc.parentElement && sc.scrollHeight <= sc.clientHeight + 10) sc = sc.parentElement
-      sc.scrollTop = sc.scrollHeight * 0.7
-    })
-    // (the page the row stands on is not drawn any more. Where it was still drawn, twice on CI, this says where the view is)
+    // (the first pages are shown before the others are laid out: 0.7 of the height they have then is still near the header)
+    const far = () =>
+      v.page.evaluate(() => {
+        const sc = document.querySelector<HTMLElement>('.de-scroll')!
+        sc.scrollTop = sc.scrollHeight * 0.7
+        return sc.scrollTop > 8000
+      })
+    await expectPoll(far, true)
+    // (the page the row stands on is not drawn any more; where it is, this says where the view is)
     const drawn = () =>
       v.page.evaluate(() => {
         const sc = document.querySelector<HTMLElement>('.de-scroll')!

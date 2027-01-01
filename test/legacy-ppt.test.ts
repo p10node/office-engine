@@ -1,3 +1,4 @@
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'fs'
 import { deflateSync } from 'node:zlib'
@@ -89,7 +90,7 @@ describe('PowerPoint 97-2003', () => {
     expect(withText(slides[2], 'Oval')).toMatchObject({ geom: 'ellipse', fill: { c: '#10b981' }, stroke: { c: '#065f46', w: 25400 / 9525 } })
     const arrow = withText(slides[2], 'Arrow')
     expect(arrow.geom).toBe('rightArrow')
-    expect(arrow.fill).toEqual({ t: 'grad', css: 'linear-gradient(180deg, #f59e0b 0%, #fef3c7 100%)' })
+    expect(said(arrow.fill)).toBe('linear-gradient(180deg, #f59e0b 0%, #fef3c7 100%)')
     expect(withText(slides[2], 'A free text box').text!.paras[0].runs[1]).toMatchObject({ b: true, color: '#7c3aed', font: expect.stringContaining('Georgia') })
     const line = s3.find((e) => e.geom === 'line')!
     expect(line.stroke).toMatchObject({ c: '#dc2626', tail: 'triangle' })
@@ -541,7 +542,7 @@ describe('PowerPoint 97-2003', () => {
       [-270, 0, two(90, R, B)], [-315, 0, two(135, R, B)], [-45, 0, two(225, R, B)],
     ]
     const fills = await fillsOf(rows.map(([angle, focus]) => ({ props: [[P.fillType, 7], [P.fillAngle, fixed(angle)], [P.fillFocus, focus >>> 0]] })))
-    expect(fills).toEqual(rows.map(([, , css]) => ({ t: 'grad', css })))
+    expect(fills.map(said)).toEqual(rows.map((r) => r[2]))
   })
 
   test('a gradient of several colors, its focus anywhere, and its transparency (#833)', async () => {
@@ -549,10 +550,10 @@ describe('PowerPoint 97-2003', () => {
     const colors = cat(u16(3), u16(3), u16(8), ...([['FF0000', 0], ['FFFF00', 0.25], ['0000FF', 1]] as const).flatMap(([c, at]) => [u32(oa(c)), u32(fixed(at))]))
     const preset = (focus: number, more: [number, number][] = []) => ({ props: [[P.fillType, 7], [P.fillFocus, focus >>> 0], ...more] as [number, number][], complex: [[0x0197, colors]] as [number, Uint8Array][] })
     const fills = await fillsOf([preset(100), preset(0), preset(50), { props: [[P.fillType, 7], [P.fillFocus, 20]] }, { props: [[P.fillType, 7], [P.fillFocus, 100], [0x0182, fixed(0.5)]] }, preset(100, [[0x0182, fixed(0.2)]]), preset(-20), { props: [[P.fillType, 7], [P.fillFocus, 100]], complex: [[0x0197, cat(u16(1), u16(1), u16(8), u32(oa('00FF00')), u32(0))]] }])
-    expect(fills.map((f) => (f as { css: string }).css)).toEqual([
+    expect(fills.map((f) => said(f))).toEqual([
       'linear-gradient(180deg, #ff0000 0%, #ffff00 25%, #0000ff 100%)',
       'linear-gradient(180deg, #0000ff 0%, #ffff00 75%, #ff0000 100%)',
-      'linear-gradient(180deg, #ff0000 0%, #ffff00 12%, #0000ff 50%, #ffff00 87%, #ff0000 100%)',
+      'linear-gradient(180deg, #ff0000 0%, #ffff00 12.5%, #0000ff 50%, #ffff00 87.5%, #ff0000 100%)',
       'linear-gradient(180deg, #ff0000 0%, #0000ff 20%, #ff0000 100%)',
       'linear-gradient(180deg, rgba(255,0,0,0.5) 0%, #0000ff 100%)',
       // (from the opacity of the first to that of the last)
@@ -566,7 +567,7 @@ describe('PowerPoint 97-2003', () => {
   test('a gradient to a darker or lighter fill color', async () => {
     const b = oneSlide(() => [0x10cc01f0, 0x104602f0, 0x100000f0].map((v, i) => shape({ spt: 1, at: [100 + 400 * i, 100, 300, 300], props: [[P.fillType, 7], [P.fillFocus, 100], [P.fillColor, oa('FF0000')], [P.fillBackColor, v]] })))
     const fills = shapes((await openPpt(b.build())).slides[0]).map((e) => e.fill)
-    expect(fills.map((f) => (f as { css: string }).css)).toEqual(['cc0000', 'ffb9b9', 'ff0000'].map((c) => `linear-gradient(180deg, #ff0000 0%, #${c} 100%)`))
+    expect(fills.map((f) => said(f))).toEqual(['cc0000', 'ffb9b9', 'ff0000'].map((c) => `linear-gradient(180deg, #ff0000 0%, #${c} 100%)`))
   })
 
   test('a gradient around a rectangle has it where the file says (#833)', async () => {
@@ -579,12 +580,12 @@ describe('PowerPoint 97-2003', () => {
       // (an angle says nothing here)
       { props: [[P.fillType, 5], [P.fillAngle, fixed(-90)], [P.fillFocus, 100]] },
     ])
-    expect(fills).toEqual([
-      { t: 'grad', css: 'radial-gradient(circle, #ff0000 0%, #0000ff 100%)' },
-      { t: 'grad', css: 'radial-gradient(circle, #0000ff 0%, #ff0000 100%)' },
-      { t: 'grad', css: 'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%)', rect: [0, 0, 1, 1] },
-      { t: 'grad', css: 'radial-gradient(circle at 100% 0%, #0000ff 0%, #ff0000 100%)', rect: [1, 0, 0, 1] },
-      { t: 'grad', css: 'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%)', rect: [0, 0, 1, 1] },
+    expect(fills.map(said)).toEqual([
+      'radial-gradient(circle, #ff0000 0%, #0000ff 100%)',
+      'radial-gradient(circle, #0000ff 0%, #ff0000 100%)',
+      'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%) rect 0 0 1 1',
+      'radial-gradient(circle at 100% 0%, #0000ff 0%, #ff0000 100%) rect 1 0 0 1',
+      'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%) rect 0 0 1 1',
     ])
   })
 
@@ -592,7 +593,7 @@ describe('PowerPoint 97-2003', () => {
     const grad: [number, number][] = [[P.fillType, 7], [P.fillAngle, fixed(90)], [P.fillFocus, 100], [P.rotation, fixed(30)]]
     const fills = await fillsOf([{ props: grad }, { props: grad, flags: 0x40 }, { props: [...grad, [P.fillBooleans, 0x00300030]] }])
     // (in the shape's own space: red is on the left of the slide in the first two)
-    expect(fills.map((f) => (f as { css: string }).css.slice(0, 24))).toEqual(['linear-gradient(60deg, #', 'linear-gradient(240deg, ', 'linear-gradient(90deg, #'])
+    expect(fills.map((f) => said(f).slice(0, 24))).toEqual(['linear-gradient(60deg, #', 'linear-gradient(240deg, ', 'linear-gradient(90deg, #'])
   })
 
   test('a picture keeps its grayscale, black and white, brightness and contrast (#833)', async () => {

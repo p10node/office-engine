@@ -6,29 +6,31 @@ import type { FontBook } from '../font/book'
 import { bounds, multiply, parseColor, parsePath, rectPath, rotate, scale, transformPath, translate, IDENTITY } from '../draw/path'
 import { decodeGif, decodePng, imageLoader, jpegInfo, sniffImage } from '../draw/image'
 import { svgItems } from '../draw/svg-in'
-import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
+import { layoutParagraphs, type LaidOut, type LayoutOptions, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
-import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
+import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg } from '../draw/types'
 import { openHref } from '../url'
 import { plainBullet } from '../draw/stdfont'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
-import { compoundLines, isCompound, lineStyle, withEnds } from './lines'
+import { lineArea, outlineInks } from './lines'
+import { gradientPaint, isRect, stopsOf } from './gradient'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
 import { boundsOf, groupRuns } from './group-fx'
-import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
-import { ALIGN, tileSize } from './picfill'
+import { pictureShadow, png, shadowMatrix, slanted, solidTable, type PictureShadow } from './shadow'
+import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { acrossOf, flowOf, spacedAbove, STACKED_GAP, uprightBox } from './direction'
+import { firstIndent, firstLead, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
 export { lineEnd } from './lines'
 
-/** the directions of text that is laid out turned (`a:bodyPr vert`, `a:tcPr vert`) */
-const VERTICAL = new Set(['vert', 'eaVert', 'vert270', 'mongolianVert', 'wordArtVertRtl'])
+/** how PowerPoint spaces lines (see `lineShift`, which does the same on the screen) */
+const LEADING = { first: firstLead }
 
 /** characters of a symbol font as the file has them (split by it, they come out on their own) */
 const SYMBOLS = /([\uF020-\uF0FF])/
@@ -260,16 +262,16 @@ class SlideDrawer {
       return c ? [{ t: 'path', d: clip, fill: { t: 'color', color: c }, ...(rule ? { rule } : {}) }] : []
     }
     if (fill.t === 'grad') {
-      const stops = fill.rect && gradStops(fill.css)
-      if (stops?.length) {
-        const items = rectGradient(stops, fill.rect!, box.w, box.h).map(({ points, line: [x0, y0, x1, y1], stops }): DrawItem => ({
+      const stops = isRect(fill.grad) ? stopsOf(fill.grad) : []
+      if (stops.length) {
+        const items = rectGradient(stops, fill.grad.path!.to, box.w, box.h).map(({ points, line: [x0, y0, x1, y1], stops }): DrawItem => ({
           t: 'path',
           d: [...points.map(([x, y], i) => ({ k: i ? ('L' as const) : ('M' as const), x: box.x + x, y: box.y + y })), { k: 'Z' as const }],
           fill: { t: 'linear', x0: box.x + x0, y0: box.y + y0, x1: box.x + x1, y1: box.y + y1, stops },
         }))
         return [{ t: 'group', clip, ...(rule ? { clipRule: rule } : {}), items }]
       }
-      const paint = gradient(fill.css, box)
+      const paint = gradientPaint(fill.grad, box)
       return paint ? [{ t: 'path', d: clip, fill: paint, ...(rule ? { rule } : {}) }] : []
     }
     if (fill.t === 'img') {
@@ -337,16 +339,17 @@ class SlideDrawer {
   }
 
   /**
-   * The part of the slide's background `paint` that lies under the outline `d` of a shape at `box`: drawn where the
-   * slide has it, so that the shape's turn and flips do not move it. (The page is white under a see-through one.)
+   * What the outline `d` of a shape at `box` shows of `paint` laid over a place of the slide, so that the shape's turn
+   * and flips do not move it: of an upright picture (`uprightArea`), or, with no `area`, of the slide's background.
+   * (The page is white under a see-through one.)
    */
-  private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
+  private async seenThrough(paint: Fill, d: Seg[], box: Box, flip: Matrix, area?: { x: number; y: number; w: number; h: number }): Promise<DrawItem> {
     const placed = multiply(flip, boxMatrix(box))
     // (a flip is its own inverse)
     const back = multiply(fromBox(box), flip)
     const at = transformPath(d, placed)
-    const slide = { x: 0, y: 0, ...this.under }
-    return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
+    const items = await this.fill(paint, at, area ?? { x: 0, y: 0, ...this.under }, 'evenodd')
+    return { t: 'group', transform: back, items: area ? items : [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...items] }
   }
 
   private async shape(el: Extract<SlideEl, { t: 'shape' }>): Promise<DrawItem[]> {
@@ -356,7 +359,7 @@ class SlideDrawer {
     // the text first: a shape that grows to its text is drawn at the size it grows to
     let text: DrawItem[] = []
     if (el.text && !el.text.empty) {
-      let laid = await this.text(el.text, box.w, box.h, box.flipV, frameOfText(el, box.w, box.h))
+      let laid = await this.text(el.text, box.w, box.h, box, frameOfText(el, box.w, box.h))
       text = laid.items
       // the height whose text rectangle holds the text, laid out again for the rectangle of that height
       let tall = box.h
@@ -364,13 +367,13 @@ class SlideDrawer {
         const next = heightFor(el, box.w, laid.needed)
         if (next === undefined || next <= tall + 1) break
         tall = next
-        laid = await this.text(el.text, box.w, tall, box.flipV, frameOfText(el, box.w, tall))
+        laid = await this.text(el.text, box.w, tall, box, frameOfText(el, box.w, tall))
       }
       if (tall > box.h) {
         // the top stays where it is, unless the text is anchored at the bottom (it grows up) or the middle (both ways)
         const grow = tall - box.h
         // (upside down, the side the text begins at is the other one)
-        const up = el.text.anchor === 'ctr' ? grow / 2 : (el.text.anchor === 'b') !== !!box.flipV ? grow : 0
+        const up = el.text.anchor === 'ctr' ? grow / 2 : (el.text.anchor === 'b') !== (el.text.upright ? acrossOf(box.rot).over : !!box.flipV) ? grow : 0
         // the centre moves down the shape's own (turned) height by what it grows below its anchored edge
         const d = grow / 2 - up
         const a = ((box.rot ?? 0) * Math.PI) / 180
@@ -392,10 +395,11 @@ class SlideDrawer {
       const p = { ...own, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
       if (!isLine && el.fill && p.fill !== 'none') {
         const paint = pathFill(el.fill, p.fill)
-        if (!paint.under) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
-        else shapeItems.push(await this.backgroundUnder(paint, p.d, box, flip))
+        const area = paint.under ? undefined : uprightArea(paint, box)
+        if (!paint.under && !area) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+        else shapeItems.push(await this.seenThrough(paint, p.d, box, flip, area))
       }
-      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail))) shapeItems.push(item)
+      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, el.stroke, linePaint(el.stroke, lineArea(el.stroke, box.w, box.h, el.stroke.algn)), { place: el.stroke.algn, head: own === ends.head, tail: own === ends.tail })) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
     // (a shape with no fill casts its text's shadow too, as in PowerPoint)
@@ -463,13 +467,12 @@ class SlideDrawer {
       items.push(faded(all))
     }
     if (el.stroke) {
-      // a rectangle's is a CSS outline: around the box, outside it. A shape's runs along it
+      // (around the picture, outside of it)
       const s = el.stroke
-      const c = parseColor(s.c)
-      if (c) {
-        const d = outline ? transformPath(parsePath(outline.line), flip) : rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w)
-        items.push(...(isCompound(s.cmpd) ? strokeItems(d, { ...s, head: undefined, tail: undefined }) : [{ t: 'path' as const, d, stroke: strokeOf(s, c, s.w, outline ? 'round' : 'miter') }]))
-      }
+      const place = s.algn ?? 'out'
+      const paint = linePaint(s, lineArea(s, box.w, box.h, place))
+      const line = (outline ? outline.lines.map(parsePath) : [rectPath(0, 0, box.w, box.h)]).flatMap((d) => strokeItems(d, s, paint, { place }))
+      if (line.length) items.push(...(box.flipH || box.flipV ? [{ t: 'group' as const, transform: flip, items: line }] : line))
     }
     const glow = this.effects(el.effects, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
     const lit = glow ? [glow] : []
@@ -521,12 +524,12 @@ class SlideDrawer {
         const cell = row.cells[ci]
         const t = cell.text
         // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
-        if (cell.hidden || !t || VERTICAL.has(t.vert ?? '')) continue
+        if (cell.hidden || !t || t.vert) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const paras = await this.paras(t)
         // (the space after the last paragraph of a cell takes no room)
         if (paras.length) paras[paras.length - 1].after = 0
-        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) }))
       }
     }
     const heights = rowHeights(rows, (ri, ci) => {
@@ -539,12 +542,17 @@ class SlideDrawer {
     const fills: DrawItem[] = []
     const texts: DrawItem[] = []
     const borders: DrawItem[] = []
+    // (what is seen of the borders outside of the table: the rest lies on its cells)
+    const around: DrawItem[] = []
+    const [wide, high] = [xs[xs.length - 1], ys[ys.length - 1]]
     const edge = (s: Stroke | undefined, x0: number, y0: number, x1: number, y1: number) => {
-      const c = s && parseColor(s.c)
-      if (!s || !c) return
+      const color = s && parseColor(s.c)
+      if (!s || !color) return
+      const c: Paint = { t: 'color', color }
       const d: Seg[] = [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }]
-      if (isCompound(s.cmpd)) borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w), head: undefined, tail: undefined }))
-      else borders.push({ t: 'path', d, stroke: strokeOf(s, c, Math.max(1, s.w)) })
+      const items = strokeItems(d, { ...s, w: Math.max(1, s.w) }, c)
+      borders.push(...items)
+      if ((x0 === x1 && (x0 === 0 || x0 === wide)) || (y0 === y1 && (y0 === 0 || y0 === high))) around.push(...items)
     }
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
@@ -561,7 +569,7 @@ class SlideDrawer {
           const free = Math.max(0, h - t.ins[1] - t.ins[3] - own.height)
           texts.push({ t: 'group', transform: translate(x + t.ins[0], y + t.ins[1] + (t.anchor === 'ctr' ? free / 2 : t.anchor === 'b' ? free : 0)), items: own.items })
         }
-        else if (t && VERTICAL.has(t.vert ?? '')) texts.push({ t: 'group', transform: translate(x, y), items: (await this.text(t, w, h)).items })
+        else if (t && t.vert) texts.push({ t: 'group', transform: translate(x, y), items: (await this.text(t, w, h)).items })
         edge(cell.tlbr, x, y, x + w, y + h)
         edge(cell.bltr, x, y + h, x + w, y)
         edge(cell.bt, x, y, x + w, y)
@@ -579,7 +587,13 @@ class SlideDrawer {
         }
       }
     }
-    return [{ t: 'group', transform: boxMatrix(el.box), items: [...fills, ...texts, ...borders] }]
+    const items = [...fills, ...texts, ...borders]
+    const cast = el.shadow && solidTable(rows) ? [{ t: 'path' as const, d: rectPath(0, 0, wide, high), fill: { t: 'color' as const, color: BLACK } }, ...around] : items
+    const box = { ...el.box, w: wide, h: high }
+    const shadow = el.shadow ? shadowItem(el.shadow, cast, box, { clear: [], glow: false, most: cast.length > MAX_CAST ? 2 : 8 }) : null
+    const out: DrawItem = { t: 'group', transform: boxMatrix(el.box), items: [...(shadow ? [shadow] : []), ...items] }
+    if (shadow) this.castBy.set(out, [{ ...out, items }])
+    return [out]
   }
 
   private missed = new Set<string>()
@@ -661,7 +675,8 @@ class SlideDrawer {
       color: parseColor(r.color) ?? BLACK,
       ...(r.line && parseColor(r.line.c) ? { outline: { color: parseColor(r.line.c)!, width: r.line.w } } : {}),
       ...(r.hollow ? { hollow: true } : {}),
-      ...(r.grad ? { gradient: (box) => gradient(r.grad!, box) as Extract<Paint, { t: 'linear' | 'radial' }> | null } : {}),
+      ...(r.grad ? { gradient: (box) => gradientPaint(r.grad!, box) } : {}),
+      ...(r.line?.grad ? { outlineGradient: (box) => gradientPaint(r.line!.grad!, box) } : {}),
       ...(r.u && parseColor(r.uColor) ? { underlineColor: parseColor(r.uColor)! } : {}),
       ...(r.u ? { underline: true } : {}),
       ...(r.u && r.uStyle ? ((x) => ({ ...(x.style === 'solid' ? {} : { underlineStyle: x.style }), ...(x.heavy ? { underlineHeavy: true } : {}) }))(underlineOf(r.uStyle)) : {}),
@@ -726,7 +741,8 @@ class SlideDrawer {
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       ...(p.marR ? { marR: p.marR } : {}),
-      indent: p.indent,
+      // (that of a list item is where its mark is, see `markPlace`)
+      indent: bullet && mark ? p.indent : firstIndent(p),
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
       after: p.spcAft,
@@ -739,13 +755,26 @@ class SlideDrawer {
    * A shape's text in its box (box-local px): insets, columns, vertical anchor, vertical text turned, text that shrinks
    * to fit (`normAutofit`). `needed`: the box height the text takes (its insets too), for a shape that grows to it.
    */
-  private async text(t: TextBody, w: number, h: number, upended?: boolean, frame?: Margins): Promise<{ items: DrawItem[]; needed: number; vertical: boolean }> {
+  private async text(t: TextBody, w: number, h: number, shape?: Pick<Box, 'rot' | 'flipV'>, frame?: Margins): Promise<{ items: DrawItem[]; needed: number; vertical: boolean }> {
     if (t.empty) return { items: [], needed: 0, vertical: false }
-    const vertical = VERTICAL.has(t.vert ?? '')
-    // the text rectangle is the outline's: its sides are turned into those of text that is laid out turned
-    let [rl, rt, rr, rb] = frame ?? [0, 0, 0, 0]
-    if (vertical) [rl, rt, rr, rb] = t.vert === 'vert270' ? [rb, rl, rt, rr] : [rt, rr, rb, rl]
-    const [l, top, r, b] = [t.ins[0] + rl, t.ins[1] + rt, t.ins[2] + rr, t.ins[3] + rb]
+    if (t.upright && shape) {
+      // (in a box of its own, turned back by what the shape is turned by)
+      const at = uprightBox({ w, h, rot: shape.rot, flipV: shape.flipV }, frame)
+      const own = await this.text({ ...t, upright: undefined }, at.w, at.h)
+      return { items: [{ t: 'group', transform: multiply(rotate(-(shape.rot ?? 0), at.w / 2, at.h / 2), translate(at.x, at.y)), items: own.items }], needed: own.needed, vertical: own.vertical || acrossOf(shape.rot).side }
+    }
+    const way = flowOf(t.vert)
+    const vertical = !!way
+    const up = way?.mode === 'sideways-lr'
+    // (lines that go from left to right: laid out as those from right to left, and put in the other order)
+    const back = way?.mode === 'vertical-lr'
+    const how: Pick<LayoutOptions, 'leading' | 'standing'> = {
+      ...(spacedAbove(way) ? { leading: LEADING } : {}),
+      ...(way?.letters === 'upright' ? { standing: { letters: 'all', gap: STACKED_GAP } } : way?.letters === 'mixed' ? { standing: { letters: 'mixed' } } : {}),
+    }
+    // the sides of the text rectangle and the insets, turned into those of text that is laid out turned
+    const [il, it, ir, ib] = t.ins.map((v, i) => v + (frame?.[i] ?? 0))
+    const [l, top, r, b] = up ? [ib, il, it, ir] : vertical ? [it, ir, ib, il] : [il, it, ir, ib]
     // vertical text is laid out across the box's height, then turned
     const bw = vertical ? h : w
     const bh = vertical ? w : h
@@ -753,8 +782,8 @@ class SlideDrawer {
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
     const paras = await this.paras(t)
-    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
-    const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room) : { items: out.items, height: out.height })
+    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
+    const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room, back) : back ? columns(out, 1, 0, Infinity, back) : { items: out.items, height: out.height })
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
     const fits = (o: LaidOut, f: { height: number }) => f.height <= room + 1 && o.width <= colW + 1
@@ -795,21 +824,18 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, breakAt: colW, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, breakAt: colW, ...how, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }
-    const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : t.anchor === 'b' ? room - laid.height : 0
+    const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : (t.anchor === 'b') !== back ? room - laid.height : 0
     let m: Matrix = translate(l + dx, top + dy)
-    if (vertical) m = multiply(m, t.vert === 'vert270' ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
-    const turn = (t.rot ?? 0) + (upended ? 180 : 0)
+    if (vertical) m = multiply(m, up ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
+    const turn = (t.rot ?? 0) + (shape?.flipV ? 180 : 0)
     if (turn % 360) m = multiply(m, rotate(turn, w / 2, h / 2))
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + t.ins[1] + t.ins[3], vertical }
   }
 }
-
-/** a line's ends on the paths that have them */
-const endsOf = (s: Stroke, head: boolean, tail: boolean): Stroke => (head && tail ? s : { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
 
 async function recolorImage(image: ImageData, steps: PictureSteps, key: string | undefined): Promise<ImageData> {
   const kind = sniffImage(image.bytes)
@@ -899,7 +925,7 @@ function boxMatrix(b: Box): Matrix {
 /** and back */
 const fromBox = (b: Box): Matrix => multiply(translate(-b.x, -b.y), rotate(-(b.rot ?? 0), b.w / 2, b.h / 2))
 
-/** `linear-gradient(Adeg, c p%, …)` / `radial-gradient(circle at X% Y%, …)` as the engine writes them, over `box` as CSS spans them */
+/** a gradient of CSS (that of a cell or of a data bar), `linear-gradient(Adeg, c p%, …)` or `radial-gradient(circle at X% Y%, …)`, over `box` as CSS spans it */
 export function gradient(css: string, box: { x: number; y: number; w: number; h: number }): Paint | null {
   const stops = gradStops(css)
   if (!stops.length) return null
@@ -922,24 +948,28 @@ export function gradient(css: string, box: { x: number; y: number; w: number; h:
   return { t: 'linear', x0: cx - dx * half, y0: cy - dy * half, x1: cx + dx * half, y1: cy + dy * half, stops }
 }
 
-/** `s` as a stroke of a page, `width` wide; `join`: what its corners are where the file says nothing */
-const strokeOf = (s: Stroke, c: Rgba, width = s.w, join: 'miter' | 'round' = 'round'): StrokeStyle => ({ paint: { t: 'color', color: c }, width, ...lineStyle(s, width, join) })
+/** what the line `s` is drawn with: its color, or its gradient over `area` (see `lineArea`) */
+function linePaint(s: Stroke, area: { x: number; y: number; w: number; h: number }): Paint | null {
+  const color = parseColor(s.c)
+  return (s.grad && gradientPaint(s.grad, area)) ?? (color && { t: 'color', color })
+}
 
-/** a shape's outline, with its line ends (see `withEnds`) */
-function strokeItems(d: Seg[], s: Stroke): DrawItem[] {
-  const c = parseColor(s.c)
-  if (!c) return []
-  const { line, heads } = s.head || s.tail ? withEnds(d, s) : { line: d, heads: [] }
+/** the line `s` along `d`, drawn with `paint` (see `outlineInks`) */
+function strokeItems(d: Seg[], s: Stroke, paint: Paint | null, at: Parameters<typeof outlineInks>[2] = {}): DrawItem[] {
+  if (!paint) return []
+  const inks = outlineInks(d, s, at)
   // a see-through line and its ends are drawn whole and then made see-through: of one color where they overlap
-  const color = heads.length ? { ...c, a: 1 } : c
-  const items: DrawItem[] = isCompound(s.cmpd)
-    ? compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: strokeOf(s, color, l.w) }))
-    : [{ t: 'path', d: line, stroke: strokeOf(s, color) }]
-  for (const head of heads) {
-    if (head.open) items.push({ t: 'path', d: head.d, stroke: { paint: { t: 'color', color }, width: s.w, join: 'miter', cap: 'butt' } })
-    else items.push({ t: 'path', d: head.d, fill: { t: 'color', color } })
-  }
-  return heads.length && c.a < 1 ? [{ t: 'group', opacity: c.a, items }] : items
+  // (a gradient that is more see-through in one place than in another is drawn as it is)
+  const alphas = paint.t === 'color' ? [paint.color.a] : paint.stops.map((p) => p.color.a)
+  const see = ((at.head && s.head) || (at.tail && s.tail)) && alphas.every((a) => a === alphas[0]) ? alphas[0] : 1
+  const whole = (c: Rgba): Rgba => ({ ...c, a: 1 })
+  const color: Paint = see >= 1 ? paint : paint.t === 'color' ? { t: 'color', color: whole(paint.color) } : { ...paint, stops: paint.stops.map((p) => ({ ...p, color: whole(p.color) })) }
+  const items = inks.map(({ d, line, rule }): DrawItem => {
+    if (!line) return { t: 'path', d, fill: color, ...(rule ? { rule } : {}) }
+    const { w: width, ...look } = line
+    return { t: 'path', d, stroke: { paint: color, width, ...look } }
+  })
+  return see < 1 ? [{ t: 'group', opacity: see, items }] : items
 }
 
 /** the paragraph's text `scale` times as large, its lines `reduce` closer (text shrunk to fit its shape) */
@@ -960,9 +990,9 @@ function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
 /**
  * Lines flowed into `n` columns `step` px apart, each as high as the box's `room`, or as much higher as the text needs
  * to fit in them (as `fitColumns` does on the screen): a line goes to the next column when it would end below the
- * column, unless it is the column's first
+ * column, unless it is the column's first. `back`: the last line of each column first
  */
-function columns(out: LaidOut, n: number, step: number, room: number): { items: DrawItem[]; height: number } {
+function columns(out: LaidOut, n: number, step: number, room: number, back = false): { items: DrawItem[]; height: number } {
   const lines = out.lines ?? []
   if (!lines.length) return { items: out.items, height: out.height }
   /** the lines of each column when columns are `tall`, and the height of the highest */
@@ -998,11 +1028,14 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   const items: DrawItem[] = []
   laid.at.forEach(({ col, top }, i) => {
     const part = out.items.slice(lines[i].start, lines[i].end)
-    if (part.length) items.push({ t: 'group', transform: translate(col * step, -top), items: part })
+    if (part.length) items.push({ t: 'group', transform: translate(col * step, back ? laid.height + top - lines[i].top - lines[i].bottom : -top), items: part })
   })
   return { items, height: laid.height }
 }
 
+
+/** things in a table past which the blur of its shadow is of two steps: each step draws all of them again */
+const MAX_CAST = 1000
 
 /** tiles of a tiled picture past which it is stretched */
 const MAX_TILES = 4096
@@ -1075,9 +1108,10 @@ function silhouette(items: DrawItem[], c: Rgba, blur = 0): DrawItem[] {
       if (fill || stroke) out.push({ t: 'path', d: it.d, ...(fill ? { fill } : {}), ...(it.rule ? { rule: it.rule } : {}), ...(stroke ? { stroke } : {}) })
     } else if (it.t === 'text') {
       // (an `echo`: a copy and a search of the page have the text once)
-      const a = it.paint ? alphaOf(it.paint) : Math.max(it.fill.a, it.outline?.color.a ?? 0)
+      const edge = it.outline ? alphaOf(it.outline.paint ?? { t: 'color', color: it.outline.color }) : 0
+      const a = it.paint ? alphaOf(it.paint) : Math.max(it.fill.a, edge)
       const pale = c.a * (blur > 0 ? Math.min(1, (it.size / 4 + (it.outline?.width ?? 0)) / blur) : 1)
-      if (a > 0) out.push({ ...it, fill: { ...c, a: pale * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { ...it.outline, color: { ...c, a: pale * it.outline.color.a } } } : {}), echo: true })
+      if (a > 0) out.push({ ...it, fill: { ...c, a: pale * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { width: it.outline.width, color: { ...c, a: pale * edge } } } : {}), echo: true })
     } else if (it.t === 'image') out.push({ t: 'path', d: rectPath(it.x, it.y, it.w, it.h), fill: as(it.opacity ?? 1) })
     else if (it.t === 'group') {
       const inner = silhouette(it.items, c, blur)

@@ -179,8 +179,8 @@ describe('the paint of a slide', () => {
         ['RBRB', 'BRBR', 'RBRB', 'BRBR'],
         ['RBRB', 'RBRB', 'RBRB', 'RBRB'],
       ]])
-      // with an outline: the same (a picture that does not turn with its shape is left out)
-      for (const i of [0, 1, 2, 3, 4]) expect(flips.map((_, j) => corners(at, 140 + j * 260, 20 + i * 90))).toEqual(seen[i])
+      // with an outline: the same
+      for (const i of [0, 1, 2, 3, 4, 5]) expect(flips.map((_, j) => corners(at, 140 + j * 260, 20 + i * 90))).toEqual(seen[i])
     }
     // its text is not mirrored
     const mirrored = await frame.locator('[data-top="101"] .de-txt span').first().evaluate((e) => {

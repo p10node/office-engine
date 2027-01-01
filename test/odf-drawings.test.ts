@@ -245,8 +245,8 @@ describe('odt: shapes keep their form and fill (#1550)', () => {
   })
 
   test('a picture that is repeated has the size its fill says; a text box has its dashes and its background', async () => {
-    // (the picture is a pixel of 0.75 points)
-    expect(await filled('draw:fill="bitmap" draw:fill-image-name="I" draw:fill-image-width="0.75in" draw:fill-image-height="1.5in"')).toContain('sx="7200000" sy="14400000"')
+    // (the picture is a pixel, and says no resolution: 1 point as a tile, as PowerPoint has it, see `tileUnit`)
+    expect(await filled('draw:fill="bitmap" draw:fill-image-name="I" draw:fill-image-width="0.75in" draw:fill-image-height="1.5in"')).toContain('sx="5400000" sy="10800000"')
     const box = (props: string) => xmlOf(`<draw:frame ${at}><draw:text-box><text:p>t</text:p></draw:text-box></draw:frame>`, gr(props), named)
     expect(await box('draw:stroke="dash" draw:stroke-dash="D"')).toMatch(/<a:ln [^>]*>.*?<a:(prstDash|custDash)/)
     // (a fill without a color does not hide it)

@@ -261,7 +261,10 @@ test('the lines of a list are as high as those of its text, whatever the size of
   const broken = async (spacing: string, size: number) => (await drawn(item(`<a:br><a:rPr lang="en-US" sz="${size}"/></a:br>` + run('after'), spacing + DOT))).text.map((t) => [t.s, Math.round(t.y)])
   expect(await broken('', 1500)).toEqual([['•', 19], ['after', 43]])
   expect(await broken('', 3000)).toEqual([['•', 38], ['after', 67]])
-  expect(await broken('<a:lnSpc><a:spcPts val="3000"/></a:lnSpc>', 1500)).toEqual([['•', 27], ['after', 67]])
+  expect(await broken('<a:lnSpc><a:spcPts val="3000"/></a:lnSpc>', 1500)).toEqual([['•', 30], ['after', 70]])
+  // (where a line of text of that size and spacing stands)
+  const text = (await drawn(item(run('text') + run('after'), '<a:lnSpc><a:spcPts val="3000"/></a:lnSpc><a:buNone/>'))).text
+  expect(Math.round(text[0].y)).toBe(30)
 })
 
 test('in the PDF too a size in points stays where the text is made smaller to fit', async () => {

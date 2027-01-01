@@ -1,3 +1,4 @@
+import { said } from './_gradient'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { convertCfb } from '../src/core/legacy'
 import { mayBePlain, plainFormat } from '../src/core/plain'
@@ -123,7 +124,7 @@ describe('visio: the sample drawing', () => {
 
     // the first stop at the top (the angle is clockwise from left-to-right)
     const ellipse = under(s, 'Ellipse')
-    expect(ellipse.fill).toEqual({ t: 'grad', css: 'linear-gradient(180deg, #ccfbf1 0%, #14b8a6 100%)' })
+    expect(said(ellipse.fill)).toBe('linear-gradient(180deg, #ccfbf1 0%, #14b8a6 100%)')
     expect(ellipse.path!.match(/C/g)).toHaveLength(4)
     box(ellipse, 0.5, 8.5 - 6.45 - 0.65, 2.2, 1.3)
 
@@ -477,12 +478,12 @@ describe('visio: fills, lines and text', () => {
       ),
     )
     const s = slides[0]
-    expect(under(s, 'across').fill).toEqual({ t: 'grad', css: 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' })
-    expect(under(s, 'axial').fill).toEqual({ t: 'grad', css: 'linear-gradient(180deg, #ffffff 0%, #000000 50%, #ffffff 100%)' })
-    expect(under(s, 'radial').fill).toEqual({ t: 'grad', css: 'radial-gradient(circle, #000000 0%, #ffffff 100%)' })
+    expect(said(under(s, 'across').fill)).toBe('linear-gradient(90deg, #000000 0%, #ffffff 100%)')
+    expect(said(under(s, 'axial').fill)).toBe('linear-gradient(180deg, #ffffff 0%, #000000 50%, #ffffff 100%)')
+    expect(said(under(s, 'radial').fill)).toBe('radial-gradient(circle, #000000 0%, #ffffff 100%)')
     expect(under(s, 'hatch').fill).toEqual({ t: 'solid', c: '#a6a6a6' })
-    expect(under(s, 'stops').fill).toEqual({ t: 'grad', css: 'linear-gradient(90deg, #ff0000 0%, rgba(0,255,0,0.5) 40%, #0000ff 100%)' })
-    expect(under(s, 'from center').fill).toEqual({ t: 'grad', css: 'radial-gradient(circle, #ff0000 0%, #0000ff 100%)' })
+    expect(said(under(s, 'stops').fill)).toBe('linear-gradient(90deg, #ff0000 0%, rgba(0,255,0,0.5) 40%, #0000ff 100%)')
+    expect(said(under(s, 'from center').fill)).toBe('radial-gradient(circle, #ff0000 0%, #0000ff 100%)')
     expect(under(s, 'no stops').fill).toEqual({ t: 'solid', c: '#abcdef' })
   })
 

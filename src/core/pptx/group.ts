@@ -33,15 +33,23 @@ function turnedWith(b: Box, g: Box): Box {
 }
 
 /**
+ * Whether a shape turned by `rot` degrees counts as lying on its side: from 45° up to under 135°, and the same half a turn
+ * further. Office takes such a shape for one a quarter turn round wherever it works with upright rectangles: the frame of
+ * a group, the scale of a group, the cells a shape of a sheet is anchored to.
+ */
+export function onSide(rot: number | undefined): boolean {
+  const t = (((rot ?? 0) % 180) + 180) % 180
+  return t >= 45 && t < 135
+}
+
+/**
  * Where a group puts a box of one of its children. `frame` is the group's own place; `ch`: where its children's space
  * starts, and how much larger the group shows it. Of any one unit.
  */
 export function throughGroup(b: Box, frame: Box, ch: { x: number; y: number; sx: number; sy: number }): Box {
-  // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
-  // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
-  const th = ((b.rot ?? 0) * Math.PI) / 180
-  const kw = b.rot ? Math.hypot(ch.sx * Math.cos(th), ch.sy * Math.sin(th)) : ch.sx
-  const kh = b.rot ? Math.hypot(ch.sx * Math.sin(th), ch.sy * Math.cos(th)) : ch.sy
+  // (a box cannot be sheared: PowerPoint scales the sides of a turned one by the two scales as they are, exchanged where it
+  // lies on its side)
+  const [kw, kh] = onSide(b.rot) ? [ch.sy, ch.sx] : [ch.sx, ch.sy]
   const mcx = frame.x + (b.x + b.w / 2 - ch.x) * ch.sx
   const mcy = frame.y + (b.y + b.h / 2 - ch.y) * ch.sy
   const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }

@@ -508,7 +508,7 @@ describe('pptx toolbar ops', () => {
     expect(r.box.flipH).toBe(true)
     expect(r.stroke.w).toBeCloseTo(4, 0)
     expect(r.text.anchor).toBe('b')
-    expect(cur.bg?.c ?? cur.bg?.css).toContain('fff2cc')
+    expect(cur.bg?.c).toContain('fff2cc')
     // undo the last batch, redo it
     const u: any = await engine.call('pptx.undo', [])
     expect(u.index).toBe(2)
