@@ -164,8 +164,8 @@ const FRAMED = new Set(['TEXTAREA', 'SELECT', 'IFRAME', 'XMP', 'NOEMBED', 'NOFRA
  * heading: the item would be a heading and a list item at once, and a web page written from it keeps only the item.
  */
 const ITEM_TEXT = /^(?:P|DIV)$/
-/** of a file: any other box that is not a paragraph of its own does too */
-const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
+/** of a file: any other box (or heading) that is not a paragraph of its own does too */
+const ITEM_BOX = /^(?:P|DIV|H[1-6]|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
 
 /**
  * Whether the white space in an element of a paste counts. (A table starts anew: so it is in a page of no doctype, as
@@ -948,7 +948,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           own.runs.length = 0
           if (file && place !== NOWHERE) own.place = place
           if (c.paste) made = own
-          const h = c.paste && /^H([1-6])$/.exec(el.tagName)
+          const h = (c.paste || file) && /^H([1-6])$/.exec(el.tagName)
           if (h) own.heading = Number(h[1])
           if (bidi !== undefined) own.bidi = bidi
           if (align) own.align = align

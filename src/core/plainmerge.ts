@@ -236,7 +236,7 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       for (const c of chars) last.unit.chars.push(c)
       continue
     }
-    const list = h ? 0 : b.lst === 'number' ? 2 : b.lst === 'bullet' ? 1 : 0
+    const list = b.lst === 'number' ? 2 : b.lst === 'bullet' ? 1 : 0
     out.push({
       unit: { h, list, lv: list ? levelOf(b) : 0, al: alignment(b.ps.align, b.ps.bidi), ind: b.lst ? 0 : Math.round((b.ps.indL ?? 0) / 36), rtl: !!b.ps.bidi, chars },
       pid: b.pid ?? 0,
@@ -1507,14 +1507,16 @@ class Edits {
     const tagOf = (el: LElement) => el.tagName.toLowerCase()
     if (list) {
       const item = model?.item ?? near?.item
-      const box = model?.item && model.el !== model.item && model.own ? model.el : undefined
-      let inner = this.content(j, model?.item ? model.el : (item ?? model?.el), -1)
+      const headEl = h && model?.own && model.el.tagName === `H${h}` ? model.el : undefined
+      const box = !h && model?.item && model.el !== model.item && model.own && !/^H[1-6]$/.test(model.el.tagName) ? model.el : undefined
+      let inner = this.content(j, headEl ?? (model?.item ? model.el : (item ?? model?.el)), -1)
       // (an empty line: the `<br>` that shows it is inside the box)
-      if (box && showsNothing(inner)) inner = `${inner.trim()}<${w.name('br')}>`
-      if (box) inner = element_(tagOf(box), start(box, placeAround(box)), inner)
+      if ((h || box) && showsNothing(inner)) inner = `${inner.trim()}<${w.name('br')}>`
+      if (h) inner = element_(`h${h}`, headEl ? start(headEl, placeAround(headEl)) : made(`h${h}`), inner)
+      else if (box) inner = element_(tagOf(box), start(box, placeAround(box)), inner)
       // (a paragraph that becomes an item: what its element says, the item says)
-      const was = !item && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit, at) : undefined
-      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, fmt: d.p?.marker?.num?.fmt, level: d.unit.lv }
+      const was = !item && !h && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit, at) : undefined
+      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !h && !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, fmt: d.p?.marker?.num?.fmt, level: d.unit.lv }
     }
     const el = model && !model.item && model.own && !model.atom ? model.el : undefined
     const like = h ? el && el.tagName === `H${h}` : el && /^(?:P|DIV|PRE)$/.test(el.tagName)
@@ -1822,9 +1824,9 @@ class Edits {
     home.forEach((i, j) => {
       if (i < 0 || p.kept[j]) return
       const f = paras[i]
-      const { list, h } = doc[j].unit
+      const { list } = doc[j].unit
       const to = f.item?.parent && renamed.get(f.item.parent)
-      if (f.atom || (to ? list !== to : list !== f.unit.list) || (h && f.item)) relisted.add(j)
+      if (f.atom || (to ? list !== to : list !== f.unit.list)) relisted.add(j)
     })
     home.forEach((i, j) => {
       if (doc[j].unit.list && (i < 0 || relisted.has(j))) this.anew.push(j)
