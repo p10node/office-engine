@@ -841,6 +841,11 @@ export class CollabSession<Op = unknown> {
     if (writable) this.enqueue(() => {})
   }
 
+  /** whether the viewer is editable (see `setWritable`) */
+  get editable(): boolean {
+    return this.writable === true
+  }
+
   /** changes of earlier pages of this user in this room that could not be put back into the document */
   async unsent(): Promise<Unsent[]> {
     const store = this.opts.unsent?.store

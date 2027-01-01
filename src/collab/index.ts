@@ -203,7 +203,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   if (docx) docx.withdraw = (which) => session.withdraw(which as (op: unknown) => boolean)
   if (docx) docx.takeBack = (which) => session.takeBack(which as (op: unknown) => boolean)
   if (adapter instanceof XlsxCollab) adapter.live = live
-  if (adapter instanceof PptxCollab) adapter.parts = () => session.parts
+  if (adapter instanceof PptxCollab) Object.assign(adapter, { parts: () => session.parts, editable: () => session.editable })
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle(), ordering: () => session.ordering, pending: (fn) => session.on('pending', fn) }
   client.interceptor = (method, args) => {
     if (!adapter.captures(method)) return undefined

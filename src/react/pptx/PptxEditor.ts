@@ -1442,6 +1442,8 @@ export class PptxEditor implements RichHost<EPara> {
       // one, hears of it, see `retake`)
       if (!model) {
         this.waiting = true
+        // (and what it shows is in no copy: brought back, the shape has the text it is to take, whatever that is)
+        if (this.sid === c.sid && String(this.cell) === String(c.cell)) this.known = ''
         continue
       }
       const now = at()
