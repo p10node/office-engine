@@ -437,6 +437,11 @@ const within = (v: number, lo: number, hi: number, def: number) => (Number.isFin
 const on = (el: XEl | undefined, def = false) => (el ? el.a.val === undefined || el.a.val === '1' || el.a.val === 'true' : def)
 const EMU_PER_PT = 12700
 
+/** what a chart's elements are read with: its colors, and the system its dates count in */
+interface ChartCtx extends ColorCtx {
+  date1904: boolean
+}
+
 /** a text of one look with its capitals (`cap`) put in */
 function capText(t: ChartText, cap: Caps | undefined): ChartText {
   const text = cased(t.text, cap)
@@ -670,8 +675,8 @@ async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources, date19
     const rich = kid(tx, 'rich')
     if (rich) own.rich = await cellFields(richRuns(rich, ctx), d, src, date1904)
     else if (kid(tx, 'strRef')) {
-      const text = (await source(tx, src))?.values.filter((x) => x !== null && x !== '').join(' ')
-      if (text) own.rich = [[{ text: String(text) }]]
+      const text = shownText(await source(tx, src), date1904)
+      if (text) own.rich = [[{ text }]]
     }
     const at = kid(kid(d, 'layout'), 'manualLayout')
     const x = num(val(kid(at, 'x')), 0)!
@@ -928,19 +933,23 @@ interface Read {
   /** stored as a multi-level reference, and the points its cache says it has */
   multi?: boolean
   points?: number
-  /** of a multi-level reference: its outer levels, the next one first, and their number formats */
+  /** of a multi-level reference: its outer levels, the next one first, and their cells' formats */
   outer?: (number | string | null)[][]
-  outerFormats?: (string | undefined)[]
+  outerFormats?: (string | undefined)[][]
 }
 
 const formatOf = (formats: (string | undefined)[]) => formats.find((x) => x && x !== 'General')
 
+/** what was read for a name or a title, as its cells show it: dates and numbers in their format, texts in theirs */
+const shownText = (r: Read | null, date1904: boolean): string =>
+  (r?.values ?? []).map((v, k) => (v === null || v === '' ? '' : r!.formats ? cellText({ values: r!.values, formats: r!.formats }, k, date1904) : String(v))).filter(Boolean).join(' ')
+
 /** a title whose text is a cell (`c:tx/c:strRef`): the cell's text, else the cached one */
-async function referencedText(el: XEl | undefined, ctx: ColorCtx, src: Sources, size: number, bold = false): Promise<ChartText | undefined> {
-  const text = (await source(kid(el, 'tx'), src))?.values.filter((x) => x !== null && x !== '').join(' ')
+async function referencedText(el: XEl | undefined, ctx: ChartCtx, src: Sources, size: number, bold = false): Promise<ChartText | undefined> {
+  const text = shownText(await source(kid(el, 'tx'), src), ctx.date1904)
   if (!text) return undefined
   const look = textLookOf(el, ctx)
-  return capText({ text: String(text), size: look?.size ?? size, bold: look?.bold ?? bold, ...(look?.color ? { color: look.color } : {}) }, look?.cap)
+  return capText({ text, size: look?.size ?? size, bold: look?.bold ?? bold, ...(look?.color ? { color: look.color } : {}) }, look?.cap)
 }
 
 /** `c:builtInUnit`: what it divides by, and the label Excel writes for it */
@@ -955,7 +964,7 @@ const unitsName = (text: string, look: TextLook | undefined, size: number): Char
 }
 
 /** an axis' title from a cell, and its display units */
-async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, size: number): Promise<ChartAxis> {
+async function axisTexts(a: ChartAxis, el: XEl, ctx: ChartCtx, src: Sources, size: number): Promise<ChartAxis> {
   a.title ??= await spare(src, (from) => referencedText(kid(el, 'title'), ctx, from, size, true))
   const units = kid(el, 'dispUnits')
   const built = UNITS[val(kid(units, 'builtInUnit'), '')!]
@@ -1028,10 +1037,10 @@ function levelsOf(r: Read, val: Read | null): Read {
   const outer = fits ? Array.from({ length: levels - 1 }, (_, i) => levels - 2 - i) : []
   return {
     values: at(values, levels - 1),
-    format: formats ? formatOf(at(formats, levels - 1)) : r.format,
+    ...(formats ? { format: formatOf(at(formats, levels - 1)), formats: at(formats, levels - 1) } : { format: r.format }),
     ...(hidden ? { hidden: at(hidden, levels - 1) } : {}),
     outer: outer.map((l) => at(values, l)),
-    outerFormats: outer.map((l) => (formats ? formatOf(at(formats, l)) : undefined)),
+    ...(formats ? { outerFormats: outer.map((l) => at(formats, l)) } : {}),
   }
 }
 
@@ -1087,7 +1096,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   // (a PivotChart whose table is not there shows what was saved with it)
   const saved = !!sc.pivot
   const tx = await source(kid(ser, 'tx'), read, false, saved)
-  let given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
+  let given = shownText(tx, date1904) || textOf(kid(kid(ser, 'tx'), 'v'))
   let catSrc: Read | null
   let valSrc: Read | null
   if (pivot) {
@@ -1097,7 +1106,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     given = pivot.name ?? (given && given !== pivot.field ? given : 'Total')
     valSrc = { values: values.values, format: formatOf(values.formats) }
     const [inner, ...outer] = levels
-    catSrc = !inner ? { values: values.values.map(() => textOf(desc(kid(ser, 'cat'), 'v')) || 'Total') } : { values: inner.values, format: formatOf(inner.formats), outer: outer.map((l) => l.values), outerFormats: outer.map((l) => formatOf(l.formats)) }
+    catSrc = !inner ? { values: values.values.map(() => textOf(desc(kid(ser, 'cat'), 'v')) || 'Total') } : { values: inner.values, format: formatOf(inner.formats), formats: inner.formats, outer: outer.map((l) => l.values), outerFormats: outer.map((l) => l.formats) }
   } else {
     catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter, saved)
     valSrc = await source(vals, read, false, saved)
@@ -1107,16 +1116,18 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
   let values = (valSrc?.values ?? []).map(toNum)
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
-  // categories that are numbers or dates are shown in their format, text as it is
-  const catText = (v: number | string | null, format: string | undefined) => {
+  // categories are shown as their cells show them; of saved ones the numbers and dates in the format saved with them
+  const catText = (v: number | string | null, own: (string | undefined)[] | undefined, k: number) => {
     if (v === null) return ''
+    if (own && typeof v === 'string') return formatText(v, own[k])
+    const format = own ? own[k] : catSrc?.format
     const n = typeof v === 'number' ? v : format ? toNum(v) : null
     // (a number that is none, 1e999 read from a cell, has no format to be shown in)
     return n === null || !Number.isFinite(n) ? String(v) : formatValue(n, format || 'General', date1904).text
   }
-  let cats = (catSrc?.values ?? []).map((v) => catText(v, catSrc?.format))
+  let cats = (catSrc?.values ?? []).map((v, k) => catText(v, catSrc?.formats, k))
   let catValues = !scatter && catSrc ? catSrc.values.map(toNum) : undefined
-  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats ? catSrc!.outerFormats[i] : catSrc!.format)))
+  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats?.[i], k)))
   // a scatter series without X values, or with X values that are text, is numbered 1, 2, 3, ... (left undefined), as
   // Excel does; with numbers, a missing one leaves a gap
   const textX = !!catSrc?.values.some((v) => v !== null && v !== '' && toNum(v) === null)
@@ -1476,7 +1487,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   const plot = kid(chart, 'plotArea')
   if (!chart || !plot) return null
   // (a chart may map the colors itself: `c:clrMapOvr`)
-  const ctx: ColorCtx = { theme: opts.theme, clrMap: kid(root, 'clrMapOvr')?.a.bg1 ? kid(root, 'clrMapOvr')!.a : opts.clrMap }
+  const ctx: ChartCtx = { theme: opts.theme, clrMap: kid(root, 'clrMapOvr')?.a.bg1 ? kid(root, 'clrMapOvr')!.a : opts.clrMap, date1904: opts.date1904 }
   const style = chartStyle(styleOf(root), ctx, opts.slides)
   const base = txLook(root, ctx)
   const font = textLookOf(root, ctx)?.font
