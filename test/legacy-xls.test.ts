@@ -495,6 +495,16 @@ describe('xls: records xlwt does not write', () => {
     expect((await sheet(0)).style(0, 0).background).toBe('#aa2200')
   })
 
+  test('where a sheet hides its empty rows, one that has a record of its own is shown', async () => {
+    // (a height with its top bit set is the default one, the row's text may change it)
+    const auto = rec(0x0208, u16(1), u16(0), u16(0), u16(0x8000 + 255), u16(0), u16(0), u8(0), u8(1), u16(15))
+    const records = [rec(0x0225, u16(2), u16(255)), row(0, 12.75), auto, row(2, 12.75), row(3, 12.75, { hidden: true }), rk(0, 0, 1)]
+    const { engine, sheet } = await openXls(xlsFile({ sheets: [{ name: 'Form', records }] }))
+    await sheet(0)
+    const data = (engine as any).xlsx.sheetsData.get(0)
+    expect([0, 1, 2, 3, 4, 65_535].filter((r) => !data.rowHidden(r))).toEqual([0, 1, 2])
+  })
+
   test('comments and hyperlinks', async () => {
     const { engine, sheet } = await openXls(featureBook())
     await sheet(0)
