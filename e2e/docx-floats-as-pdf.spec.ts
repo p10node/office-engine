@@ -811,7 +811,7 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('its rows, columns and widths are edited as of any table, and saved floating; a copy of it is one of the flow', async () => {
+  test('its rows, columns and widths are edited as of any table, and saved floating; a copy of it floats too', async () => {
     const pos = `${TEXT} w:tblpXSpec="right" w:tblpY="1"`
     const { v } = await open({ body: text(2) + floating(1, pos) + text(6) }, { onSave: true })
     const cells = v.page.locator('.de-float-tbl td')
@@ -830,7 +830,7 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     const saved = await docxBlocks(Buffer.from((await v.save()).bytes))
     const tables = saved.filter((b) => b.t === 'tbl')
     expect(tables.map((t) => [t.rows.length, t.fl?.hAlign, t.fl?.vRel])).toEqual([[4, 'right', 'paragraph']])
-    // cut away with its paragraphs and pasted, it is that table again; copied, the copy is one of the flow
+    // cut away with its paragraphs and pasted, it is that table again; copied, the copy is like it: it floats beside its own paragraph
     await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
     await v.page.locator('.de-page-body [data-pa="1"]').click()
     for (const key of [`${MOD}+a`, `${MOD}+c`, 'ArrowRight', 'Enter', `${MOD}+v`]) {
@@ -839,9 +839,9 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     }
     await v.page.waitForTimeout(600)
     expect(await v.page.locator('.de-page-body table').count()).toBe(2)
-    expect(await v.page.locator('.de-float-tbl').count()).toBe(1)
+    expect(await v.page.locator('.de-float-tbl').count()).toBe(2)
     const again = (await docxBlocks(Buffer.from((await v.save()).bytes))).filter((b) => b.t === 'tbl')
-    expect(again.map((t) => !!t.fl)).toEqual([true, false])
+    expect(again.map((t) => [t.fl?.hAlign, t.fl?.vRel])).toEqual([['right', 'paragraph'], ['right', 'paragraph']])
     expect(v.errors).toEqual([])
   })
 

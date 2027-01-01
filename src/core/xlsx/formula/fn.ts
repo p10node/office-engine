@@ -35,6 +35,8 @@ export interface Ev {
   operand(v: Val, top: boolean): Value | Value[][]
   /** whether a range where one value goes gives the one of the formula's own row or column (see `EvalContext.legacy`) */
   intersects(): boolean
+  /** whether the formula is one of the older language, also where that works on arrays (`EvalContext.legacy`) */
+  older(): boolean
   /** as `operand`, for the places that take one value or work on each of an array: a range of the older formula language is intersected */
   single(v: Val, top: boolean): Value | Value[][]
   /** INDIRECT: the reference a text is (A1 text only when `a1`); #REF! when it is none */

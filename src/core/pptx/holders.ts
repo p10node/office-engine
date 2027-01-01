@@ -31,15 +31,19 @@ export interface Held {
   empty?: boolean
   /** where it says it is itself (EMU) */
   box?: Frame
+  /** of a picture, table or chart: whether that is where it would be put in the place `to` */
+  sits?: (to: Placeholder, box: Frame) => boolean
 }
-interface Frame {
+export interface Frame {
   x: number
   y: number
   w: number
   h: number
 }
 /** (a place written from the px of a slide is not that of the layout to the last EMU) */
-const sameFrame = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 9525)
+export const sameFrame = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 9525)
+/** whether the middle of `a` is in `b` */
+const middleIn = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && Math.abs(a.x + a.w / 2 - b.x - b.w / 2) < b.w / 2 && Math.abs(a.y + a.h / 2 - b.y - b.h / 2) < b.h / 2
 
 /**
  * For each of `shapes` the one of `places` it takes, or none, as PowerPoint gives them: a picture a picture place before
@@ -48,8 +52,8 @@ const sameFrame = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && 
  * and only what is left over a place of the other kind. `were`: the places of the layout the shapes are in, which say
  * the first from the second (a number says it not: the left column has 1 in one layout and 2 in another). Each place is
  * taken once: by what is in a place of the layout before what is in none of them any more (`NO_PLACE`; that says where it
- * is itself), and by an empty shape last. Before all of that a shape that says it is just where a place is takes that
- * one: it got its frame from there when a layout between had no place for it, and any other shape would lie on it.
+ * is itself), and by an empty shape last. Before all of that a shape that says it is just where a place is (a picture,
+ * table or chart: where it is put in one, `sits`) takes that one: it got its frame from there when a layout between had no place for it, and any other shape would lie on it.
  */
 export function matchHolders<F extends Placeholder & { box?: Frame }>(shapes: Held[], places: F[], were?: Placeholder[]): (F | undefined)[] {
   const free = [...places]
@@ -63,10 +67,12 @@ export function matchHolders<F extends Placeholder & { box?: Frame }>(shapes: He
   const rank = (s: Held) => (before.findIndex((p) => phClass(p) === phClass(s.ph) && sameIdx(p, s.ph)) + 1 || before.length + 1)
   const order = shapes.map((_, k) => k).sort((a, b) => rank(shapes[a]) - rank(shapes[b]) || a - b)
   shapes.forEach((s, k) => {
-    if (s.box && !s.empty) take(k, free.find((to) => phClass(to) === phClass(s.ph) && fits(s.holds, to) && sameFrame(s.box, to.box)))
+    if (s.box && !s.empty) take(k, free.find((to) => phClass(to) === phClass(s.ph) && fits(s.holds, to) && (s.sits && to.box ? s.sits(to, to.box) : sameFrame(s.box, to.box))))
   })
   const turn = (s: Held) => (s.empty ? 2 : s.ph.idx === NO_PLACE ? 1 : 0)
   for (const now of [0, 1, 2]) {
+    // (left over from a layout before, and about where a place is still free: another shape put there would lie on it)
+    if (now === 1) order.forEach((k) => turn(shapes[k]) === 1 && !out[k] && take(k, free.find((to) => phClass(to) === phClass(shapes[k].ph) && isContent(to) === isContent(shapes[k].ph) && fits(shapes[k].holds, to) && middleIn(shapes[k].box, to.box))))
     const match = (rule: (ph: Placeholder, holds: Holds, to: F) => boolean) =>
       order.forEach((k) => {
         const s = shapes[k]

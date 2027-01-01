@@ -550,7 +550,8 @@ describe('outlines, gradients and underline colors of text (#886)', () => {
       } catch {}
     }
     expect(content).toContain('1 Tr')
-    expect(content).toContain('7 Tr')
+    // (a font that is not in the file: its letters are filled with the gradient, not a clip for it)
+    expect(content).toMatch(/\/Pattern cs \/P\d+ scn\nBT/)
     expect(pageToSvg(page)).toContain('stroke-width="2"')
   })
 })

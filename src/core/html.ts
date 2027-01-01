@@ -135,7 +135,7 @@ export interface HElement extends HNode {
 /** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it. `pre`: of a paste, its white space counts (`<pre>`, `white-space`). `look`: of a paste, how an element looks by its page's style sheet too (`pastedLook`). `page`: the size the page gives the text, in points, which `em` and `%` are of (`sz` is what the text is given here). `beside`: of raised and lowered text, the size of the text it stands beside */
 export type Ctx = RunStyle & { page?: number; beside?: number; href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean; pre?: boolean; look?: (el: HElement) => HStyle }
 
-export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR'])
+export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'LEGEND', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR', 'DIALOG', 'SEARCH', 'HGROUP', 'MENU', 'DIR', 'LISTING'])
 /** the block elements that are a paragraph even when they hold nothing; any other is one only for the text it holds */
 const OWN_PARA = /^(?:P|LI|H[1-6]|PRE|TR|DT|DD)$/
 /** of them, those that are a block in a paste or a mail: there each but a list and the rows of a table is a paragraph */
@@ -144,7 +144,7 @@ const ROWS = /^(?:TABLE|TBODY|THEAD)$/
 /** the white space a browser shows as one space: a no-break space is not of it */
 export const SPACES = /[ \t\r\n\f]+/g
 /** elements that end the paragraph before them and the one in them, and are none themselves (`rich`) */
-const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML'])
+const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML', 'DIALOG', 'SEARCH', 'HGROUP', 'MENU', 'DIR', 'LISTING'])
 /** of a paste and a mail: these too */
 const PASTED_PARTS = new Set([...PARTS, 'FIGCAPTION', 'SUMMARY', 'LEGEND', 'CAPTION'])
 /**
@@ -165,7 +165,7 @@ const FRAMED = new Set(['TEXTAREA', 'SELECT', 'IFRAME', 'XMP', 'NOEMBED', 'NOFRA
  */
 const ITEM_TEXT = /^(?:P|DIV)$/
 /** of a file: any other box that is not a paragraph of its own does too */
-const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
+const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|LEGEND|FIGURE|FIGCAPTION|DIALOG|SEARCH|HGROUP|MENU|DIR|LISTING)$/
 
 /**
  * Whether the white space in an element of a paste counts. (A table starts anew: so it is in a page of no doctype, as
@@ -771,6 +771,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const boxes = new Set<PastedPara>()
   /** the runs of a paste whose spaces count, at the edges of a paragraph too */
   const kept = new Set<Inline>()
+  /** the runs of which a browser shows no two spaces together (see `shownSpaces`) */
+  const loose = new Set<Inline>()
   /** the line breaks that are `<br>` elements, outside preformatted text */
   const breaks = new Set<Inline>()
   const block = (n: HNode | undefined) => n?.nodeType === 1 && PASTED_BLOCK.has((n as HElement).tagName)
@@ -808,12 +810,16 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         }
         // (white space between two elements is no paragraph of its own; a no-break space is not white space)
         if (!pre && !cur && (read.from || read.special ? /^[ \t\r\n\f]*$/.test(text) : !text.trim())) continue
+        // (one read with its no-break spaces made plain ones may begin with one that counts)
+        const plain = !pre && !(read.from || read.special || layout || c.paste) && text.includes('\u00a0')
         if (pre) text = text.replace(/\r\n?/g, '\n')
         // a file, a mail (`layout`) and a paste keep their no-break spaces; elsewhere only one that stands alone stays one
         else if (read.from || read.special || layout || c.paste) text = text.replace(SPACES, ' ')
         else text = text.replace(/[\s\u00a0]+/g, (m) => (m === '\u00a0' ? m : ' '))
         if (!text) continue
-        add(toRun(text, c), child)
+        const run = toRun(text, c)
+        if (!pre && !plain) loose.add(run)
+        add(run, child)
         continue
       }
       if (child.nodeType !== 1) continue
@@ -1059,17 +1065,25 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       if (!file) break
     }
   }
+  /** as a browser shows it: of the spaces that meet from element to element the first is left, and none at the start of a line or before a `<br>` */
+  const shownSpaces = (p: PastedPara) => {
+    let none = true
+    let last: { text: string } | undefined
+    for (const r of p.runs) {
+      if (r.t === 'text' && loose.has(r)) {
+        if (none && r.text.startsWith(' ')) r.text = r.text.slice(1)
+        if (r.text) last = (none = r.text.endsWith(' ')) ? r : undefined
+        continue
+      }
+      if (last && breaks.has(r)) last.text = last.text.slice(0, -1)
+      last = undefined
+      none = r.t === 'text' && r.text.endsWith('\n')
+    }
+  }
   for (const p of out) {
     const first = p.runs[0]
     if (first?.t === 'text' && !kept.has(first)) first.text = first.text.replace(/^ +/, '')
-    // (in a block of HTML of a Markdown file, as a browser shows it: no space beside a `<br>`)
-    if (read.away)
-      p.runs.forEach((r, i) => {
-        if (!breaks.has(r)) return
-        const [before, after] = [p.runs[i - 1], p.runs[i + 1]]
-        if (before?.t === 'text' && !kept.has(before)) before.text = before.text.replace(/ +$/, '')
-        if (after?.t === 'text' && !kept.has(after)) after.text = after.text.replace(/^ +/, '')
-      })
+    shownSpaces(p)
     trimEnd(p)
     // A line break that ends a block ends its last line, and no line comes after it (in a document one does): `a<br>` is
     // one line, `<p><br></p>` an empty one.

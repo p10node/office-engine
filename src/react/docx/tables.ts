@@ -527,17 +527,28 @@ export function cellsIn(t: Table, r: CellRect, hidden = false): GridCell[] {
   return gridOf(t).cells.filter((c) => c.ri >= r.r0 && c.ri <= r.r1 && c.g >= r.g0 && c.g <= r.g1 && (hidden || !isHidden(t.rows[c.ri])))
 }
 
+/** what a copy of `t` is written like, or of a part of it (see `Table.like`), and what shows it as that */
+const asCopy = ({ item, like = item, look, align, indL, bidi, fl }: Table): Partial<Table> =>
+  like === undefined ? {} : { like, look, ...(align ? { align } : {}), ...(indL !== undefined ? { indL } : {}), ...(bidi ? { bidi } : {}), ...(fl ? { fl } : {}) }
+
 /** the cells of a rectangle as a table of their own (to be written out: its cells are those of `t`) */
 export function tableOfCells(t: Table, r: CellRect): Table {
   const rows: TableRow[] = []
   for (let ri = r.r0; ri <= r.r1; ri++) {
-    const { before = 0, id: _, ...row } = t.rows[ri]
+    const { before, id: _, ...row } = t.rows[ri]
     // (one shown for a merged cell that is not among these is shown here too)
-    rows.push({ ...row, hidden: isHidden(t.rows[ri]) || undefined, ...(before > r.g0 ? { before: Math.min(before, r.g1 + 1) - r.g0 } : {}), cells: [] })
+    const hidden = isHidden(t.rows[ri]) || (row.hidden === undefined ? undefined : false)
+    rows.push({ ...row, hidden, ...(before === undefined ? {} : { before: Math.max(0, Math.min(before, r.g1 + 1) - r.g0) }), cells: [] })
   }
   for (const c of cellsIn(t, r)) rows[c.ri - r.r0].cells.push(c.cell)
-  return { t: 'tbl', cols: t.cols.slice(r.g0, r.g1 + 1), rows }
+  return { t: 'tbl', ...asCopy(t), cols: t.cols.slice(r.g0, r.g1 + 1), rows }
 }
+
+/**
+ * The rows of a table made of some columns of another, without those that had no cell there: Word opens no file with one.
+ * (Put over cells, such a row takes its place still: see `fillCells`.)
+ */
+export const rowsWithCells = (rows: TableRow[]): TableRow[] => rows.filter((row, i) => row.cells.length || rows.slice(0, i).some((above, k) => above.cells.some((c) => k + c.rowSpan > i)))
 
 /**
  * Rows `from` to `to` of `t` as a table of their own, as Word copies them: a merged cell covers those of its rows that are
