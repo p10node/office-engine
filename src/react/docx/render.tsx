@@ -1,5 +1,5 @@
 import { awayLabel } from '../../core/docx/away'
-import type { Cur, RowBreak, RowUnits } from './rowcut'
+import { showsSome, type Cur, type RowBreak, type RowUnits } from './rowcut'
 import { cellDecimal } from '../../core/docx/cell-decimal'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
@@ -1474,13 +1474,14 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     const found = units?.[ri]?.cells[ci]
     const places = listPlaces(blocks)
     const out: ReactNode[] = []
-    for (let i = start?.b ?? 0; i < blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
+    for (let i = start?.b ?? 0; i < blocks.length && (!stop || i < stop.b || (i === stop.b && showsSome(start, stop))); i++) {
       const b = blocks[i]
       const lines = found?.blocks[i]
       const a = start?.b === i ? start.l : 0
       const z = stop?.b === i ? stop.l : 0
-      let part: { from?: number; to?: number; height?: number } = {}
-      if (b.t === 'tbl') part = { from: a || undefined, to: z || undefined }
+      const [fromRow, toRow] = [start?.b === i ? start.row : undefined, stop?.b === i ? stop.row : undefined]
+      let part: { from?: number; to?: number; height?: number } & RowParts = {}
+      if (b.t === 'tbl') part = { from: a || undefined, to: toRow ? z + 1 : z || undefined, ...(fromRow || toRow ? { fromRow, toRow, units: lines?.rows } : {}) }
       else if (lines && (a || z)) {
         const first = a ? lines.at?.[a] : 0
         const last = z ? lines.at?.[z] : undefined
@@ -1524,7 +1525,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     const stop = !copy && !rest && ri === end - 1 ? toRow?.cur[ci] : undefined
     const shown = rest ? [] : cellBlocks(c, ri, ci, start, stop, copy)
     // (what goes on stands at the top of its part, and so does what is cut off here)
-    const goesOn = !!start && (start.b > 0 || start.l > 0)
+    const goesOn = !!start && (start.b > 0 || start.l > 0 || !!start.row)
     const lines = [tint(c.tc ?? t.rows[ri].tc), crossed(c)].filter(Boolean).join(', ')
     const look = shownCell(t, c)
     const drawn: { side: LineSide; w: number; layer: string }[] = []

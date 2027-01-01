@@ -227,8 +227,8 @@ test('a picture in a cell that does not fit what is left goes on with the part t
   expect(v.errors).toEqual([])
 })
 
-test('the printed pages are the pages shown, none taller than the paper', async () => {
-  const v = await serve(p('Before') + tbl(1, row([lines(120)])) + p('After'))
+for (const [what, inside] of [['', lines(120)], [', a table in a cell too', `${tbl(1, row([lines(120)]))}${p('end')}`]]) test(`the printed pages are the pages shown, none taller than the paper${what}`, async () => {
+  const v = await serve(p('Before') + tbl(1, row([inside])) + p('After'))
   const want = await shown(v)
   await v.page.evaluate(() => {
     ;(window as any).__printed = null
@@ -386,6 +386,67 @@ test('a nested table is not cut where one of its merged cells is', async () => {
   }
 })
 
+/** a table for the cell of another one (half as wide) */
+const inner = (cols: number, ...rows: string[]) => tbl(cols, ...rows).replaceAll('w:w="4000"', 'w:w="1700"')
+
+test('the rows of a table in a cell are cut as the PDF cuts them: a long text, several cells, a row that may not be cut, a merged cell, a table in that one (#1937)', async () => {
+  const end = p('end')
+  const v = await asPdf(p('Before') + tbl(2, row([inner(1, row([lines(120)])) + end, p('x')]), row([p('a'), p('b')])) + p('After'))
+  expect((await shown(v)).map((page) => page.filter((w) => /^l/.test(w)).length)).toEqual([53, 54, 13])
+  const several = await asPdf(paras(40) + tbl(1, row([p('top') + inner(2, row([lines(5, 'a'), p('b')]), row([lines(12, 'c'), paras(9, 'd')]), row([lines(4, 'e'), p('f')])) + end])) + p('After'))
+  expect((await shown(several)).map((page) => [page.filter((w) => /^c\d/.test(w)).length, page.filter((w) => /^d\d/.test(w)).length])).toEqual([[8, 8], [4, 1]])
+  const whole = await asPdf(paras(48) + tbl(1, row([inner(1, row([lines(3)]), row([lines(8, 'm')], '<w:cantSplit/>')) + end])) + p('After'))
+  expect((await shown(whole)).map((page) => [page.includes('l3'), page.includes('m1')])).toEqual([[true, false], [false, true]])
+  await asPdf(paras(40) + tbl(1, row([inner(2, row([cell(p('M'), '<w:vMerge w:val="restart"/>'), p('r')]), row([cell('<w:p/>', '<w:vMerge/>'), lines(30)])) + end])) + p('After'))
+  const deep = await asPdf(paras(30) + tbl(1, row([inner(2, row([p('a'), inner(1, row([lines(20)]), row([lines(70, 'm')])) + end])) + p('z')])) + p('After'))
+  expect((await shown(deep)).map((page) => page.filter((w) => /^m/.test(w)).length)).toEqual([4, 54, 12])
+})
+
+test('beside a table in a cell that is cut: typing above it moves the cut, Undo moves it back, Find goes to the part, and the file keeps it (#1937)', async () => {
+  const v = await serve(paras(40) + tbl(2, row([p('above') + inner(1, row([lines(30)])) + p('below'), p('side')])) + p('After'))
+  const parts = async () => (await shown(v)).map((page) => page.filter((w) => /^l\d/.test(w)).length)
+  await v.edit()
+  expect(await parts()).toEqual([13, 17])
+  await put(v, 'above', 5)
+  // (it is not edited itself: the arrows go past it)
+  expect([await press(v, 'ArrowDown'), await press(v, 'ArrowUp')]).toEqual(['below:5@2', 'above:5@1'])
+  for (let i = 0; i < 3; i++) await v.page.keyboard.press('Enter')
+  await v.page.keyboard.type('more')
+  await v.page.waitForTimeout(300)
+  expect([await parts(), await spot(v), await overflows(v)]).toEqual([[10, 20], 'more:4@1', []])
+  for (let i = 0; i < 4; i++) await v.page.keyboard.press('ControlOrMeta+z')
+  await v.page.waitForTimeout(300)
+  expect([await parts(), await spot(v)]).toEqual([[13, 17], 'above:5@1'])
+  await v.page.keyboard.press('ControlOrMeta+f')
+  for (const [word, page] of [['l7', '1'], ['l27', '2']]) {
+    await v.page.locator('.de-find input').first().fill(word)
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForTimeout(300)
+    expect(await v.page.evaluate(FOUND)).toMatchObject({ text: word, page, inView: true })
+  }
+  await v.page.keyboard.press('Escape')
+  await put(v, 'below', 5)
+  await v.page.keyboard.type('!')
+  const table = (await docxBlocks((await v.save()).bytes)).find((b) => b.t === 'tbl') as Table
+  const [above, kept, below] = table.rows[0].cells[0].blocks
+  expect([paraText(above as Paragraph), paraText((kept as Table).rows[0].cells[0].blocks[0] as Paragraph).split('\n').length, paraText(below as Paragraph)]).toEqual(['above', 30, 'below!'])
+  expect(v.errors).toEqual([])
+})
+
+test('the pages come to rest where a text turns out not to be one to cut, in rows that are measured again together', async () => {
+  // (the lines of a text that ends with two empty ones are not told apart)
+  const texts = [lines(24, 'a').replace('</w:p>', '<w:r><w:br/><w:br/></w:r></w:p>'), lines(22, 'b'), lines(10, 'c'), lines(40, 'd')]
+  // the rows of a table in a cell; and rows that a merged cell joins
+  const joined = (x: string, i: number) => row([cell(i ? '<w:p/>' : p('M'), i ? '<w:vMerge/>' : '<w:vMerge w:val="restart"/>'), x])
+  for (const body of [tbl(1, row([inner(1, ...texts.map((x) => row([x]))) + p('end')])), tbl(2, ...texts.map(joined))]) {
+    const v = await serve(paras(44) + body + p('z'))
+    expect((await shown(v)).flat().filter((w) => /^[a-d]\d/.test(w)).length).toBe(96)
+    expect(await overflows(v)).toEqual([])
+    expect(v.errors).toEqual([])
+    await v.ctx.close()
+  }
+})
+
 test('a selection from one part of a cell to the other does not show the cells between as selected', async () => {
   const v = await serve(paras(40, 'q') + tbl(2, row([lines(20, 'a'), lines(30, 'b')]), row([p('next'), p('row')])) + p('After'))
   await v.edit()
@@ -436,14 +497,14 @@ test('tracked changes, comments and links in cells that are cut', async () => {
   expect(v.errors).toEqual([])
 })
 
-test('what a page knows goes by the part of a cut row a paragraph is in: headings in the header and footer, footnotes restarting on each page', async () => {
+for (const nested of [false, true]) test(`what a page knows goes by the part of a cut row a paragraph is in${nested ? ', in a table in a cell too' : ''}: headings in the header and footer, footnotes restarting on each page`, async () => {
   const chr = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
   const styleref = (more: string, result: string) => `<w:p>${chr('begin')}<w:r><w:instrText xml:space="preserve"> STYLEREF "heading 1" ${more}</w:instrText></w:r>${chr('separate')}<w:r><w:t>${result}</w:t></w:r>${chr('end')}</w:p>`
   const head = (t: string) => p(t, '<w:pStyle w:val="Heading1"/>')
   const noted = (t: string, id: number) => `<w:p><w:r><w:t>${t}</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r></w:p>`
   // a page holds less than the 40 lines of the one row: `second` and its note are on the next
   const inCell = noted('first', 1) + paras(30) + head('Beta') + noted('second', 2) + paras(3, 'q')
-  const v = await serve(head('Alpha') + tbl(1, row([inCell])) + p('After'), {
+  const v = await serve(head('Alpha') + tbl(1, row([nested ? tbl(1, row([p('top')]), row([inCell])) + p('end') : inCell])) + p('After'), {
     styles: '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>',
     files: { 'word/header1.xml': wordPart('hdr', styleref('', 'x')), 'word/footer1.xml': wordPart('ftr', styleref('\\l ', 'x')) },
     rels: `<Relationship Id="rH" Type="${R}/header" Target="header1.xml"/><Relationship Id="rF" Type="${R}/footer" Target="footer1.xml"/>`,
@@ -633,6 +694,7 @@ test('a table whose cells stand apart is cut as in the PDF, and no row ends belo
     paras(40) + apart(row([lines(30, 'a'), lines(20, 'b')]) + row([lines(70, 'c'), p('d1') + lines(40, 'e')]) + row([p('f'), p('g')])) + p('z'),
     paras(30) + apart(Array.from({ length: 12 }, (_, i) => row([lines(4, `r${i + 1}x`), lines(2, `r${i + 1}y`)])).join('')) + p('z'),
     paras(20) + apart(row([p('h1'), p('h2')], '<w:tblHeader/>') + row([lines(100, 'a'), lines(3, 'b')]) + row([p('f'), p('g')])) + p('z'),
+    paras(30) + tbl(2, row([apart(row([lines(8, 'a'), p('b')]) + row([lines(70, 'c'), lines(5, 'd')]) + row([lines(4, 'e'), p('f')])) + p('end'), p('g')])) + p('z'),
   ]
   for (const body of bodies) {
     const v = await serve(body)

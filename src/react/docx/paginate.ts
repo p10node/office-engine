@@ -185,6 +185,22 @@ export interface Lines {
   notes?: NoteMark[]
 }
 
+/** where a mark is in a row of a table: the cell (as `rows` counts them), the block in it and the line of that block */
+export interface CellPlace {
+  c: number
+  b: number
+  l: number
+  /** in a table there: where in its row `l`, where that can be cut */
+  in?: CellPlace
+}
+
+/** whether what is at `at` in a row stands above the break `brk` of that row */
+function aboveBreak(at: CellPlace | undefined, brk: RowBreak): boolean {
+  const to = at && brk.cur[at.c]
+  if (!to || at.b !== to.b) return !to || at.b < to.b
+  return at.l < to.l || (at.l === to.l && !!to.row && aboveBreak(at.in, to.row))
+}
+
 /** where the mark of a footnote is in a measured block */
 export interface NoteMark {
   /** its note, by `noteKey` */
@@ -193,8 +209,8 @@ export interface NoteMark {
   unit: number
   /** what tells its line from the others of that unit (a row has many) */
   line: number
-  /** table: the cell (as `rows` counts them), the block in it and the line of that block, where the row can be cut */
-  cell?: { c: number; b: number; l: number }
+  /** table: where in its row, where that can be cut */
+  cell?: CellPlace
 }
 
 /** what of a note a page shows: its lines and rows [from, to) */
@@ -851,10 +867,6 @@ function cutPages(
    * above the one it ends at (`part`)
    */
   const marksIn = (marks: Marks, k: number, j: number, at?: RowBreak, part?: RowBreak): Marks => {
-    const above = (m: NoteMark, brk: RowBreak) => {
-      const c = m.cell && brk.cur[m.cell.c]
-      return !c || m.cell!.b < c.b || (m.cell!.b === c.b && m.cell!.l < c.l)
-    }
     // (by halving: a long paragraph or table is asked about once for each page it is on)
     let lo = 0
     let hi = marks.length
@@ -866,8 +878,8 @@ function cutPages(
     const out: Marks = []
     for (let x = lo; x < marks.length && marks[x].unit < j; x++) {
       const m = marks[x]
-      if (at && m.unit === k && above(m, at)) continue
-      if (part && m.unit === j - 1 && !above(m, part)) continue
+      if (at && m.unit === k && aboveBreak(m.cell, at)) continue
+      if (part && m.unit === j - 1 && !aboveBreak(m.cell, part)) continue
       out.push(m)
     }
     return out
@@ -1148,14 +1160,18 @@ function cutPages(
           const goes = (p: Part) => p.h + cost(marksIn(marks!, r, r + 1, from, p.to), before > 0).h <= left + EPS
           if (!goes(part)) {
             // (more of the row takes more notes: by halving, the most of it that goes in with those of its lines)
-            let found: Part | undefined = undefined
-            for (let lo = 0, hi = Math.min(left, part.h); hi - lo > 0.5; ) {
-              const mid = (lo + hi) / 2
-              const less: Part | undefined = cutRow(row, from, mid, false)
-              if (less && !goes(less)) hi = mid
-              else (lo = mid), (found = less ?? found)
+            const top = Math.min(left, part.h)
+            const most = (force: boolean): Part | undefined => {
+              let found: Part | undefined = undefined
+              for (let lo = 0, hi = top; hi - lo > 0.5; ) {
+                const mid = (lo + hi) / 2
+                const less: Part | undefined = cutRow(row, from, mid, force)
+                if (less && !goes(less)) hi = mid
+                else (lo = mid), (found = less ?? found)
+              }
+              return found
             }
-            part = found ?? (force ? part : undefined)
+            part = most(false) ?? (force ? (most(true) ?? part) : undefined)
           }
         }
         if (part?.to) {
