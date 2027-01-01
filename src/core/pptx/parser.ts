@@ -2146,7 +2146,8 @@ class SlideRenderer {
       const t = masterType(ph.type)
       base = t === 'title' ? m?.title : t === 'body' ? m?.body : m?.other
     }
-    const sources: (XEl | RunProps | undefined)[] = ph ? [base] : [m?.other, this.pres.defaults]
+    // (a table's text takes nothing from the presentation's defaults: what the master does not say is PowerPoint's own)
+    const sources: (XEl | RunProps | undefined)[] = ph ? [base] : cell ? [CELL_TEXT, m?.other] : [m?.other, this.pres.defaults]
     sources.push(look)
     for (const sp of chain) sources.push(path(sp, 'txBody', 'lstStyle'))
     const lv = this.levels(sources)
@@ -2724,8 +2725,12 @@ const styleEl = (n: string, c: XEl[] = [], a: Record<string, string> = {}): XEl 
 const themeColor = (val: string, tint?: string) => styleEl('schemeClr', tint ? [styleEl('tint', [], { val: tint })] : [], { val })
 const styleLine = (val: string, w: string) => styleEl('ln', [styleEl('solidFill', [themeColor(val)])], { w })
 
-/** how Excel sets the text of a shape that says nothing of it: 11 pt in the theme's minor font, in its dark color */
-const SHEET_TEXT: XEl = styleEl('defaultTextStyle', [styleEl('defPPr', [styleEl('defRPr', [styleEl('solidFill', [styleEl('schemeClr', [], { val: 'tx1' })]), styleEl('latin', [], { typeface: '+mn-lt' })], { sz: '1100' })])])
+/** text that nothing is said of: in the theme's minor font and its dark color */
+const plainText = (sz: string) => styleEl('defaultTextStyle', [styleEl('defPPr', [styleEl('defRPr', [styleEl('solidFill', [themeColor('tx1')]), styleEl('latin', [], { typeface: '+mn-lt' })], { sz })])])
+/** how Excel sets the text of a shape that says nothing of it: 11 pt */
+const SHEET_TEXT = plainText('1100')
+/** how PowerPoint sets the text of a table that neither its style nor the master says anything of: 18 pt */
+const CELL_TEXT = plainText('1800')
 
 /** PowerPoint's "No Style, No Grid" and "No Style, Table Grid", as a `tableStyles.xml` would define them */
 function plainTableStyle(id: string): XEl | undefined {
