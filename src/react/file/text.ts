@@ -368,6 +368,8 @@ interface MdCtx {
   images?: Pictures
   cited?: Cited
   places?: Places
+  /** inside a table cell: pipes in code are marked for escaping */
+  codePipes?: { collision: boolean }
 }
 
 /**
@@ -428,7 +430,7 @@ class Places {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string; codePipes?: boolean } | { t: 'raw'; md: string; note?: boolean }
 
 function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx): Seg[] {
   const out: Seg[] = []
@@ -475,6 +477,9 @@ function segments(runs: Inline[], heading: boolean, maths: string[], { images, c
   }
   return out
 }
+
+/** a pipe inside code in a table cell: backslashes in code are literal, so every such pipe is escaped */
+const CODE_PIPE = '\u0006'
 
 /** a line break, until the lines are put together */
 const BREAK = '\u0005'
@@ -537,7 +542,7 @@ function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: s
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
   if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<')}</${x.va}>${trail}`
-  const body = x.code ? codeSpan(core) : mdEsc(core)
+  const body = x.code ? codeSpan(x.codePipes ? core.replace(/\|/g, CODE_PIPE) : core) : mdEsc(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
   const next = trail ? ' ' : (after ?? '')
@@ -603,7 +608,18 @@ function mdSegs(segs: Seg[], before = ''): string {
 }
 
 /** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx) => mdSegs(segments(runs, heading, maths, ctx))
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx) => {
+  const segs = segments(runs, heading, maths, ctx)
+  if (ctx.codePipes) {
+    for (const x of segs) {
+      if (x.t === 'text') {
+        if (x.text.includes(CODE_PIPE) || x.href?.includes(CODE_PIPE)) ctx.codePipes.collision = true
+        if (x.code) x.codePipes = true
+      } else if (x.md.includes(CODE_PIPE)) ctx.codePipes.collision = true
+    }
+  }
+  return mdSegs(segs)
+}
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -635,6 +651,7 @@ function mdCell(items: Item[], maths: string[], ctx: MdCtx): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
+    if (ctx.codePipes && list?.label.includes(CODE_PIPE)) ctx.codePipes.collision = true
     return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, ctx))
   }
   return items
@@ -647,11 +664,24 @@ function mdCell(items: Item[], maths: string[], ctx: MdCtx): string {
 
 function mdTable(rows: Cell[][], ctx: MdCtx): string {
   const grid = tableGrid(rows, (c) => {
-    const maths: string[] = []
-    const text = mdCell(c.items, maths, ctx)
+    let maths: string[] = []
+    const codePipes = { collision: false }
+    let text = mdCell(c.items, maths, { ...ctx, codePipes })
+    // (if the document itself contains the marker, write the cell as before)
+    const marked = !codePipes.collision && !maths.some((m) => m.includes(CODE_PIPE))
+    if (!marked) {
+      maths = []
+      text = mdCell(c.items, maths, ctx)
+    }
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
-    // (a bar with a backslash of its own before it is escaped already)
+    // (a bar with a backslash of its own before it is escaped already, except inside code)
+    if (marked && cell.includes(CODE_PIPE)) {
+      return cell.replace(/\\[\s\S]|\||\u0006/g, (m) => {
+        if (m.endsWith(CODE_PIPE)) return (m.length > 1 ? '\\' : '') + '\\|'
+        return m === '|' ? '\\|' : m
+      })
+    }
     return cell.replace(/\\[\s\S]|\|/g, (m) => (m === '|' ? '\\|' : m))
   }).map((r) => r.map((c) => c || ' '))
   const n = Math.max(...grid.map((r) => r.length))
