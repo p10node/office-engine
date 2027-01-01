@@ -69,12 +69,12 @@ test('each alignment tab of a run that has several goes to its own place (#759)'
   await v.page.close()
 })
 
-test('in a table cell the mark keeps its line, as in the PDF: only the body has page breaks (#671)', async () => {
+test('in a table cell a page break at the end of a paragraph adds no line, as in the PDF: only the body has page breaks (#671, #1735)', async () => {
   const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}</w:tc></w:tr></w:tbl>`
   const v = await open(cell, false)
   const [one, two] = [await at(v, 'one'), await at(v, 'two')]
   const line = await v.page.locator('.de-page .de-p').first().evaluate((el) => (el as HTMLElement).offsetHeight)
-  expect(two!.top - one!.top).toBeGreaterThan(1.5 * line)
+  expect(two!.top - one!.top).toBeLessThan(1.5 * line)
   await v.page.close()
 })
 

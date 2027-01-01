@@ -81,6 +81,8 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     opts.onWarning?.(text)
   }
   const authors = new Map<string, number>()
+  /** the characters no font has, said in one warning */
+  const lost = new Set<string>()
   const image = imageLoader((name) => opts.part(name), warn)
   const env: Env = {
     fonts: opts.fonts,
@@ -90,10 +92,13 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     addSpace: input.meta.addSpace,
     breakShort: input.meta.breakShort,
     ulTrail: input.meta.ulTrail,
-    tighten: input.meta.tighten,
+    modern: input.meta.modern,
     behind: input.meta.back,
     tall: Math.min(...[input.meta.page, ...input.blocks.flatMap((b) => (b.t === 'sect' ? [b.page] : []))].map((s) => (s.h - s.mt - s.mb) * PX)),
-    missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
+    missing: (font, chars) => {
+      if (!chars) return warn(`No font file serves the text set in ${font}: it is set in Helvetica`)
+      for (const c of chars) lost.add(c)
+    },
     warn,
     authorColor: (author) => {
       const k = author ?? ''
@@ -112,7 +117,9 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
   // (a date read in a time zone: the fields format it by its parts, which are those of the zone)
   const zone = opts.timeZone !== undefined ? checkTimeZone(opts.timeZone) : undefined
   const now = zone ? inTimeZone(opts.now ?? new Date(), zone) : opts.now
-  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
+  const pages = await flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
+  if (lost.size) warn(`No font file has the characters ${[...lost].slice(0, 20).join(' ')}${lost.size > 20 ? ` and ${lost.size - 20} more` : ''}: a question mark stands for each`)
+  return pages
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }

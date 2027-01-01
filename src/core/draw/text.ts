@@ -10,6 +10,7 @@ import { decimalAt } from '../decimal'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
+import { otherFonts } from './otherfont'
 import { stdAdvance, stdCode, stdFont } from './stdfont'
 import { rectPath } from './path'
 import type { DrawItem, Paint, PlatformFont, Rgba, Seg, StdFont, ImageData } from './types'
@@ -31,6 +32,8 @@ export interface RunStyle {
   /** the size the line's height goes by, when the run is drawn smaller than it (a small capital) */
   lineSize?: number
   strike?: boolean
+  /** `strike` is two lines */
+  strikeDouble?: boolean
   /** raised (positive) or lowered, in percent of the size: drawn smaller, as superscript or subscript */
   baseline?: number
   highlight?: Rgba
@@ -64,8 +67,8 @@ export interface ParaSpec {
    * and tab stops are measured from it (`align` stays a side of the box)
    */
   rtl?: boolean
-  /** justified: the last line too (Excel's "Distributed") */
-  distribute?: boolean
+  /** justified: the last line too (Excel's "Distributed"); `letters`: with the space between all letters, not only between words (PowerPoint's) */
+  distribute?: boolean | 'letters'
   /** px: the left margin of every line, optional right margin, and how far the first line starts from it (negative: a hanging indent) */
   marL: number
   marR?: number
@@ -152,6 +155,8 @@ interface Measured {
   br?: boolean
   /** its embedding level, in a paragraph with right-to-left text (odd: drawn from right to left) */
   lvl?: number
+  /** the paragraph's run it is (a part of), and where in its text it begins */
+  of: Pos
 }
 
 /**
@@ -161,7 +166,7 @@ interface Measured {
 async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions, rtl: boolean): Promise<Measured[]> {
   const out: Measured[] = []
   if (!rtl && !runs.some((r) => RTL.test(r.text))) {
-    for (const r of runs) out.push(await measureRun(book, r, opts))
+    for (const [k, r] of runs.entries()) out.push(...(await measureRun(book, r, opts, { run: k, at: 0 })))
     return out
   }
   const texts = runs.map((r) => (r.style.caps ? r.text.toUpperCase() : r.text))
@@ -177,7 +182,7 @@ async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions,
       let b = a + 1
       while (b < text.length && levels[at + b] === levels[at + a]) b++
       // (a letter joins with its neighbour whatever run that one is in)
-      out.push(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b)))
+      out.push(...(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, { run: k, at: a }, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b))))
       a = b
     } while (a < text.length)
     at += text.length
@@ -192,7 +197,8 @@ const STD_DESCENT = 0.212
 
 const DEFAULT_TAB = 96
 
-async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl?: number, outer?: Around): Promise<Measured> {
+/** `height`: the ascent and descent the run's lines go by, where those are not of its own font */
+async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of: Pos, lvl?: number, outer?: Around, height?: { ascent: number; descent: number }): Promise<Measured[]> {
   const odd = !!((lvl ?? 0) & 1)
   const st = run.style
   const text = st.caps ? run.text.toUpperCase() : run.text
@@ -200,11 +206,20 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
   const rise = st.baseline ? (st.baseline / 100) * st.size : 0
   const weight = st.bold ? 700 : 400
   const m = await book.measure({ text, font: st.font, size, weight, italic: !!st.italic, ...(odd ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  // characters its fonts have not, in the font of another file that has them (a platform finds one by itself): the line
+  // stays as high as the text's own font makes it
+  const others = book.platform ? undefined : await otherFonts(book, m, text, st.font, st)
+  if (others) {
+    const own = height ?? (m.ascent || m.descent ? { ascent: m.ascent, descent: m.descent } : { ascent: STD_ASCENT * size, descent: STD_DESCENT * size })
+    const out: Measured[] = []
+    for (const p of others) out.push(...(await measureRun(book, { text: text.slice(p.from, p.to), style: { ...st, font: p.font } }, opts, { run: of.run, at: of.at + p.from }, lvl, around(text, p.from, p.to, outer), own)))
+    return out
+  }
   const adv = new Float64Array(text.length)
   const starts = new Uint8Array(text.length)
   const pieces: Piece[] = []
-  let ascent = m.ascent
-  let descent = m.descent
+  let ascent = height?.ascent ?? m.ascent
+  let descent = height?.descent ?? m.descent
   for (const p of m.pieces) {
     if (p.font && p.run) {
       const k = size / p.font.unitsPerEm
@@ -273,7 +288,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }
+  return [{ text, style: st, size, rise, pieces, adv, starts, ascent, descent, of, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }]
 }
 
 /** letters that lie on their side in vertical East Asian text though they are of it: brackets, dashes, halfwidth forms */
@@ -360,9 +375,10 @@ export interface LaidOut {
   width: number
   /**
    * each line (an empty paragraph is one): its top and bottom, and the items drawn for it, `items[start, end)`: what a
-   * caller needs to flow lines into columns or pages
+   * caller needs to flow lines into columns or pages; how wide it is, and where in the paragraph's runs it starts and ends.
+   * `own`: with `leading`, how much of it at its bottom is a line of single spacing, the rest being room above the text
    */
-  lines?: { top: number; bottom: number; start: number; end: number }[]
+  lines?: { top: number; bottom: number; start: number; end: number; width: number; own?: number; para: number; from: Pos; stop: Pos }[]
 }
 
 /**
@@ -376,7 +392,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
   let widest = 0
   /** what stands above the first line of all when a line of text of `size` px is `height` px high */
   const lead = (height: number, size: number) => (opts.leading && !laidLines.length && size > 0 ? opts.leading.first(height / (size * 1.2)) * size : 0)
-  for (const p of paras) {
+  for (const [para, p] of paras.entries()) {
     y += p.before
     const rtl = !!p.rtl
     const runs = await measureRuns(book, p.runs, opts, rtl)
@@ -403,7 +419,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
       const top = y
       y += lead(h, p.emptySize)
-      laidLines.push({ top, bottom: y + h, start: items.length, end: items.length })
+      laidLines.push({ top, bottom: y + h, start: items.length, end: items.length, width: 0, ...(opts.leading ? { own: Math.min(h, p.emptySize * 1.2) } : {}), para, from: { run: 0, at: 0 }, stop: { run: 0, at: 0 } })
       y += h + p.after
       continue
     }
@@ -443,8 +459,11 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       const extra = Math.max(0, room - line.width)
       const free = opts.spill ? room - line.width : extra
       // justified: the room left goes to the spaces between words (not to those that end the line)
-      const just = { stretch: 0, spaces: 0 }
-      if (p.align === 'justify' && (!line.last || p.distribute)) {
+      const just: Stretch = { stretch: 0, spaces: 0 }
+      if (p.align === 'justify' && p.distribute === 'letters') {
+        const { gaps, n } = letterGaps(runs, line)
+        if (n) (just.stretch = extra / n), (just.gaps = gaps)
+      } else if (p.align === 'justify' && (!line.last || p.distribute)) {
         let pending = 0
         forEach(runs, line, (r, a, b) => {
           for (let i = a; i < b; i++) {
@@ -456,7 +475,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       }
       // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
       // one or one without a space between words, begins there)
-      let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
+      let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && p.distribute !== true) ? free : 0)
       // The bullet goes with its line, at the start of its room. `along`: how far that is from where the paragraph begins
       const along = (place?.at ?? 0) + free * (p.align === 'center' ? 0.5 : p.align === (rtl ? 'left' : 'right') ? 1 : 0)
       const markX = rtl ? width - along - markW : along
@@ -464,7 +483,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         const h = Math.min(pictureH, pictureW / picture.ratio)
         items.push({ t: 'image', image: picture.image, x: markX, y: baseline - (pictureH + h) / 2, w: pictureW, h })
       } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, markX, baseline)
-      if (li === 0 && struck && bullet) items.push({ t: 'path', d: rectPath(rtl ? width - along - bulletW : along, baseline - bullet.size * 0.3, bulletW, Math.max(0.5, bullet.size / 15)), fill: { t: 'color', color: p.bullet!.style.color } })
+      if (li === 0 && struck && bullet) items.push(...strike(p.bullet!.style, rtl ? width - along - bulletW : along, baseline, bulletW, bullet.size))
       let parts: [Measured, number, number][] = []
       forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
       let trail = new Set<[Measured, number, number]>()
@@ -478,11 +497,50 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       for (const part of parts) x = emit(items, part[0], part[1], part[2], x, baseline, trail.has(part) ? { stretch: 0, spaces: 0 } : just)
       widest = Math.max(widest, x0 + line.width + marR)
       y = baseline + below
-      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length })
+      const inRuns = ({ run, at }: Pos): Pos => (runs[run] ? { run: runs[run].of.run, at: runs[run].of.at + at } : { run: p.runs.length, at: 0 })
+      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length, width: x0 + line.width + marR, ...(opts.leading ? { own: Math.min(above + below, size * 1.2) } : {}), para, from: inRuns(line.from), stop: inRuns(line.to) })
     })
     y += p.after
   }
   return { items, height: y, width: widest, lines: laidLines }
+}
+
+/** the room a justified line has left: `stretch` px for each of its `spaces`, or at each of the `gaps` between its letters */
+interface Stretch {
+  stretch: number
+  spaces: number
+  gaps?: Map<Measured, Set<number>>
+}
+
+/** letters that are written joined: nothing goes between two of them */
+const JOINED = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Nko}]/u
+const letters = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
+
+/**
+ * The letters of a line that have a gap at their right: all but the last one (the spaces that end the line are not of
+ * it). In right-to-left text all but the first, which is the one at the right.
+ */
+function letterGaps(runs: Measured[], line: Line): { gaps: Map<Measured, Set<number>>; n: number } {
+  const all: { r: Measured; at: number; text: string }[] = []
+  forEach(runs, line, (r, a, b) => {
+    const text = r.text.slice(a, b)
+    if (letters) for (const s of letters.segment(text)) all.push({ r, at: a + s.index, text: s.segment })
+    else for (let i = a; i < b; i++) all.push({ r, at: i, text: r.text[i] })
+  })
+  while (all.length && isSpace(all[all.length - 1].text)) all.pop()
+  // (a tab goes to its place: the room is that of what comes after the last one)
+  const from = all.map((l) => l.text).lastIndexOf('\t') + 1
+  const gaps = new Map<Measured, Set<number>>()
+  let n = 0
+  for (let i = from; i < all.length - 1; i++) {
+    const [one, next] = [all[i], all[i + 1]]
+    if (JOINED.test(one.text) && JOINED.test(next.text)) continue
+    // (a letter with its accents: after the last of them, where it is drawn from the left)
+    const [r, at] = (one.r.lvl ?? 0) & 1 ? [next.r, next.at] : [one.r, one.at + one.text.length - 1]
+    gaps.set(r, (gaps.get(r) ?? new Set<number>()).add(at))
+    n++
+  }
+  return { gaps, n }
 }
 
 /** where in each part of a line the spaces that end the line begin */
@@ -649,7 +707,7 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
 }
 
 /** draws `r.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
-function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: { stretch: number; spaces: number }): number {
+function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: Stretch): number {
   const mark = items.length
   const end = r.standing ? standingGlyphs(items, r, a, b, x, baseline - r.rise, just) : glyphs(items, r, a, b, x, baseline - r.rise, just)
   decorate(items, mark, r, x, baseline - r.rise, end - x)
@@ -660,7 +718,7 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
 const HANGS = /[\u3001\u3002\uFF0C\uFF0E]/
 
 /** the same for a run with letters that stand in turned lines: each is turned back about the middle of its place */
-function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: Stretch): number {
   // (what is between the line's middle and the baseline, of a letter on its side and of one that stands)
   const middle = (r.ascent - r.descent) / 2
   for (let i = a; i < b; ) {
@@ -675,6 +733,7 @@ function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x:
       if (letter.length) items.push({ t: 'group', transform: [0, -1, 1, 0, x + own.gap + own.h / 2, y - middle], items: letter })
       x += r.adv[i]
       if (just.spaces > 0 && r.text[i] === ' ') (x += just.stretch), just.spaces--
+      for (let j = i; j < to; j++) if (just.gaps?.get(r)?.has(j)) x += just.stretch
     }
     i = to
   }
@@ -682,7 +741,7 @@ function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x:
 }
 
 /** draws the glyphs of `r.text[a, b)` from the pen at `x` on `y`; returns where the pen ends */
-function glyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+function glyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: Stretch): number {
   const st = r.style
   // the pieces in the line: they follow one another through the text, so the first is found by halving
   let lo = 0
@@ -712,11 +771,14 @@ function glyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number,
     const dy: number[] = []
     let px = x
     let stretched = false
-    for (const i of indices) {
+    const gaps = just.gaps?.get(r)
+    for (const [k, i] of indices.entries()) {
       const c = p.clusters[i]
       const ch = r.text[c]
       let adv = ch === '\t' ? r.adv[c] : p.advances[i]
       if (just.spaces > 0 && ch === ' ') (adv += just.stretch), just.spaces--, (stretched = true)
+      // (letters drawn as one, or one drawn as several: their gaps are after the last of it)
+      if (gaps && p.clusters[indices[k + 1]] !== c) for (let j = c; j < to && (j === c || !r.starts[j]); j++) if (gaps.has(j)) (adv += just.stretch), (stretched = true)
       x += adv
       if (ch === '\t') {
         // a tab moves the pen and draws nothing (its glyph would be a box, or a question mark)
@@ -779,10 +841,16 @@ function decorate(items: DrawItem[], mark: number, r: Measured, startX: number, 
     const thick = Math.max(0.5, r.size / 15)
     if (st.gradient || (st.outline && st.outlineGradient)) paintOver(items, mark, st, { x: startX, y: top, w, h })
     if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
-    if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
+    if (st.strike) items.push(...strike(st, startX, y, w, r.size))
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
     else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
+}
+
+/** the line through text of `size` px on the baseline `y`, `w` long from `x`; two lines stand as far above and below its place */
+function strike(st: RunStyle, x: number, y: number, w: number, size: number): DrawItem[] {
+  const thick = Math.max(0.5, size / 15)
+  return (st.strikeDouble ? [-thick, thick] : [0]).map((by) => ({ t: 'path', d: rectPath(x, y - size * 0.3 + by, w, thick), fill: { t: 'color', color: st.color } }))
 }
 
 /** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */

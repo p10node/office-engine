@@ -82,6 +82,21 @@ export function singleSubst(map: [number, number][]): number[] {
   })
 }
 
+/** GSUB 2: each glyph of `map` becomes several */
+export function multipleSubst(map: [number, number[]][]): number[] {
+  const sorted = [...map].sort((a, b) => a[0] - b[0])
+  const seqs = sorted.map(([, to]) =>
+    table((o) => {
+      o.u16(to.length)
+      for (const g of to) o.u16(g)
+    }),
+  )
+  return withParts(6 + sorted.length * 2, [coverage(sorted.map((m) => m[0])), ...seqs], (o, at) => {
+    o.u16(1).u16(at[0]).u16(sorted.length)
+    for (const a of at.slice(1)) o.u16(a)
+  })
+}
+
 /** GSUB 4: `ligs` are [the glyphs in a row, the one glyph they become]; those of one first glyph are tried in the order given */
 export function ligatureSubst(ligs: [number[], number][]): number[] {
   const firsts = [...new Set(ligs.map((l) => l[0][0]))].sort((a, b) => a - b)

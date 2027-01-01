@@ -7,7 +7,7 @@ import { segments } from '../src/core/font/text'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
 import type { Events, MeasuredText } from '../src/core/worker/protocol'
-import { buildFont, chainContext, classPairPos, collection, kernTable, layoutTable, ligatureSubst, pairPos, singleSubst, woff, type FontSpec } from './font-tables'
+import { buildFont, chainContext, classPairPos, collection, kernTable, layoutTable, ligatureSubst, multipleSubst, pairPos, singleSubst, woff, type FontSpec } from './font-tables'
 
 // The test font: glyph 0 the missing glyph, 1 the space, 2–27 A–Z (500, 510… wide), 28–53 a–z (400, 410…), 54 the fi
 // ligature, 55 ffi, 56 another A, 57 a composite of A and V, 58 an emoji, 59 a combining acute, 60 a Hebrew alef.
@@ -234,6 +234,29 @@ describe('a run of text in a font', () => {
     expect(run.glyphs).toEqual([g('B'), 56, g('B')])
     expect(run.advances).toEqual([510, 520, 510])
     expect(run.exact).toBe(true)
+  })
+
+  test('a composed letter that the font\'s rules take apart keeps its glyph; what is no letter with a mark is taken apart', async () => {
+    // glyphs: e, é, the accent of no width, Ἐ, Ε, a breathing with a width, ŉ, the apostrophe, n, آ, ا, its madda
+    const chars = ['e', 'é', '\u0301', 'Ἐ', 'Ε', '\u0313', 'ŉ', 'ʼ', 'n', 'آ', 'ا', '\u0653']
+    const g = (c: string) => chars.indexOf(c) + 1
+    const parts = ['é', 'Ἐ', 'ŉ', 'آ'].map((c, i): [number, number[]] => [g(c), [[g('e'), g('\u0301')], [g('\u0313'), g('Ε')], [g('ʼ'), g('n')], [g('ا'), g('\u0653')]][i]])
+    const font = await open({
+      advances: [600, 500, 500, 0, 900, 700, 300, 600, 200, 500, 300, 300, 0],
+      chars: chars.map((c, i) => [c.codePointAt(0)!, i + 1]),
+      gsub: layoutTable(false, [['ccmp', [0, 1]]], [{ type: 4, subtables: [ligatureSubst([[[g('n'), g('n')], g('ŉ')]])] }, { type: 2, subtables: [multipleSubst(parts)] }], ['DFLT', 'latn', 'grek', 'arab']),
+    })
+    const run = layoutText(font, 'eéée')
+    expect([run.glyphs, run.clusters, run.width, run.exact]).toEqual([[1, 2, 2, 1], [0, 1, 2, 3], 2000, true])
+    // (typed with a mark of its own as well, and spaced: once for the letter)
+    const typed = layoutText(font, 'e\u0301e', { letterSpacing: 10 })
+    expect([typed.glyphs, typed.clusters, typed.width]).toEqual([[2, 1], [0, 2], 1020])
+    // its parts are wider than it is: a shaping engine sets it otherwise
+    const greek = layoutText(font, 'Ἐ')
+    expect([greek.glyphs, greek.width, greek.inexact]).toEqual([[4], 900, ['features']])
+    for (const text of ['ŉe', 'nne']) expect(layoutText(font, text).glyphs).toEqual([8, 9, 1])
+    // (the forms of joining letters go by the parts)
+    expect(layoutText(font, 'آ').glyphs).toEqual([11, 12])
   })
 
   test('a character without a glyph, and the ones that take no room', async () => {

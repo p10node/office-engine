@@ -127,11 +127,12 @@ export interface DocViewerProps {
   dateOrder?: 'dmy' | 'mdy'
   /**
    * What a document changes as it is typed, each change a step of Undo of its own. `links` (default true): a web or mail
-   * address becomes a link at the space or Enter after it. `typography` (default false): quotes are those of the
+   * address becomes a link at the space or Enter after it. `lists` (default true): `1. `, `- ` or `* ` typed at the start
+   * of a paragraph makes it an item of a numbered or bulleted list. `typography` (default false): quotes are those of the
    * document's language, `--` is a dash, `...` one sign, `(c)` `(r)` `(tm)` `1/2` `1/4` `3/4` their signs, `1st` has its
-   * letters raised. false: neither.
+   * letters raised. false: none of them.
    */
-  autoFormat?: { links?: boolean; typography?: boolean } | false
+  autoFormat?: { links?: boolean; lists?: boolean; typography?: boolean } | false
   /**
    * File → About Office Engine: the library's version, license and website, and where a problem with it is reported
    * (a new issue, started with the version, the browser and the kind of file that is open; nothing of the document).
@@ -878,11 +879,12 @@ function Viewer(props: DocViewerProps) {
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
   const autoLinks = props.autoFormat !== false && props.autoFormat?.links !== false
+  const autoLists = props.autoFormat !== false && props.autoFormat?.lists !== false
   const typography = props.autoFormat !== false && !!props.autoFormat?.typography
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, setNoText, pictures, currency: props.currency, autoLinks, typography, rebuilt, kept }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, autoLinks, typography, rebuilt],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, setNoText, pictures, currency: props.currency, autoLinks, autoLists, typography, rebuilt, kept }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, autoLinks, autoLists, typography, rebuilt],
   )
 
   const editSource = (text: string) => {

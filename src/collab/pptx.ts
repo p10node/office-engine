@@ -59,6 +59,8 @@ export interface PptxHost {
   flushText?(): Promise<void>
 }
 
+const shownBy = (r: PptxCollabResult) => (r.model && r.slide !== undefined ? { index: r.slide, model: r.model } : null)
+
 export class PptxCollab implements Adapter<POp> {
   submit?: (op: POp) => Promise<unknown>
   /** whether the hub takes a large operation in parts: it is measured by the session then */
@@ -85,6 +87,10 @@ export class PptxCollab implements Adapter<POp> {
    * else wrote that text meanwhile, so that what was typed over is only brought back by them.
    */
   private undone = new Map<string, { text: string; stamp: number; kept?: boolean }>()
+  /** operations that are no step of their own (`fit`), by the one they belong to: taken back and made again with it */
+  private joined = new Map<string, string>()
+  /** the slide each step was made on */
+  private madeOn = new Map<string, string>()
   /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
   private done = 0
   /** this client's image relationships (slide path + id: an id names a relationship of one slide) → image key and part */
@@ -154,7 +160,7 @@ export class PptxCollab implements Adapter<POp> {
           const x = o.op === 'insert' && k ? { ...o, rid: undefined, key: k.key, ...(k.media ? { media: k.media } : {}) } : o
           return x.op === 'insert' || x.op === 'duplicate' || x.op === 'group' || x.op === 'paste' || x.op === 'layout' || x.op === 'delete' ? { ...x, id: newShapeId() } : x
         })
-        return this.local({ t: 'shapes', id: this.id(), slide, ops }).then((r) => (r as PptxCollabResult).model)
+        return this.local({ t: 'shapes', id: this.id(), slide, ops }, ops.every((o) => o.op === 'fit')).then((r) => (r as PptxCollabResult).model)
       }
       case 'pptx.image': {
         const key = `${this.id()}`
@@ -180,12 +186,12 @@ export class PptxCollab implements Adapter<POp> {
         return this.history(a[0] ? this.redoStack : this.undoStack, a[0] ? this.undoStack : this.redoStack, a[0] ? 'next' : 'prev')
       // (in a room the edits to take back are this participant's own, kept here)
       case 'pptx.history':
-        return Promise.resolve({ undo: this.undoStack.filter((id) => !this.passed(id)).length, redo: this.redoStack.length })
+        return Promise.resolve({ undo: this.steps(this.undoStack).filter((id) => !this.passed(id)).length, redo: this.steps(this.redoStack).length })
       case 'pptx.stamp':
         return Promise.resolve(this.clock)
       // the steps behind the text's own; none while another wrote that text, as its own are then not to be passed over
       case 'pptx.entered':
-        return Promise.resolve(this.wroteSince(this.text, a[0] ?? 0) ? 0 : this.undoStack.filter((id) => !this.since.includes(id) && !this.passed(id)).length)
+        return Promise.resolve(this.wroteSince(this.text, a[0] ?? 0) ? 0 : this.steps(this.undoStack).filter((id) => !this.since.includes(id) && !this.passed(id)).length)
       // (the others hold the text as it was entered again: only this participant's steps are passed over, those of
       // this entry, and none when another wrote the text since: what was typed over of theirs is brought back by these)
       case 'pptx.forget': {
@@ -216,8 +222,26 @@ export class PptxCollab implements Adapter<POp> {
   }
 
   private passed(id: string): boolean {
-    const u = this.undone.get(id)
+    const u = this.undone.get(this.stepOf(id))
     return !!u && !u.kept
+  }
+
+  private stepOf(id: string): string {
+    return this.joined.get(id) ?? id
+  }
+
+  private steps(ids: string[]): string[] {
+    return ids.filter((id) => !this.joined.has(id))
+  }
+
+  /** forgets the first step that can be taken back, with what belongs to it */
+  private dropOldest() {
+    const step = this.undoStack[0]
+    while (this.undoStack.length && this.stepOf(this.undoStack[0]) === this.stepOf(step)) {
+      const id = this.undoStack.shift()!
+      this.madeOn.delete(id)
+      this.joined.delete(id)
+    }
   }
 
   /** whether another wrote the text `text` (slide path, newline, shape id, optional cell) after `stamp`, or took back on its slide */
@@ -227,14 +251,25 @@ export class PptxCollab implements Adapter<POp> {
     return keys.some((k) => (this.others.get(k) ?? 0) > stamp)
   }
 
-  private local(op: POp): Promise<unknown> {
+  /** `joins`: the operation belongs to the last step made on its slide, when there is one */
+  private local(op: POp & { slide: string }, joins = false): Promise<unknown> {
+    const at = joins ? this.undoStack.map((id) => this.madeOn.get(id)).lastIndexOf(op.slide) : -1
+    // (its step was undone: made one of its own, it would take away what can be made again)
+    if (joins && at < 0 && this.redoStack.length) return Promise.resolve({})
+    this.madeOn.set(op.id, op.slide)
+    if (at >= 0) {
+      const step = this.undoStack[at]
+      this.joined.set(op.id, this.stepOf(step))
+      this.undoStack.splice(at + 1, 0, op.id)
+      return this.submit!(op)
+    }
     this.done++
     this.undoStack.push(op.id)
     const redo = this.redoStack
     const cleared: string[] = (this.redoStack = [])
     return this.submit!(op).then((r) => {
       // (only now: one that is refused takes the place of none)
-      if (this.undoStack.length > 200) this.undoStack.shift()
+      while (this.steps(this.undoStack).length > 200) this.dropOldest()
       return r
     }, (e: Error) => {
       // (not made: nothing to undo, and what could be redone still can)
@@ -263,13 +298,15 @@ export class PptxCollab implements Adapter<POp> {
       if (e.message === TOO_LARGE) pass()
       throw e
     })) as PptxCollabResult
+    // (what belongs to a step goes and comes back with it)
+    if (op.rec !== null && from.length && this.stepOf(from.at(-1)!) === this.stepOf(target)) return this.history(from, to, which)
     // (nothing of it is here to take back: the step is left, and the one before it taken)
     if (op.rec === null) {
       pass()
       if (this.done !== done) return null
       return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
     }
-    return r.model && r.slide !== undefined ? { index: r.slide, model: r.model } : null
+    return shownBy(r)
   }
 
   // ---------------------------------------------------------------- adapter
@@ -343,8 +380,9 @@ export class PptxCollab implements Adapter<POp> {
       // (only what was done to a slide that is deleted goes: the rest is still to be taken back)
       if (res.gone) {
         const gone = new Set(res.gone)
-        this.undoStack = this.undoStack.filter((id) => !gone.has(id))
-        this.redoStack = this.redoStack.filter((id) => !gone.has(id))
+        const stays = (id: string) => !gone.has(id) && !gone.has(this.stepOf(id))
+        this.undoStack = this.undoStack.filter(stays)
+        this.redoStack = this.redoStack.filter(stays)
       }
       if (res.meta) {
         this.list = res.meta

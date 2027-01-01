@@ -3,7 +3,7 @@ import { autoFilterXml, type ColumnFilter, addLimits } from '../autofilter'
 import { SML_NS_R as NS, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { formulaText } from './formula'
-import { BOOL, col, ERR, FORMULA, MAX_COL, NUM, RICH, SST, STR, type FormulaCell, type Link, type Note, type SheetEnv, type SheetModel } from './sheet'
+import { BOOL, col, ERR, FORMULA, MAX_COL, NUM, readSheet, RICH, SST, STR, type FormulaCell, type Link, type Note, type SheetEnv, type SheetModel } from './sheet'
 
 
 export interface SheetOut {
@@ -35,6 +35,19 @@ export interface SheetExtra {
   autoFilter?: string
   /** texts that take the place of the 0 a formula is stored as, by cell (row × MAX_COL + column) */
   texts?: ReadonlyMap<number, string>
+  /** a chart sheet: its chart is printed on one page, landscape where the file does not say how the page is turned */
+  chartSheet?: boolean
+}
+
+/**
+ * Writes the sheet a chart sheet opens as, from its substream at `pos`: no cells (those in it are the values the chart
+ * keeps) and no gridlines, but its tab color, zoom, margins, paper, header and footer.
+ */
+export function chartSheetXml(env: SheetEnv, data: Uint8Array, pos: number, index: number): SheetOut {
+  const m = readSheet(env, data, pos)
+  // (WINDOW2 without gridlines and WSBOOL with fit to page, the rest as in a sheet that says nothing: a chart has no
+  // first cell shown, and what is protected is the chart, no cells)
+  return sheetXml(env, { ...m, cr: [], window2: 0xb4, topRow: 0, leftCol: 0, wsBool: 0x1c0, protect: false }, index, { chartSheet: true })
 }
 
 /** Writes the worksheet part of a sheet (`index`: its position, for formulas naming sheet-level names). */
@@ -360,6 +373,7 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       if (Number.isFinite(h) && h >= 0 && h < 50) hdr = h
       if (Number.isFinite(f) && f >= 0 && f < 50) ftr = f
       let a = ''
+      if (extra.chartSheet && grbit & 0x44) a += ' orientation="landscape"'
       if (!(grbit & 4)) {
         const paper = sv.getUint16(0, true)
         const scale = sv.getUint16(2, true)
@@ -371,8 +385,8 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       if (grbit & 0x80) a += ` firstPageNumber="${first}" useFirstPageNumber="1"`
       const fw = sv.getUint16(6, true)
       const fh = sv.getUint16(8, true)
-      if (fw !== 1) a += ` fitToWidth="${fw}"`
-      if (fh !== 1) a += ` fitToHeight="${fh}"`
+      if (fw !== 1 && !extra.chartSheet) a += ` fitToWidth="${fw}"`
+      if (fh !== 1 && !extra.chartSheet) a += ` fitToHeight="${fh}"`
       if (grbit & 1) a += ' pageOrder="overThenDown"'
       if (grbit & 8) a += ' blackAndWhite="1"'
       if (grbit & 0x10) a += ' draft="1"'
@@ -380,7 +394,7 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       const errors = (grbit >> 10) & 3
       if (errors) a += ` errors="${['', 'blank', 'dash', 'NA'][errors]}"`
       if (a) setupXml = `<pageSetup${a}/>`
-    }
+    } else if (extra.chartSheet) setupXml = '<pageSetup orientation="landscape"/>'
     const m = (k: string, d: number) => pt(margins[k] ?? d)
     return `<pageMargins left="${m('left', 0.75)}" right="${m('right', 0.75)}" top="${m('top', 1)}" bottom="${m('bottom', 1)}" header="${pt(hdr)}" footer="${pt(ftr)}"/>` + setupXml
   }

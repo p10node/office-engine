@@ -24,7 +24,7 @@ const del = (id: number, t: string) => `<w:del ${by(id)}><w:r><w:delText>${t}</w
 const fld = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
 const cell = (x: string) => `<w:tc><w:tcPr/>${x}</w:tc>`
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const src = () =>
+const src = (head = `<w:p>${ins(1, 'Head')}</w:p>`) =>
   bareDocx(
     para('Alpha') +
       `<w:p>${fld('begin')}<w:r><w:instrText>TOC</w:instrText></w:r>${fld('separate')}${ins(1, 'One')}</w:p><w:p><w:pPr><w:rPr><w:del ${by(2)}/></w:rPr></w:pPr>${del(3, 'Two')}</w:p><w:p>${fld('end')}</w:p>` +
@@ -32,7 +32,7 @@ const src = () =>
       `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr>${cell(`<w:p>${ins(6, 'in')}${del(7, 'out')}</w:p>`)}</w:tr></w:tbl>${para('cell')}`)}</w:tr><w:tr><w:trPr><w:del ${by(8)}/></w:trPr>${cell(para('row'))}</w:tr></w:tbl>` +
       `<w:p><w:r><w:t>Ome</w:t></w:r><w:ins ${by(9)}><w:bookmarkStart w:id="1" w:name="here"/><w:bookmarkEnd w:id="1"/></w:ins><w:del ${by(10)}><w:r/></w:del><w:r><w:t>ga</w:t></w:r></w:p>`,
     {
-      files: { 'word/header1.xml': wordPart('hdr', `<w:p>${ins(1, 'Head')}</w:p>`) },
+      files: { 'word/header1.xml': wordPart('hdr', head) },
       rels: `<Relationship Id="rIdH" Type="${REL}/header" Target="header1.xml"/>`,
       types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
       sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
@@ -131,6 +131,36 @@ describe('accept / reject all in a room', () => {
     await digests([...cs, late, from])
     from.close()
     for (const c of [...cs, late]) c.close()
+  })
+
+  test('two paragraphs of a header that become one: as the second looks, in every copy and one from a snapshot (#1533)', async () => {
+    for (const accept of [true, false]) {
+      const p = (text: string, jc: string, mark = '') => `<w:p><w:pPr><w:jc w:val="${jc}"/>${mark}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
+      const file = await src(p('One', 'right', `<w:rPr><w:${accept ? 'del' : 'ins'} ${by(20)}/></w:rPr>`) + p('two', 'center'))
+      const hub = new CollabHub()
+      const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+      await settle(cs)
+      await cs[0].ed.reviewAll(accept)
+      opInsert(cs[1].ed, caret('0', 5), '!')
+      await settle(cs)
+      const taken = await DocumentClient.open(file, { worker: false })
+      hub.snapshot('d', decode<Snapshot>(encode(await compact(taken, { batches: hub.rooms.get('d')!.log }))))
+      taken.destroy()
+      cs.push(await join(hub, 'C', file, cs[0].collab.session.rev))
+      await settle(cs)
+      opInsert(cs[2].ed, caret('0', 0), '>')
+      await settle(cs)
+      await digests(cs)
+      for (const c of cs) {
+        const xml = await files(c)
+        const header = xml.slice(xml.lastIndexOf('<w:hdr'))
+        expect(header.match(/<w:p>/g)).toHaveLength(1)
+        expect(header).toContain('<w:jc w:val="center"/>')
+        expect(header.replace(/<[^>]*>/g, '')).toBe('Onetwo')
+        expect(xml).toContain('Alpha')
+      }
+      for (const c of cs) c.close()
+    }
   })
 
   test('decided while a part was deleted, which came back, and taken back: both show the same', async () => {

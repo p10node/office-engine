@@ -82,6 +82,8 @@ describe('a line deleted whole: the paragraph after it is as it was', () => {
     ['an empty heading below an empty line', p('a') + p('') + p('', HEAD), [back('2')], [' a', 'H ']],
     ['in a cell', cell(p('') + p('Head', HEAD)) + p('z'), [back('0.0.0.1')], ['[H Head]', ' z']],
     ['a table with the heading before it', p('Head', HEAD) + cell(p('c')) + p('plain'), [cut('0', 0, '2', 0)], [' plain']],
+    ['a part of the next one taken too (#1593)', p('Head', HEAD) + p('plain'), [cut('0', 0, '1', 2)], [' ain']],
+    ['all of both', p('Head', HEAD) + p('plain'), [cut('0', 0, '1', 5)], [' ']],
     ['a page begins at the paragraph after it', p('a') + p('') + p('Head', HEAD + PAGE), [back('2')], [' a', 'H^ Head']],
     ['a page began at the empty line', p('a') + p('', PAGE) + p('Head', HEAD), [back('2')], [' a', 'H Head']],
   ])('%s', async (_, body, acts, want) => {
@@ -103,8 +105,6 @@ describe('a line deleted whole: the paragraph after it is as it was', () => {
   test.each<[string, string, ((d: Doc) => void)[], string[]]>([
     ['text joined to the text before it has the look of that', p('one') + p('Head', HEAD), [back('1')], [' oneHead']],
     ['a part of the heading left', p('Head', HEAD) + p('plain'), [cut('0', 2, '1', 0)], ['H Heplain']],
-    ['a part of the next one taken too', p('Head', HEAD) + p('plain'), [cut('0', 0, '1', 2)], ['H ain']],
-    ['all of both', p('Head', HEAD) + p('plain'), [cut('0', 0, '1', 5)], ['H ']],
     ['typed over it (#661)', p('Head', HEAD) + p('plain'), [(d) => d.at(sel('0', 0, '1', 0), (ed, s) => opInsert(ed, s, 'X'))], ['H X', ' plain']],
     ['Enter before a heading, and Backspace', p('one') + p('Head', HEAD + PAGE), [enter('1', 0), back('2')], [' one', 'H^ Head']],
     ['an empty line that ends a section', p('one') + p('', '<w:sectPr/>') + p('Head', HEAD), [back('2')], [' one', ' ', '<sect>', 'H Head']],
