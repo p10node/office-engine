@@ -57,7 +57,8 @@ import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
 import { partStrips } from './beside'
-import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
+import { addBreak, changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable, type RowBreaks } from './measure'
+import { unreadAt, type RowBreak } from './rowcut'
 import { useLongScroll } from './longscroll'
 import { live } from './rows'
 import { layoutTabs } from './tabs'
@@ -434,7 +435,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const queue: { b: Block; i: number; at: ViewSection; starts?: boolean; w?: number; from?: number; sig?: string }[] = []
   const queued = new Set<Block>()
   /** of each table block, the rows the pages cut as they are: where their lines start is read with them */
-  const cutRows = useRef(new Map<number, Set<number>>()).current
+  const cutRows = useRef(new Map<number, RowBreaks>()).current
   /** of each table block, the first row a shown page cuts before where its lines start is read */
   const unreadRow = new Map<number, number>()
   const enqueue = (b: Block, i: number, starts?: boolean) => {
@@ -896,7 +897,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     if (a === b) return a
     if (ri === undefined) return pageAt(pages, bi, o, st.lines.get(st.blocks[bi]))
     const [, , ci, cp] = pa.split('.').map(Number)
-    return cellPage(pages, bi, ri, ci, cp, o, st.blocks[bi], st.lines.get(st.blocks[bi]))
+    return cellPage(pages, bi, ri, { ci, cp, o }, st.lines.get(st.blocks[bi]))
   }
   // (an offset where a page cuts a paragraph is shown at the end of one page and the start of the next)
   for (const p of lastSel ? [lastSel.a, lastSel.f] : []) pinned.add(pageOfPos(p.pa, p.o)).add(pageOfPos(p.pa, Math.max(0, p.o - 1)))
@@ -926,8 +927,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         if (b?.t === 'tbl') {
           const rows = st.lines.get(b)?.rows
           for (const [brk, ri] of [[fromRow, from], [toRow, (to ?? 0) - 1]] as const) {
-            const unread = brk?.cur.some((x, ci) => x.l > 0 && rows?.[ri]?.cells[ci]?.blocks[x.b]?.text && !rows[ri]!.cells[ci].blocks[x.b].at)
-            if (unread) {
+            if (brk && unreadAt(rows?.[ri], brk)) {
               out.set(b, bi)
               unreadRow.set(bi, Math.min(ri, unreadRow.get(bi) ?? ri))
             }
@@ -943,9 +943,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   cutRows.clear()
   for (const p of pages)
     for (const c of p.fromRow || p.toRow || p.cols ? columnsOf(p) : []) {
-      const add = (bi: number, ri: number) => (cutRows.get(bi) ?? cutRows.set(bi, new Set()).get(bi)!).add(ri)
-      if (c.fromRow) add(c.start, c.from)
-      if (c.toRow) add(c.end - 1, c.to! - 1)
+      const add = (bi: number, ri: number, brk: RowBreak) => addBreak(cutRows.get(bi) ?? cutRows.set(bi, new Map()).get(bi)!, ri, brk)
+      if (c.fromRow) add(c.start, c.from, c.fromRow)
+      if (c.toRow) add(c.end - 1, c.to! - 1, c.toRow)
     }
   const shownUnread = new Map<Block, number>()
   for (let pi = first; pi <= last; pi++) unread(pi, shownUnread)

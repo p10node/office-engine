@@ -2,10 +2,10 @@
  * What the measure pass reads of a rendered block beyond its height: where its rows (a table) or lines (a paragraph)
  * are, so that pagination can cut it between two of them.
  */
-import type { Table, TableRow } from '../../core/docx/types'
+import type { Paragraph, Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
-import type { Lines, NoteMark } from './paginate'
-import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
+import type { CellPlace, Lines, NoteMark } from './paginate'
+import type { BlockUnits, CellUnits, RowBreak, RowUnits } from './rowcut'
 
 /** the height of the element `scaleIn` reads (px) */
 const PROBE = 1000
@@ -24,15 +24,31 @@ export function scaleIn(probe: Element | null): number {
 /** a length read on screen, drawn `k` times as large, in the px it was laid out with (whole 64ths, as a browser lays out) */
 export const unscaled = (v: number, k: number) => (k === 1 ? v : Math.round((v / k) * 64) / 64)
 
+/** the breaks the rows of a table are cut at by pages, by row */
+export type RowBreaks = Map<number, RowBreak[]>
+
+/** adds `brk` to the breaks of row `r` */
+export const addBreak = (to: RowBreaks, r: number, brk: RowBreak): void => void (to.get(r)?.push(brk) ?? to.set(r, [brk]))
+
 /**
  * The rows [from, to) of a top-level table, rendered alone in `el` (its block): their tops and the bottom of the last,
  * the leading header rows, and the row boundaries a merged cell spans when what it holds would not fit above them.
- * `keep` counts rows from the first of the table. `k`: how large it is drawn (see `scaleIn`), here and below.
+ * `keep` counts rows from the first of the table. `k`: how large it is drawn (see `scaleIn`), here and below. `cut`:
+ * the rows of which the start of each line is read too, as pages cut them there.
  */
-export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.length, k = 1, cut?: Set<number>): Lines | undefined {
-  const trs = Array.from(el.querySelector('table')?.tBodies[0]?.rows ?? [])
+export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.length, k = 1, cut?: RowBreaks): Lines | undefined {
+  const trs = drawnRows(el)
   if (!trs.length || trs.length !== to - from) return undefined
-  const top = el.getBoundingClientRect().top
+  const { ys, rows, keep } = readRows(trs, t.rows.slice(from, to), el.getBoundingClientRect().top, k, (r) => cut?.get(from + r))
+  const head = headerRows(t.rows)
+  return { ys, head: head < t.rows.length ? head : 0, keep: keep.length ? keep.map((b) => from + b) : undefined, rows }
+}
+
+/** the rows of the table drawn in `el` */
+const drawnRows = (el: Element): HTMLTableRowElement[] => Array.from(el.querySelector('table')?.tBodies[0]?.rows ?? [])
+
+/** of the rows `src` of a table, drawn as `trs`: what `tableLines` says of them, from `top` on the screen */
+function readRows(trs: HTMLTableRowElement[], src: TableRow[], top: number, k: number, cut: (r: number) => RowBreak[] | undefined) {
   // (a row that takes no place, hidden or with nothing shown in it, stands where the next one does: its own box says nothing)
   const shown = (r: number) => !trs[r].hidden && !trs[r].classList.contains('de-gone')
   let last = trs.length - 1
@@ -42,9 +58,8 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
     if (shown(r)) y = unscaled(trs[r].getBoundingClientRect().top - top, k)
     ys[r] = y
   }
-  const head = headerRows(t.rows)
   const keep = new Set<number>()
-  const rows = trs.map((tr, r) => rowUnits(tr, t.rows[from + r], ys[r + 1] - ys[r], !!cut?.has(from + r), k))
+  const rows = trs.map((tr, r) => rowUnits(tr, src[r], ys[r + 1] - ys[r], cut(r), k))
   trs.forEach((tr, r) => {
     for (const td of Array.from(tr.cells)) {
       if (td.rowSpan <= 1) continue
@@ -53,7 +68,7 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
       const cs = getComputedStyle(td)
       let need = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
       if (kids.length) need += unscaled(kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top, k)
-      for (let b = r + 1; b < Math.min(r + td.rowSpan, trs.length); b++) if (ys[b] - ys[r] < need - 0.5) keep.add(from + b)
+      for (let b = r + 1; b < Math.min(r + td.rowSpan, trs.length); b++) if (ys[b] - ys[r] < need - 0.5) keep.add(b)
       // (a row it is in may be cut only where the cell's content is above the cut)
       for (let b = r; b < Math.min(r + td.rowSpan, trs.length); b++) {
         const row = rows[b]
@@ -61,7 +76,7 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
       }
     }
   })
-  return { ys, head: head < t.rows.length ? head : 0, keep: keep.size ? [...keep] : undefined, rows }
+  return { ys, rows, keep: [...keep] }
 }
 
 /** a paragraph that is plainly one line: empty, or one run of text the browser drew in one box */
@@ -83,8 +98,14 @@ const neverCut = (tr: HTMLTableRowElement, row: TableRow): boolean =>
       td.dataset.ci === undefined ? td.classList.contains('de-gap') : td.rowSpan === 1 && td.childElementCount === 1 && plainLine(td.firstElementChild!),
     ))
 
-/** where a rendered row can be cut between lines of its cells; undefined for one that cannot */
-function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boolean, k: number): RowUnits | undefined {
+/**
+ * The paragraphs of cells whose lines could not be told apart when they were read. They are read again with any row that
+ * is measured beside them: else the pages would cut them once more, find that they cannot, and go back and forth.
+ */
+const unclear = new WeakSet<Paragraph>()
+
+/** where a rendered row can be cut between lines of its cells (`cut`: where it is); undefined for one that cannot */
+function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, cut: RowBreak[] | undefined, k: number): RowUnits | undefined {
   if (tr.hidden || tr.classList.contains('de-gone') || neverCut(tr, row)) return undefined
   const top = tr.getBoundingClientRect().top
   const cells: CellUnits[] = []
@@ -101,30 +122,25 @@ function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boo
       const b = src.blocks[i]
       if (b?.t === 'p' && !el.classList.contains('de-gone')) {
         const lines = paraLines(el, k).ys.map((v) => v + at.top)
-        if (lines.length > 2 && starts) {
+        if (lines.length > 2 && (cut || unclear.has(b))) {
           const offsets = lineStarts(el, lines.map((v) => v - at.top), 0, k)
           if (offsets) return { ...at, ys: lines, at: offsets, text: true }
           // lines that cannot be told apart: the paragraph is not cut
+          unclear.add(b)
           return { ...at, ys: [lines[0], lines[lines.length - 1]] }
         }
         return { ...at, ys: lines, text: true }
       }
-      const inner = b?.t === 'tbl' ? el.querySelector('table')?.tBodies[0]?.rows : undefined
-      if (inner?.length && inner.length === (b as Table).rows.length) {
-        // (a row that takes no place, hidden or with nothing shown in it, is where the one before it ends)
-        let end = at.top
-        const ys = Array.from(inner, (x) => {
-          if (x.hidden || x.classList.contains('de-gone')) return end
-          const r = x.getBoundingClientRect()
-          end = unscaled(r.bottom - top, k)
-          return unscaled(r.top - top, k)
-        })
-        ys.push(end)
-        const joined = new Set<number>()
-        ;(b as Table).rows.forEach((r, i) => {
-          for (const c of r.cells) for (let k = i + 1; k < i + c.rowSpan; k++) joined.add(k)
-        })
-        return { ...at, ys, ...(joined.size ? { joined } : {}) }
+      const inner = b?.t === 'tbl' && !el.classList.contains('de-gone') ? drawnRows(el) : []
+      if (b?.t === 'tbl' && inner.length && inner.length === b.rows.length) {
+        const within: RowBreaks = new Map()
+        for (const brk of cut ?? []) {
+          const to = brk.cur[cells.length]
+          if (to?.b === i && to.row) addBreak(within, to.l, to.row)
+        }
+        const { ys, rows, keep } = readRows(inner, b.rows, top, k, (r) => within.get(r))
+        const gap = ((b.look?.gap ?? 0) * 4) / 3
+        return { ...at, ys, rows, ...(gap ? { gap } : {}), ...(keep.length ? { joined: new Set(keep) } : {}) }
       }
       return { ...at, ys: [at.top, at.bottom] }
     })
@@ -232,21 +248,24 @@ export function tableNotes(el: HTMLElement, l: Lines, k = 1): NoteMark[] | undef
     const unit = Math.max(0, Array.prototype.indexOf.call(body.rows, tr))
     const own = tr as HTMLTableRowElement
     const at: NoteMark = { key: keyOfMark(mark), unit, line: Math.round(y - l.ys[unit]) }
-    const units = l.rows?.[unit]
-    if (units) {
-      const tds = Array.from(own.cells).filter((td) => td.dataset.ci !== undefined)
-      const c = tds.findIndex((td) => td.contains(mark))
-      const blocks = c < 0 ? [] : Array.from(tds[c].children)
-      const b = blocks.findIndex((x) => x.contains(mark))
-      const x = units.cells[c]?.blocks[b]
-      if (x) {
-        const inBlock = y - unscaled(blocks[b].getBoundingClientRect().top - top, k)
-        at.cell = { c, b, l: unitAt(x.ys.map((v) => v - x.top), inBlock) }
-      }
-    }
-    return at
+    const cell = placeIn(own, l.rows?.[unit], mark, y + top, k)
+    return cell ? { ...at, cell } : at
   })
   return out.length ? out : undefined
+}
+
+/** the cell, block and line of row `tr` that `mark` is on, its middle at `y` on the screen; undefined: the row cannot be cut */
+function placeIn(tr: HTMLTableRowElement, units: RowUnits | undefined, mark: Element, y: number, k: number): CellPlace | undefined {
+  if (!units) return undefined
+  const tds = Array.from(tr.cells).filter((td) => td.dataset.ci !== undefined)
+  const c = tds.findIndex((td) => td.contains(mark))
+  const blocks = c < 0 ? [] : Array.from(tds[c].children)
+  const b = blocks.findIndex((x) => x.contains(mark))
+  const x = units.cells[c]?.blocks[b]
+  if (!x) return undefined
+  const l = unitAt(x.ys.map((v) => v - x.top), y - unscaled(blocks[b].getBoundingClientRect().top, k))
+  const inner = x.rows?.[l] && placeIn(drawnRows(blocks[b])[l], x.rows[l], mark, y, k)
+  return { c, b, l, ...(inner ? { in: inner } : {}) }
 }
 
 /**
