@@ -6,7 +6,7 @@ import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
-import { bareDocx, para, table, type DocxParts } from '../test/docx-builder'
+import { bareDocx, item, listParts, para, table, type DocxParts } from '../test/docx-builder'
 import { buildFont } from '../test/font-tables'
 import { docxParas, useBrowser, viewer, type Viewer } from './harness'
 
@@ -402,5 +402,33 @@ test('a stop at the end of the line with less room before it than a space: the t
   })
   expect(wrong).toEqual([])
   expect(close).toBeGreaterThan(0)
+  expect(v.errors).toEqual([])
+})
+
+test('a page drawn again has its lines and tabs where they were (#1619)', async () => {
+  const runs = (...parts: string[]) => parts.map((t) => `<w:r>${t === '\t' ? '<w:tab/>' : `<w:t xml:space="preserve">${t}</w:t>`}</w:r>`).join('')
+  const v = await viewer({ onSave: true }, { wait: false, viewport: { width: 1400, height: 1000 } })
+  const moved: string[] = []
+  for (const t of [stops(['right', 501], ['right', 651]), stops(['left', 430]), stops(['right', 470]), EVERY, `${EVERY}<w:jc w:val="both"/>`]) {
+    // (each the first of its page, with a list item below, whose number is laid out before the tabs are: the browser can keep lines from then)
+    for (const last of [8, 9]) {
+      const body = `<w:p><w:pPr>${t}<w:ind w:left="1800" w:right="540"/></w:pPr>${runs('k0k abcde abcdefg abc ab abcdefgh a abc abcdefgh ' + 'a'.repeat(last), '\t', 'abcdefghi ab', '\t', 'abcd', '\t', 'abcdef abcdefghi abc abcdefghi')}</w:p>${item('below')}`
+      const blob = await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/>', ...listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>') })
+      await v.page.evaluate((b) => (window as any).__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'case.docx' }), Buffer.from(await blob.arrayBuffer()).toString('base64'))
+      await v.ready('docx')
+      await v.page.waitForTimeout(150)
+      const seen = [JSON.stringify(await lines(v))]
+      for (let i = 0; i < 2; i++) {
+        await v.page.evaluate((i) => (window as any).__setProps({ className: `again-${i}` }), i)
+        await v.page.waitForTimeout(60)
+        seen.push(JSON.stringify(await lines(v)))
+      }
+      // (and laid out from nothing)
+      await v.page.evaluate(() => { const p = document.querySelector<HTMLElement>('.de-page .de-p')!; p.style.display = 'none'; void p.offsetHeight; p.style.display = '' })
+      seen.push(JSON.stringify(await lines(v)))
+      if (new Set(seen).size > 1) moved.push([t.slice(0, 60), last, ...new Set(seen)].join('\n'))
+    }
+  }
+  expect(moved).toEqual([])
   expect(v.errors).toEqual([])
 })
