@@ -32,12 +32,12 @@ import { farFields, partFieldList, partLines, type FarField, type PartLine } fro
 import { FIELD_TOKEN, likeness, lineEdits, pairLines } from './hf-lines'
 import { FORM_FIELD } from './form'
 import { textContentXml } from './run-text'
-import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
+import { countsBy, fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, Carried, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
@@ -1218,6 +1218,9 @@ function noteMade(doc: DocxDocument, spec: ParaSpec) {
 function pointMarks(doc: DocxDocument, spec: ParaSpec) {
   const queues: { pid: number; list: PointMark[]; i: number; runs: number; ended: Set<string>; met?: boolean }[] = []
   const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
+  /** what it has of each */
+  const parts = new Map<number | undefined, Carried[]>()
+  for (const c of has) parts.set(carriedPid(c), [...(parts.get(carriedPid(c)) ?? []), c])
   for (const pid of carriedInOrder(has, carriedFrom(spec.parts.flat()))) {
     const op = origPara(doc, pid)
     if (!op) continue
@@ -1264,7 +1267,7 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
       return RUN_STOP.has(l)
     }, DOCX_UNDERSTOOD)
     // (one without any too: what stood before its text is of the paragraph joined before it)
-    const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
+    const mine = carriedMarks(list, parts.get(pid)!)
     if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs, ended: new Set(mine.flatMap((m) => (!m.start && m.key ? [m.key] : []))) })
   }
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
@@ -2851,12 +2854,14 @@ function settlePlaces(doc: DocxDocument, all: Place[], out: Map<string, number[]
   })
 }
 
-function detach(doc: DocxDocument, pid: number) {
-  const inf = doc.info.get(pid)
-  if (!inf) return
-  const g = groupFor(doc, inf)
-  const i = g.indexOf(pid)
-  if (i >= 0) g.splice(i, 1)
+/** takes paragraphs out of where they stand, all of a place at once: they may be thousands */
+function detach(doc: DocxDocument, pids: number[]) {
+  const out = new Set(pids)
+  for (const g of new Set(pids.flatMap((pid) => (doc.info.has(pid) ? [groupFor(doc, doc.info.get(pid)!)] : [])))) {
+    let n = 0
+    for (const pid of g) if (!out.has(pid)) g[n++] = pid
+    g.length = n
+  }
 }
 
 /**
@@ -2878,14 +2883,16 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
   const anchor = doc.info.get(op.anchor)
   if (!anchor) throw new Error(`Unknown paragraph ${op.anchor}`)
   checkIds(op.list.map((x) => x.pid))
+  const counted = doc.listsCounted
   doc.markEdited()
   // list numbering only needs recomputing when list paragraphs or paragraph properties are involved
   const involved = [op.anchor, ...op.list.map((x) => x.pid), ...(op.remove ?? [])]
   await pastedLists(doc, op.list)
   const listy = op.list.some(mayList) || involved.some((pid) => doc.info.get(pid)?.num)
   const listPids = op.list.map((s) => s.pid)
+  const listed = new Set(listPids)
   const noted = notesIn(doc, op.beside ? listPids : [op.anchor, ...(op.remove ?? [])])
-  for (const pid of [...listPids, ...(op.remove ?? [])]) if (pid !== op.anchor || op.beside) detach(doc, pid)
+  detach(doc, [...listPids, ...(op.remove ?? [])].filter((pid) => pid !== op.anchor || op.beside))
   let at: Place = anchor
   const group = op.beside ? [] : groupFor(doc, at)
   const idx = group.indexOf(op.anchor)
@@ -2907,7 +2914,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     spliceIn(group, after === undefined ? 0 : group.indexOf(after) + 1, 0, listPids)
   }
   for (const pid of [...(op.beside ? [] : [op.anchor]), ...(op.remove ?? [])]) {
-    if (listPids.includes(pid)) continue
+    if (listed.has(pid)) continue
     doc.genXml.delete(pid)
     doc.sectFrom.delete(pid)
     doc.genSect.delete(pid)
@@ -2915,6 +2922,10 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
 
   const { item, ord } = at
   const blocks: Record<number, Block[]> = {}
+  // (text typed beside a reference does not move it)
+  const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
+  /** whether the lists are as they were counted: one paragraph written in its place, that counts for them as it did */
+  let same = still && idx >= 0 && !!counted
   for (const spec of op.list) {
     const prev = doc.info.get(spec.pid)
     const x = await paraXml(doc, spec)
@@ -2926,10 +2937,11 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
     if (turnsPrompt(doc, spec.pid, x.unasked) || op.want) blocks[spec.pid] = bl
+    same &&= countsBy(prev) === countsBy(rec)
   }
-  // (text typed beside a reference does not move it)
-  const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
-  return { ...editResult(doc, blocks, listy || op.list.some((x) => doc.info.get(x.pid)?.num)), ...recounted(doc, noted, listPids, still) }
+  // (nor does a conversion have counted others, in text boxes)
+  if (same && counted!.by === doc.numbering && counted!.items === doc.numbering.items) doc.listsCounted = counted
+  return { ...editResult(doc, blocks, !doc.listsCounted && (listy || op.list.some((x) => doc.info.get(x.pid)?.num))), ...recounted(doc, noted, listPids, still) }
 }
 
 /** the references to notes in these paragraphs, in order */

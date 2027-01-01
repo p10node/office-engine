@@ -672,6 +672,12 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   }
 }
 
+/** the number a paragraph has in its list; none where it takes no place */
+const numOf = (p: ParaRecord | undefined) => (p?.gone ? undefined : p?.num)
+
+/** what a paragraph says that its number and those after it go by, and the look of its own (see `DocxDocument.recomputeMarkers`) */
+export const countsBy = (p: ParaRecord | undefined) => JSON.stringify([numOf(p), p?.markRs])
+
 const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'moveFrom'])
 
 /** the mark of what stands in the change element `c`, inside what has the mark `around` */
@@ -2257,7 +2263,11 @@ export class DocxDocument {
 
   markEdited() {
     this.edited = true
+    this.listsCounted = undefined
   }
+
+  /** the lists were counted (`recomputeMarkers`), and nothing was edited since that they are counted by: what counted them, and how many items it had by then */
+  listsCounted?: { by: Numbering; items: number }
 
   /** tracked changes were accepted or rejected in the XML the document is read from (see `settleChanges`) */
   settled = false
@@ -2842,9 +2852,10 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num && !inf.gone) {
+      const num = numOf(inf)
+      if (num) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
-        const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
+        const m = markerOf(this.numbering, num, inf.markRs ?? {})
         if (m) {
           next = m.marker
           lst = m.lst
@@ -2857,6 +2868,7 @@ export class DocxDocument {
       }
     }
     this.order().forEach(visit)
+    this.listsCounted = { by: this.numbering, items: this.numbering.items }
     return changed
   }
 }
