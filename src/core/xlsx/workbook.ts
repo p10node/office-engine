@@ -2,6 +2,7 @@ import { OpcPackage, relOfType, type Rels } from '../opc'
 import { bandsOf, type Band } from './areas'
 import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
+import { readCompatVersion } from './compat-version'
 import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader, RowSink } from './import'
@@ -1423,6 +1424,8 @@ export class XlsxWorkbook {
   iterate?: { count: number; delta: number }
   /** `<calcPr fullPrecision="0">`, Excel's "Set precision as displayed": a cell holds what its number format shows of it */
   precisionAsShown = false
+  /** Excel's Compatibility Version of the workbook (see `readCompatVersion`) */
+  compatVersion = 1
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1578,6 +1581,7 @@ export class XlsxWorkbook {
       return new Map<string, ExternalSheet>()
     })
     wb.dayFirst = await readDateOrder(pkg).catch(() => false)
+    wb.compatVersion = await readCompatVersion(pkg, mainPath)
     wb.checkboxes = checkboxes
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {

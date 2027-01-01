@@ -1652,6 +1652,7 @@ export class Calc {
       },
       hasSheet: (name) => this.sheetIndex(name, -1) >= 0,
       date1904: this.wb.date1904,
+      wholePairs: this.wb.compatVersion > 1,
       dayFirst: this.wb.dayFirst,
       sheetNames: () => this.wb.sheets.map((s) => s.name),
       formula: (sheetName, r, c) => {
