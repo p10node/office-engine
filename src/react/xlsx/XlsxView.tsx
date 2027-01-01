@@ -52,7 +52,7 @@ import { sparklineEl, useSheetSparklines } from './sparklines'
 import { photoTurn } from '../edit/picture'
 import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
 import { fitCell, fontPx, forgetWidths } from './fit'
-import { useEditBox } from './editbox'
+import { editorLook, useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { edgeBorder, facingBorder, lineOf, parseBorder, type BorderLine, type Side } from '../../core/xlsx/borders'
 import { leanBy, leanOf, tiltOf } from '../../core/xlsx/slant'
@@ -7340,10 +7340,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   // in-cell editor geometry (shared by the textarea and its highlight layer)
-  const edBox = useEditBox(rulerRef, edit?.value ?? '', inCell ? box : null, size)
+  const edCss = edit && inCell ? lookCss(styles[styleOf(edit.r, edit.c)], store.look(sheet, edit.r, edit.c)) : undefined
+  const edLook = editorLook(showsFormulas(s) ? { ...edCss, textAlign: 'left' } : edCss, meta.baseFont)
+  const edBox = useEditBox(rulerRef, edit?.value ?? '', inCell ? box : null, size, `${fontsKey} ${Object.values(edLook.text).join(' ')}`)
   const edScrolls = !!edBox?.scrolls
-  // (what does not fit is scrolled to; the highlight layer has the bar too: its lines break where the field's do)
-  const edStyle: CSSProperties | undefined = edBox && { [start]: edBox.left, top: edBox.top, width: edBox.width, height: edBox.height, ...(edScrolls ? { overflowY: 'scroll' } : {}), ...(meta.baseFont as CSSProperties) }
+  // (what does not fit is scrolled to; the highlight layer has the bar too: its lines break where the field's do. The text
+  // is where the cell has it, until it is wider than the cell)
+  const edStyle: CSSProperties | undefined = edBox && { [start]: edBox.left, top: edBox.top, width: edBox.width, height: edBox.height, ...(edScrolls ? { overflowY: 'scroll' } : {}), ...edLook.text, textAlign: edBox.wider ? undefined : edLook.align, paddingTop: 1 + edBox.free * edLook.above }
   // (the field took the caret when it was not that size yet: the end of a text longer than the grid is scrolled to again)
   useLayoutEffect(() => {
     const el = editRef.current
@@ -7355,7 +7358,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const r of refSpans) {
       if (r.s > at) hlParts.push(edit.value.slice(at, r.s))
       hlParts.push(
-        <span key={r.s} style={{ color: r.color }}>
+        <span key={r.s} style={{ color: edLook.reference(r.color) }}>
           {edit.value.slice(r.s, r.e)}
         </span>,
       )
@@ -7764,9 +7767,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {(s.headings || MW > 0 || MH > 0) && <div className="de-corner" style={{ width: HW, height: HH }} />}
             {outlineLevels(outline.rows, 'rows', MH + Math.max(0, (headH - 13) / 2), (f) => fold('rows', f), str, true, start)}
             {outlineLevels(outline.cols, 'cols', MW + Math.max(0, (headW - 13) / 2), (f) => fold('cols', f), str, !outline.rows.size, start)}
-            {editing && <div ref={rulerRef} className="de-cell-edit de-cell-ruler" style={meta.baseFont as CSSProperties} aria-hidden />}
+            {editing && <div ref={rulerRef} className="de-cell-edit de-cell-ruler" style={edLook.text} aria-hidden />}
             {editing && hlParts.length > 0 && (
-              <div ref={hlRef} className="de-cell-edit de-cell-hl" style={edStyle} aria-hidden>
+              <div ref={hlRef} className="de-cell-edit de-cell-hl" style={{ ...edStyle, ...edLook.fill }} aria-hidden>
                 {hlParts}
               </div>
             )}
@@ -7794,7 +7797,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                   takeSink(e.currentTarget)
                   setPlayTick((n) => n + 1)
                 }}
-                style={editing ? edStyle : SINK_STYLE}
+                // (over the layer with the colors its own letters are not drawn: the class has them transparent)
+                style={!editing ? SINK_STYLE : hlParts.length ? { ...edStyle, color: undefined, caretColor: edLook.text.color } : { ...edStyle, ...edLook.fill }}
                 onMouseDown={(e) => e.stopPropagation()}
                 onChange={(e) => (edit ? onInput(e.target) : sinkStart(e.target, (e.nativeEvent as InputEvent).isComposing))}
                 onSelect={(e) => readCaret(e.currentTarget)}
