@@ -480,8 +480,14 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: MATCH, XMATCH, VLOOKUP, HLOOKUP, LOOKUP and XLOOKUP take two numbers for equal only when they are the same one
+ *   to the last binary digit, as Excel does: 0.1+0.2 is not found among 0.1, 0.2, 0.3. A copy of before finds it. So that they
+ *   find what was typed, 7.2% typed or read from text is 0.072 (it was 0.07200000000000001), a day with its time is the
+ *   sum of both, and MROUND, FLOOR and CEILING (.MATH, .PRECISE, ISO.) give the multiple with all its digits. A
+ *   series of days with a time, and the dates and times of an .ods and a .numbers file, have all their digits too: the
+ *   cells of a copy of before hold other last digits, and its digest of such an opened file is another
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

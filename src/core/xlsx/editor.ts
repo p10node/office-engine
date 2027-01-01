@@ -45,7 +45,7 @@ import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothi
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
 import { nameFrom, refsBack } from './formula'
-import { compare } from './formula/values'
+import { compare, hundredth } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
@@ -76,6 +76,19 @@ import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
 import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
 import { replaceInRuns } from './runs'
+
+/**
+ * A number a series made, as it is stored: 15 significant digits, as in Excel, so 0.2 + 0.1 is 0.3 and not
+ * 0.30000000000000004. 15 are too few for a day with a time (`date`): that is the day and the part of it, as the same
+ * one typed is, so that a lookup finds it; only one between two seconds is left with the 15.
+ */
+const made15 = (x: number, date: boolean): number => {
+  const v = Number(x.toPrecision(15))
+  const day = Math.floor(v)
+  const seconds = (v - day) * 86400
+  const whole = Math.round(seconds)
+  return date && Math.abs(seconds - whole) < 1e-3 ? day + whole / 86400 : v
+}
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -797,9 +810,9 @@ function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string
   // (without parentheses only "5 %" is left to read here; inside them a sign would be a second one)
   if (!n || unsure(n, ctx) || (!negative && n.kind !== 'percent') || (negative && (/^[-+]/.test(n.canon) || /^[$€£¥₫₩₹₽₱฿]?\s*[-+]/.test(inner))) || n.canon.replace(/\D/g, '').length > 15) return undefined
   const sign = negative ? -1 : 1
-  if (n.kind === 'percent') return { value: (sign * n.value) / 100, fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
+  if (n.kind === 'percent') return { value: sign * hundredth(n.value), fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
   if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
-  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -n.value / 100 : -n.value }
+  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -hundredth(n.value) : -n.value }
 }
 
 /** the format that shows `v` as `text` does, by the signs in it: a percentage, thousands set apart. Undefined: General */
@@ -872,8 +885,8 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style], want: plain }
-  if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? hundredth(n.value) : n.value, style], want: plain }
+  if (n?.kind === 'percent') return { e: [T_NUM, hundredth(n.value), style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (n && unsure(n, ctx)) return { e: [T_STR, input, style] }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
   if (n) return { e: [T_NUM, n.value, style], want: general ? (amountFormat(n) ?? plain) : undefined }
@@ -7465,7 +7478,7 @@ export class XlsxEditor {
           const iso1 = samples[at[at.length - 1]].e![0] === T_DATE
           const days = kind === 'date' && !byMonth && wholeDays(nums)
           goOn(at, (x, i) => {
-            const v = Number((byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!).toPrecision(15))
+            const v = made15(byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!, kind === 'date')
             const n = days ? Math.round(v) : v
             return !Number.isFinite(n) ? null : iso1 && samples[i].e![0] === T_DATE ? [T_DATE, iso(n), 0] : [T_NUM, n, 0]
           })
@@ -7507,9 +7520,7 @@ export class XlsxEditor {
           const st = pick.e?.[2] ?? 0
           if (named) next = [T_STR, named(k), st]
           else if ((counted || months) && last.e) {
-            // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
-            // has no more than 11 of them, which this leaves as they are)
-            const v = Number((months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k)).toPrecision(15))
+            const v = made15(months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k), isDates)
             const n = days ? Math.round(v) : v
             if (Number.isFinite(n)) next = pick.e?.[0] === T_DATE && last.e[0] === T_DATE ? [T_DATE, iso(n), st] : [T_NUM, n, st]
           } else {
