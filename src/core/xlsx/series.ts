@@ -118,20 +118,28 @@ function quarters(texts: string[]): Next | null {
 /** the letters after a number in English: 1st, 2nd, 3rd, 4th, 11th */
 const ordinal = (n: number) => (n % 100 > 10 && n % 100 < 14 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'))
 
-/** ordinals (1st, 2nd): they count on, at the step they have (down to 0th, and up again, as text with a number does) */
+/** an ordinal, alone or before a space and a word (`1st`, `1st Floor`). A text that ends in a number counts by that one (`1st Floor 2`) */
+function ordinalIn(text: string): { n: number; letters: string; after: string } | null {
+  const [, digits, letters, after = ''] = /^([1-9]\d{0,14})(st|nd|rd|th)(\s+[^\d\s].*)?$/is.exec(text) ?? []
+  const n = Number(digits)
+  return letters?.toLowerCase() === ordinal(n) && !/\d$/.test(after) ? { n, letters, after } : null
+}
+
+/** ordinals, with the same words after them: they count on, at the step they have (down to 0th, and up again, as text with a number does) */
 function ordinals(texts: string[]): Next | null {
   const at: number[] = []
+  const first = ordinalIn(texts[0])
   for (const t of texts) {
-    const m = /^([1-9]\d{0,14})(st|nd|rd|th)$/i.exec(t)
-    if (!m || m[2].toLowerCase() !== ordinal(Number(m[1]))) return null
-    at.push(Number(m[1]))
+    const o = ordinalIn(t)
+    if (!o || o.after !== first!.after) return null
+    at.push(o.n)
   }
+  const write = (n: number) => n + inCaseOf(first!.letters, ordinal(n)) + first!.after
+  // (after the 4th Quarter comes the 1st)
+  if (/^\s+quarter$/i.test(first!.after) && at.every((n) => n <= 4)) return around(at.map((n) => n - 1), 4, (i) => write(i + 1))
   const step = at.length > 1 ? at[1] - at[0] : 1
   if (!step || at.some((n, i) => i > 1 && n - at[i - 1] !== step)) return 'repeat'
-  return (k) => {
-    const n = Math.abs(at[at.length - 1] + step * k)
-    return n + inCaseOf(texts[0], ordinal(n))
-  }
+  return (k) => write(Math.abs(at[at.length - 1] + step * k))
 }
 
 /** how texts go on when they are names of days or months, quarters or ordinals; null: they are none of these */
@@ -218,7 +226,8 @@ export function seriesAmong(texts: (string | null)[], names: NameIndex, lone: bo
     const mine = placesBy(texts, at, (t) => [stemOf(t)])
     if ([...mine].every(([stem, l]) => stem === null || l.length === stems.get(stem)!.length)) take(at)
   }
-  take([...left].filter((i) => ordinals([texts[i]!])))
+  // (those with the same words: `1st Floor`, `1st Room`, `2nd Floor`, `2nd Room`)
+  for (const [words, at] of placesBy(texts, left, (t) => [ordinalIn(t)?.after])) if (words !== undefined) take(at)
   return out
 }
 

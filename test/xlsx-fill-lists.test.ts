@@ -77,6 +77,19 @@ describe('the drag of the fill handle goes on with', () => {
     expect((await filled(['1st', '3rd'], 4)).join()).toBe('1st,3rd,5th,7th')
     expect((await filled(['11st'], 3)).join()).toBe('11st,11st,11st')
   })
+
+  test('ordinals before a space and a word; after the 4th Quarter comes the 1st', async () => {
+    expect((await filled(['1st Period'], 4)).join()).toBe('1st Period,2nd Period,3rd Period,4th Period')
+    expect((await filled(['1st Place', '2nd Place'], 4)).join()).toBe('1st Place,2nd Place,3rd Place,4th Place')
+    expect((await filled(['20TH MEETING (new)'], 3)).join()).toBe('20TH MEETING (new),21ST MEETING (new),22ND MEETING (new)')
+    expect((await filled(['3rd half', '1st half'], 4)).join()).toBe('3rd half,1st half,1st half,3rd half')
+    expect((await filled(['1st Quarter'])).join()).toBe('1st Quarter,2nd Quarter,3rd Quarter,4th Quarter,1st Quarter,2nd Quarter')
+    expect((await filled(['4th quarter', '3rd quarter'], 6)).join()).toBe('4th quarter,3rd quarter,2nd quarter,1st quarter,4th quarter,3rd quarter')
+    // (other words, no right ordinal, and a number at the end, which counts as it did)
+    expect((await filled(['1st Floor', '2nd Room'], 4)).join()).toBe('1st Floor,2nd Room,1st Floor,2nd Room')
+    expect((await filled(['2st Floor'], 2)).join()).toBe('2st Floor,2st Floor')
+    expect((await filled(['1st Floor 2'], 3)).join()).toBe('1st Floor 2,1st Floor 3,1st Floor 4')
+  })
 })
 
 describe('dates whole months apart', () => {

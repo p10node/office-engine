@@ -49,6 +49,7 @@ describe('with empty cells between them', () => {
     expect(await goesOn(['April', null, 'May', null], 8)).toBe('June,-,July,-')
     expect(await goesOn(['Q4 2026', null, 'Q1 2027', null], 8)).toBe('Q2 2027,-,Q3 2027,-')
     expect(await goesOn(['1st', null, '2nd', null], 8)).toBe('3rd,-,4th,-')
+    expect(await goesOn(['1st Floor', '1st Room', '2nd Floor', '2nd Room'], 8)).toBe('3rd Floor,3rd Room,4th Floor,4th Room')
     expect(await goesOn([day(2026, 1, 31), null, day(2026, 2, 28), null], 8)).toBe('31 Mar 2026,-,30 Apr 2026,-')
     expect(await goesOn([{ s: 2, v: 0.375 }, null, { s: 2, v: 0.4375 }, null], 8)).toBe('12:00,-,13:30,-')
     expect(await goesOn([1, null, 2, null, 10, null], 12)).toBe('13.33333333,-,17.83333333,-,22.33333333,-')
