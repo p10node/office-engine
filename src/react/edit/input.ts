@@ -196,16 +196,18 @@ export function holdsParas(host: RichHost, sel: Sel): boolean {
 const caret = (p: Pos): Sel => ({ a: p, f: p })
 
 /**
- * Where a caret at (node, offset) stands: the box of the character after it, else the right edge of the one before. (The
- * box of a collapsed range is none, or that of the whole element, at some of the places a caret is put.)
+ * Where a caret at (node, offset) stands: at the side of the character after it where a line begins (the left, in
+ * right-to-left text the right, as in `onLine`), else at the far side of the one before. (The box of a collapsed range is
+ * none, or that of the whole element, at some of the places a caret is put.)
  */
 function caretBox(node: Node, offset: number): { left: number; top: number; bottom: number } {
+  const rtl = getComputedStyle(node.nodeType === 1 ? (node as Element) : node.parentElement!).direction === 'rtl'
   // (before or after an object: by the object's box)
   if (node.nodeType === 1) {
     for (const [at, after] of [[node.childNodes[offset], false], [node.childNodes[offset - 1], true]] as const) {
       const obj = at?.nodeType === 1 && ((at as Element).matches('[data-obj]') ? (at as Element) : (at as Element).querySelector('[data-obj]'))
       const box = obj && boxOf(obj)
-      if (box) return { left: after ? box.right : box.left, top: box.top, bottom: box.bottom }
+      if (box) return { left: after !== rtl ? box.right : box.left, top: box.top, bottom: box.bottom }
     }
   }
   let text = node.nodeType === 3 ? (node as Text) : null
@@ -215,6 +217,12 @@ function caretBox(node: Node, offset: number): { left: number; top: number; bott
     while (at.nodeType === 1 && (at as Element).matches('.de-float, .de-float-of') && at.previousSibling) at = at.previousSibling
     text = at.nodeType === 3 ? (at as Text) : (document.createTreeWalker(at, NodeFilter.SHOW_TEXT).nextNode() as Text | null)
     offset = 0
+  } else if (offset && offset === text.length && text.data[offset - 1] === '\n') {
+    // (behind a line break, where its text ends: at the start of the line after it, in the text that follows)
+    const after = document.createTreeWalker(paraOf(text) ?? text, NodeFilter.SHOW_TEXT, (n) => (n.parentElement!.closest('.de-float, .de-float-of') ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT))
+    after.currentNode = text
+    const next = after.nextNode() as Text | null
+    if (next) [text, offset] = [next, 0]
   }
   if (text?.length) {
     const range = document.createRange()
@@ -222,7 +230,7 @@ function caretBox(node: Node, offset: number): { left: number; top: number; bott
     range.setStart(text, i)
     range.setEnd(text, i + 1)
     const box = range.getBoundingClientRect()
-    if (box.height) return { left: offset > i ? box.right : box.left, top: box.top, bottom: box.bottom }
+    if (box.height) return { left: (offset > i) !== rtl ? box.right : box.left, top: box.top, bottom: box.bottom }
   }
   return (node.nodeType === 1 ? (node as Element) : node.parentElement!).getBoundingClientRect()
 }
@@ -1674,8 +1682,12 @@ export class RichInput {
     }
     if (step) {
       const now = this.readSel()
-      // (Ctrl+← at the start of the document is the end of it for Chromium)
-      const back = !!now && this.host.cmp(now.f.pa, step.from.f.pa) * step.dir < 0
+      // (Ctrl+← at the start of the document is the end of it for Chromium. Shift+Ctrl+← at the start of what a page shows of
+      // a paragraph is where the selection began: it is gone)
+      const { a, f: at } = step.from
+      const el = step.extend && step.dir < 0 && at.o > 0 && now && collapsed(now) ? paraEl(root, at.pa, at.o) : null
+      const gone = !!el && partOf(el)[0] === at.o && ordered(this.host, step.from)[0] !== a
+      const back = gone || (!!now && this.host.cmp(now.f.pa, at.pa) * step.dir < 0)
       if (now && !back && (!collapsed(now) || (inText(s!.anchorNode) && inText(s!.focusNode)))) return
       // (the focus went to another field meanwhile: the caret is not taken from there)
       if (this.activeHost()) return
@@ -1764,9 +1776,13 @@ export class RichInput {
       const el = node && root.contains(node) ? els.find((p) => node.compareDocumentPosition(p) & past) : els[0]
       return el ? { pa: el.dataset.pa!, o: dir < 0 ? partOf(el)[0] : Math.min(partOf(el)[1], plen(host.para(el.dataset.pa!)!.runs)) } : edge
     }
-    const pa = host.beyond?.(from.f.pa, dir)
+    // (its own paragraph may go on on the next page, or begin on the one before)
+    const own = paraEl(root, from.f.pa, from.f.o)
+    const cut = own ? partOf(own)[dir > 0 ? 1 : 0] : 0
+    const on = cut > 0 && cut < Infinity
+    const pa = on ? from.f.pa : host.beyond?.(from.f.pa, dir)
     if (pa === undefined) return edge
-    const o = start(pa, dir)
+    const o = on ? { pa, o: dir > 0 ? cut : prevBoundary(runsText(host.para(pa)!.runs), cut) } : start(pa, dir)
     const el = by === 'line' && paraEl(root, pa, o.o)
     const x = this.caretBox(from.f)
     if (!el || !x) return o
@@ -2638,10 +2654,10 @@ export class RichInput {
   }
 
   /**
-   * ArrowRight at the end of a part of a paragraph split across pages, ArrowLeft at the start of one: the browser would
-   * move to the other part at the same offset (the caret seems stuck). The caret moves one character into it instead,
-   * as over the end of a line. `extend`: Shift, the selection grows. `due`: the caret of an edit still to be drawn; while
-   * the DOM caret is another, no move is reckoned from it.
+   * ArrowRight at the end of a part of a paragraph split across pages, ArrowLeft at the start of one (the other way round
+   * in right-to-left text): the browser would move to the other part at the same offset (the caret seems stuck). The caret
+   * moves one character into it instead, as over the end of a line. `extend`: Shift, the selection grows. `due`: the caret
+   * of an edit still to be drawn; while the DOM caret is another, no move is reckoned from it.
    */
   private crossPart(dir: 1 | -1, extend: boolean, due: Sel | null): boolean {
     const root = this.root
@@ -2653,6 +2669,7 @@ export class RichInput {
     if (!sel || !p || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
     const [from, to] = partOf(el)
     const text = runsText(p.runs)
+    if (getComputedStyle(el).direction === 'rtl') dir = dir > 0 ? -1 : 1
     let o: number
     if (dir === 1 && to !== Infinity && sel.f.o >= to) o = nextBoundary(text, to)
     else if (dir === -1 && from > 0 && sel.f.o <= from) o = prevBoundary(text, from)
@@ -2683,10 +2700,30 @@ export class RichInput {
   private goal: { x: number; at: Pos } | null = null
 
   /**
+   * Where the line above a place is in the part of its paragraph on the page before, and ArrowUp has to be taken by hand:
+   * that part, else null. The browser stops on no line of a text that ends with a line break at the end of its element, and
+   * goes on above all of them.
+   */
+  private partAbove(at: [Node, number] | null): HTMLElement | null {
+    const el = paraOf(at?.[0])
+    const from = el ? partOf(el)[0] : 0
+    const text = from > 0 ? runsText(this.host.para(el!.dataset.pa!)?.runs ?? []).slice(0, from) : ''
+    if (!at || !text.endsWith('\n')) return null
+    const part = paraEl(this.root!, el!.dataset.pa!, from, true)
+    let end: Node | null = part
+    while (end?.lastChild) end = end.lastChild
+    // (a break alone in its text: it stops at the end of the text before)
+    if (end?.textContent === '\n' && !text.endsWith('\n\n')) return null
+    const box = caretBox(...at)
+    return (box.top + box.bottom) / 2 > onLine(el!, true, box.left).bottom + 1 ? null : part
+  }
+
+  /**
    * The arrows in a table row cut by a page end. The parts of the row stand one after the other in the DOM (cell A, cell
    * B; on the next page cell A, cell B again), which is not the order of the text: the browser would go from one cell
    * into another. So at the edge of what a part shows of a cell the caret goes where the text goes on: down and up to the
-   * cell's other part, else the row below or above, at the same place across; right and left to the next character.
+   * cell's other part, else the row below or above, at the same place across; right and left to the next character. So it
+   * is with ArrowUp over a page end in the text of the body, where the browser does not (`partAbove`).
    */
   private crossCell(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', extend: boolean, due: Sel | null): boolean {
     const root = this.root
@@ -2694,8 +2731,9 @@ export class RichInput {
     if (root && !extend && (key === 'ArrowUp' || key === 'ArrowDown')) {
       const sel = this.readSel()
       const rows = Array.from(root.querySelectorAll<HTMLElement>('tr[data-tr]'), (tr) => tr.dataset.tr)
-      if (sel && !collapsed(sel) && (!due || sameSel(sel, due)) && new Set(rows).size < rows.length) {
-        const end = caret(ordered(this.host, sel)[key === 'ArrowDown' ? 1 : 0])
+      const to = sel && ordered(this.host, sel)[key === 'ArrowDown' ? 1 : 0]
+      if (to && !collapsed(sel) && (!due || sameSel(sel, due)) && (new Set(rows).size < rows.length || (key === 'ArrowUp' && this.partAbove(domFromPos(root, to))))) {
+        const end = caret(to)
         if (this.restore(end)) {
           this.host.moved?.(end)
           due = null
@@ -2723,13 +2761,16 @@ export class RichInput {
     /** the row next to here in the direction of the arrow: of the body, only upwards into the table before */
     let row = inTable ? ri + dir : -1
     let table = bi
+    const [from, to] = partOf(el)
+    const above = !inTable && key === 'ArrowUp' ? this.partAbove([node, s.focusOffset]) : null
     if (!inTable) {
-      if (dir > 0) return false
+      // (above what goes on of a paragraph is its part before, not the table)
+      if (dir > 0 || (from > 0 && !above)) return false
       table = bi - 1
       row = root.querySelectorAll(`tr[data-tr^="${table}."]`).length - 1
       while (row >= 0 && !rowParts(table, row).length) row--
     }
-    if (!(rowParts(table, row).length > 1 || (inTable && rowParts(bi, ri).length > 1))) return false
+    if (!above && !(rowParts(table, row).length > 1 || (inTable && rowParts(bi, ri).length > 1))) return false
 
     // at the edge of what stands here? Up and down within a cell of a cut row, at the edge of the paragraph already:
     // the browser does not stop at one without text, and goes on into the other cell
@@ -2739,7 +2780,6 @@ export class RichInput {
       while (beside && !there(beside)) beside = dir > 0 ? beside.nextElementSibling : beside.previousElementSibling
       if (!vertical || rowParts(bi, ri).length < 2 || beside !== mine[mine.indexOf(el) + dir]) return false
     }
-    const [from, to] = partOf(el)
     let x = 0
     // (a part that ends with a line break: before it is the end of the last line, and the browser goes on from there)
     const broken = !vertical && dir > 0 && to !== Infinity && sel.f.o === to - 1 && runsText(para.runs)[to - 1] === '\n'
@@ -2754,7 +2794,7 @@ export class RichInput {
     /** the paragraphs of a cell, over the parts of its row, in the order of the text */
     const cell = (t: number, r: number, c: number) => rowParts(t, r).flatMap((tr) => textIn(tr.querySelector(`:scope > td[data-ci="${c}"]`) ?? tr.ownerDocument.createElement('td')))
     const end = (list: HTMLElement[]) => list[dir > 0 ? 0 : list.length - 1]
-    let target: HTMLElement | undefined
+    let target = above ?? undefined
     if (inTable) {
       const own = cell(bi, ri, ci)
       target = own[own.indexOf(el) + dir]
