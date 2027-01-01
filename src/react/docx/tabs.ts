@@ -168,6 +168,14 @@ function brokenBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement): bo
   return false
 }
 
+/** the text right before a tab that its run begins with: an element of the line, which can break the line behind it */
+function runBefore(pel: HTMLElement, t: HTMLElement): HTMLElement | undefined {
+  let n: HTMLElement = t
+  while (n !== pel && !n.previousSibling) n = n.parentElement!
+  const p = n === t || n === pel ? null : n.previousSibling
+  return p instanceof (pel.ownerDocument.defaultView ?? window).HTMLElement && getComputedStyle(p).display === 'inline' ? p : undefined
+}
+
 /** moves the elements `by` px to the right of where the line has them */
 function hold(els: HTMLElement[], by: number) {
   for (const el of els) {
@@ -370,13 +378,16 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     const abs = t.dataset.ptab
     // the gap is a no-break space (see .de-tabchar): what it lacks to be that wide is added to it
     const gap = `${(Math.max(0, w) - bare).toFixed(2)}px`
+    // (the line breaks behind the text before it, in that text's size: the line it leaves would be as high as the tab)
+    const before = turn ? runBefore(pel, t) : undefined
     yield () => {
       if (!abs) {
         if (leader) t.dataset.ld = leader
         else delete t.dataset.ld
       }
       t.style.setProperty('--docx-gap', gap)
-      if (turn) t.dataset.turn = 'on'
+      if (before) before.dataset.ends = ''
+      if (turn) t.dataset.turn = before ? 'run' : 'on'
       else delete t.dataset.turn
       t.style.marginLeft = margin ? `${margin.toFixed(2)}px` : ''
       if (by > 0.01) hold([t, ...(held ?? [])], by)
@@ -719,6 +730,7 @@ export function layoutTabs(root: ParentNode | null | undefined) {
     el.style.removeProperty('--docx-held')
     if (el.style.marginLeft) el.style.marginLeft = ''
   }
+  for (const el of root.querySelectorAll<HTMLElement>('[data-ends]')) delete el.dataset.ends
   layoutMarkers(root)
   layoutDecimals(root)
   // (those of the page together; one in a table or a text box may move what is beside it)
