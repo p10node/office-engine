@@ -8,7 +8,7 @@ import { parseDot } from './dot'
 import { GraphBuilder, memberSection, type GEdge, type Head, type Member, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
-import { color, DiagramError, guillemets, labelText, withoutTags } from './svg'
+import { color, DiagramError, entities, guillemets } from './svg'
 import { Undrawn } from './undrawn'
 import { dict } from '../dict'
 
@@ -251,20 +251,54 @@ function preprocess({ lines: raw, nums }: Lines, left: Undrawn): Lines {
   return { lines: out, nums: at }
 }
 
-const CREOLE_TAG = /^<\/?(?:b|i|u|s|font|color|size|back|code|plain|strike|w|sub|sup)\b/i
+/**
+ * The tags PlantUML reads in a text, each in the forms it reads (https://plantuml.com/creole): they are not drawn.
+ * Anything else in angle brackets is text, `List<String>`, `<T extends Item>`.
+ */
+const CREOLE_TAGS = [
+  // how what follows on its line looks: `<b>`, `<u:red>` (with nothing after it, `Stack<s>`, it is text). Of capital
+  // letters it reads `<W>`, `<SIZE:20>` and `<COLOR:red>` as text
+  /<(?:[biuswBIUS]|strike|STRIKE|del|DEL|[pP][lL][aA][iI][nN]|[bB][aA][cC][kK])(?::[#$\w|\\/-]+)?>(?=.)/g,
+  /<\/(?:[biusw]|strike|del|plain|back|size|color|font|text|sub|sup|code|math|latex)>/gi,
+  // (`<size in bytes>` and `<color or shape>` are text)
+  /<(?:size(?::[^<>]+|\s+\d+\s*)|color(?::[^<>]+|\s+#?\w+\s*)|(?:font|img|qrcode)[\s:][^<>]+|space:\d+\/?|&[\w-]+)>/g,
+  // the side of its cell a line stands at
+  /<(?:l|left|c|center|r|right)>(?<=(?:^|\|=?\s*|<#[\w#,]+>)<\w+>)/gm,
+]
+
+/** tags that are text where their end is missing, `Set<code>`, `search(<text to find>)` */
+const PAIRED = /<(?:(text)[\s:][^<>]+|(sub|sup|code|math|latex))>/g
+
+/** the signs `~` makes text of, and what stands for them until the marks and tags are read (characters no text has) */
+const SIGNS = '<*/"_-'
+const ASIDE = '\ufdd0\ufdd1\ufdd2\ufdd3\ufdd4\ufdd5'
 
 /** creole / HTML markup out of a label */
 export function pText(s: string): string {
-  const text = withoutTags(
-    guillemets(
-      s
-        .trim()
-        .replace(/^"(.*)"$/s, '$1')
-        .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
-    ),
-    CREOLE_TAG,
+  let text = guillemets(
+    s
+      .trim()
+      .replace(/^"(.*)"$/s, '$1')
+      // `~**one**`, `~<b>` is text (before another sign the `~` stays, `~/files`; `~~` escapes nothing)
+      .replace(/~(?:(<|([*/"_-])\2)|.)/g, (all, signs?: string) => signs?.replace(/./g, (c) => ASIDE[SIGNS.indexOf(c)]) ?? all)
+      .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
   )
-  return labelText(text.replace(/<&[\w-]+>/g, '').replace(/\\t/g, '  '))
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/\\n/g, '\n')
+  // (`~<b>one</b>`: the end of a tag that is text is text too)
+  const shown = new Set<string>()
+  text = text.replace(/\ufdd0(\w+)|<(\/(\w+)>)|\n/g, (all, begins?: string, end?: string, name?: string) => {
+    if (begins) shown.add(begins)
+    else if (!name) shown.clear()
+    else if (shown.delete(name)) return ASIDE[0] + end
+    return all
+  })
+  const ends = new Set(text.match(/<\/\w+>/g))
+  text = text.replace(PAIRED, (all, words?: string, one?: string) => (ends.has(`</${words ?? one}>`) ? '' : all))
+  for (const tag of CREOLE_TAGS) text = text.replace(tag, '')
+  return entities(guillemets(text).replace(/\\t/g, '  '))
+    .replace(/<U\+0*([\da-f]{1,6})>/gi, (all, hex: string) => (parseInt(hex, 16) > 0x10ffff ? all : String.fromCodePoint(parseInt(hex, 16))))
+    .replace(/[\ufdd0-\ufdd5]/g, (c) => SIGNS[ASIDE.indexOf(c)])
 }
 
 /**
@@ -612,7 +646,7 @@ const KIND: Record<string, PKind> = dict({ participant: 'participant', actor: 'a
 
 function sequence({ lines, nums, left }: Read) {
   left.what = 'PlantUML sequence diagram'
-  const b = new SequenceBuilder()
+  const b = new SequenceBuilder(pText)
   /** the frames that are open, and the line that began the note being read */
   const frames: { line: number; l: string }[] = []
   /** the boxes around participants that are open */
@@ -877,7 +911,7 @@ const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/
 
 interface ClassInfo {
   kind: string
-  stereo?: string
+  stereo?: string[]
   sections: { title?: string; rows: Member[] }[]
 }
 
@@ -888,7 +922,7 @@ function member(l: string): Member {
 }
 
 /** the stereotypes of a container that only say how it is drawn, `package A <<Cloud>> {` */
-const SHAPE_NAME = /^<<\s*(?:node|rectangle|folder|frame|cloud|database|card|component|storage|artifact|file|stack|queue|agent|hexagon)\s*>>$/i
+const SHAPE_NAME = /^«(?:node|rectangle|folder|frame|cloud|database|card|component|storage|artifact|file|stack|queue|agent|hexagon)»$/i
 
 /** a line between the members of a class, with a title or without: `--`, `.. Getters ..` (`__init__()` is a member) */
 const SEPARATOR = /^(--|==|\.\.|__)(?:(.*)\1)?$/
@@ -897,6 +931,24 @@ const SEPARATOR = /^(--|==|\.\.|__)(?:(.*)\1)?$/
 function stereotype(s: string): string {
   const name = s.replace(/^<<|>>$/g, '').replace(/^\s*\([^()]*\)/, '').trim()
   return name && `«${name}»`
+}
+
+/**
+ * A stereotype (one does not run into the next), with the sign between it and the next one, `<<a>>, <<b>>`; or a name
+ * between its signs, in which `<<` is text.
+ */
+const STEREOTYPE = /"[^"]*"|\([^()]*\)|\[[^\[\]]*\]|:[^:]*:|(<<(?:(?!<<|>>(?!>)).)+>>)(?:\s*[,;/|&+]\s*(?=<<))?/g
+
+/** the `$tags` of a declaration (for `hide` and `remove`, which are left out) */
+const DOLLAR_TAGS = /^((?:abstract\s+class|\w+)\s+(?:"[^"]*"|\[[^\]]*\]|\S+)(?:\s+as\s+\S+)?)(?:\s+\$\w+)+(?!\S)/
+
+/** a declaration without its stereotypes, which stand after its name or between that and its `as`; and these as they are drawn */
+function apart(l: string): { bare: string; kinds: string[] } {
+  if (!l.includes('<<')) return { bare: l, kinds: [] }
+  const kinds: string[] = []
+  const bare = l.replace(STEREOTYPE, (all, one?: string) => (one ? (kinds.push(stereotype(one)), '') : all))
+  // (the tags may stand behind them)
+  return { bare: bare.replace(DOLLAR_TAGS, '$1'), kinds: kinds.filter(Boolean) }
 }
 
 /** `A::x --> B::y`: the ends are the classes, and the members are named at them */
@@ -1042,25 +1094,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       noteId = m[1]
       continue
     }
-    // container: package "Name" { / rectangle System {
-    if ((m = /^(package|namespace|rectangle|node|folder|frame|cloud|database|component|card|storage|artifact|file|stack|queue|agent|hexagon|action|process|together)(?:\s*(?:"([^"]*)"|([^\s{<#]+)))?(?:\s*as\s+(\S+))?(?:\s*(<<[^>]*>>))?(?:\s*(#\S+))?\s*\{$/.exec(l))) {
-      const kind = m[1].toLowerCase()
-      const label = m[2] ?? m[3] ?? ''
-      const cid = m[4] ?? (m[3] || m[2] || `__group${anon++}`)
-      const kinds = m[5] && !SHAPE_NAME.test(m[5]) ? stereotype(m[5]) : ''
-      const name = kind === 'together' ? '' : (label === cid && b.named(cid)) || pText(label)
-      const c = b.cluster(cid, kinds ? `${kinds}\n${name}` : name, cur())
-      const fill = m[6] ? color(m[6].slice(1)) ?? color(m[6]) : undefined
-      if (fill) c.style = { fill }
-      if (kind === 'together') c.style = { fill: 'none', stroke: 'none' }
-      ns.push(cid)
-      stackKinds.push(kind)
-      opened.push(asWritten)
-      if (kind !== 'together') containers.set(cid, ELEMENT[kind] ?? 'rect')
-      continue
-    }
-    // `$tags` of a declaration (for `hide` and `remove`, which are left out)
-    l = l.replace(/^((?:abstract\s+class|\w+)\s+(?:"[^"]*"|\[[^\]]*\]|\S+)(?:\s+as\s+\S+)?)(?:\s+\$\w+)+(?!\S)/, '$1')
+    l = l.replace(DOLLAR_TAGS, '$1')
     // the business variants `usecase/`, `actor/`, `(name)/`, `:name:/`: drawn as the others
     l = l.replace(/^(actor|usecase)\//, '$1').replace(/^(\([^)]*\)|:[^:]+:)\//, '$1')
     // `extends` / `implements`: read off the declaration, and drawn as the arrows they stand for
@@ -1074,16 +1108,37 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         return ''
       })
     }
+    const { bare, kinds } = apart(l)
+    // container: package "Name" { / rectangle System {
+    if ((m = /^(package|namespace|rectangle|node|folder|frame|cloud|database|component|card|storage|artifact|file|stack|queue|agent|hexagon|action|process|together)(?:\s*(?:"([^"]*)"|([^\s{<#]+)))?(?:\s*as\s+("[^"]*"|[^\s"]+))?(?:\s*(#\S+))?\s*\{$/.exec(bare))) {
+      const kind = m[1].toLowerCase()
+      const first = m[2] ?? m[3] ?? ''
+      const as = m[4]?.replace(/^"(.*)"$/, '$1')
+      // (`package os as "Order service" {`: the name in quotes is the one it shows)
+      const swapped = m[3] !== undefined && as !== m[4]
+      const label = swapped ? as! : first
+      const cid = swapped ? first : as ?? (first || `__group${anon++}`)
+      const name = kind === 'together' ? '' : (label === cid && b.named(cid)) || pText(label)
+      const c = b.cluster(cid, [...kinds.filter((x) => !SHAPE_NAME.test(x)), name].join('\n'), cur())
+      const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
+      if (fill) c.style = { fill }
+      if (kind === 'together') c.style = { fill: 'none', stroke: 'none' }
+      ns.push(cid)
+      stackKinds.push(kind)
+      opened.push(asWritten)
+      if (kind !== 'together') containers.set(cid, ELEMENT[kind] ?? 'rect')
+      continue
+    }
     // class-like declaration
-    if ((m = /^(abstract\s+class|abstract|class|interface|enum|annotation|struct|protocol|entity|exception|metaclass|stereotype|dataclass|record|object|map|json)\s+("[^"]+"|[^\s{<#"]+)(?:\s+as\s+("[^"]+"|[^\s{<#]+))?(?:\s*<([^>]+)>)?(?:\s*(<<.+?>>))?(?:\s*(#\S+))?(?:\s*(\{))?(?:\s*(\}))?\s*$/.exec(l)) && CLASSES.has(m[1].toLowerCase().replace(/\s+/, ' '))) {
+    if ((m = /^(abstract\s+class|abstract|class|interface|enum|annotation|struct|protocol|entity|exception|metaclass|stereotype|dataclass|record|object|map|json)\s+("[^"]+"|[^\s{<#"]+)(?:\s+as\s+("[^"]+"|[^\s{<#]+))?(?:\s*<([^>]+)>)?(?:\s*(#\S+))?(?:\s*(\{))?(?:\s*(\}))?\s*$/.exec(bare)) && CLASSES.has(m[1].toLowerCase().replace(/\s+/, ' '))) {
       const kind = m[1].toLowerCase().replace(/\s+/, ' ')
       const { id: cid, label } = nameAlias(m[3] ? `${m[2]} as ${m[3]}` : m[2])
       const generic = m[4] ? `<${m[4]}>` : ''
       b.node(cid, { label: pText(label) + generic, shape: 'rect' }, cur())
       const c: ClassInfo = info.get(cid) ?? { kind, sections: [{ rows: [] }, { rows: [] }] }
       c.kind = kind
-      if (m[5]) c.stereo = stereotype(m[5]).slice(1, -1) || c.stereo
-      const fill = m[6] ? color(m[6].slice(1)) ?? color(m[6]) : undefined
+      if (kinds.length) c.stereo = kinds
+      const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
       if (fill) b.node(cid).style = { fill }
       info.set(cid, c)
       lastElement = cid
@@ -1097,7 +1152,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         }
         b.edge({ from: pid, to: cid, tail: 'triangle', head: 'none', line: dashed ? 'dashed' : 'solid' })
       }
-      if (m[7] && !m[8]) {
+      if (m[6] && !m[7]) {
         c.sections = [{ rows: [] }]
         body = { id: cid, c }
         bodyAt = asWritten
@@ -1105,29 +1160,28 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       continue
     }
     // element declaration (`Database --> Server` is a link of what is called so)
-    if (!(/^\w+\s+[-.=~<*o#x+^}|]/.test(l) && LINK.test(l)) && (m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(l))) {
+    if (!(/^\w+\s+[-.=~<*o#x+^}|]/.test(l) && LINK.test(l)) && (m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(bare))) {
       const kind = m[1].toLowerCase().replace('/', '')
       let rest = m[2].trim()
       const col = /\s+(#[\w]+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
-      const stereo = /\s*<<(.+?)>>\s*$/.exec(rest)
-      if (stereo) rest = rest.slice(0, stereo.index).trim()
       const { id, label } = nameAlias(rest)
       const shape = kind === 'usecase' ? 'ellipse' : kind === 'actor' ? 'actor' : kind === '()' ? 'circle' : kind === '<>' ? 'diamond' : (ELEMENT[kind] ?? 'rect')
-      const n = b.node(id, { label: pText(label) + (stereo ? `\n«${stereo[1]}»` : ''), shape }, cur())
+      const text = [pText(label), ...kinds].join('\n')
+      // (a port is a small mark, with its name beside it)
+      const n = b.node(id, { label: text, shape, xlabel: shape === 'point' ? text : undefined }, cur())
       const fill = col ? color(col[1].slice(1)) ?? color(col[1]) : undefined
       if (fill) n.style = { ...n.style, fill }
       lastElement = id
       continue
     }
     // shorthand elements alone on a line, and names declared without a kind: `(name) as x << s >>`, `"Name" as x`
-    if ((m = /^(\[[^\]]+\]|\([^)]+\)|:[^:]+:|"[^"]*"(?=\s+as\s)|[\w.$\u00C0-\uFFFF]+(?=\s*<<))(?:\s+as\s+(\([^)]*\)|"[^"]*"|[^\s<"]+))?(?:\s*<<\s*(.+?)\s*>>)?(?:\s*#\w+)?$/.exec(l))) {
-      const [, first, as, stereo] = m
+    if ((m = /^(\[[^\]]+\]|\([^)]+\)|:[^:]+:|"[^"]*"(?=\s+as\s)|[\w.$\u00C0-\uFFFF]+)(?:\s+as\s+(\([^)]*\)|"[^"]*"|[^\s<"]+))?(?:\s*#\w+)?\s*$/.exec(bare)) && (kinds.length || /^["([:]/.test(bare))) {
+      const [, first, as] = m
       const { id, label } = nameAlias(as ? `${first} as ${as}` : first)
       const shape: Shape = /^\(/.test(first) || as?.startsWith('(') ? 'ellipse' : first.startsWith(':') ? 'actor' : first.startsWith('[') ? 'component' : 'rect'
       const known = b.has(id) ? b.get(id)! : undefined
-      const n = b.node(id, { label: pText(label), shape: known?.shape ?? shape }, cur())
-      if (stereo) n.label = `${pText(label)}\n«${stereo}»`
+      b.node(id, { label: [pText(label), ...kinds].join('\n'), shape: known?.shape ?? shape }, cur())
       lastElement = id
       continue
     }
@@ -1216,9 +1270,9 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     const c = info.get(n.id)
     if (!c) continue
     const header: string[][] = []
-    const stereo = c.stereo ?? (c.kind === 'interface' ? 'interface' : c.kind === 'enum' ? 'enumeration' : c.kind === 'annotation' ? 'annotation' : c.kind === 'abstract' || c.kind === 'abstract class' ? 'abstract' : undefined)
-    if (stereo) header.push([`«${stereo}»`])
-    header.push([n.label])
+    const kind = c.kind === 'interface' ? 'interface' : c.kind === 'enum' ? 'enumeration' : c.kind === 'annotation' ? 'annotation' : c.kind === 'abstract' || c.kind === 'abstract class' ? 'abstract' : undefined
+    for (const x of c.stereo ?? (kind ? [`«${kind}»`] : [])) header.push([x])
+    for (const x of n.label.split('\n')) header.push([x])
     const sections: Section[] = [{ rows: header, bold: true, center: true, italic: c.kind.startsWith('abstract') }]
     for (const s of c.sections) sections.push(memberSection(s.rows, s.title))
     n.sections = sections
@@ -1253,7 +1307,7 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
     if (!b.isCluster(id) && !b.has(id)) {
       // `[H]`, `[H*]`: the history of the state it is written in, or of the one named before it
       const history = /\[(H\*?)\]$/.exec(id)
-      b.node(id, history ? { label: history[1], shape: 'circle' } : { label: id }, cur())
+      b.node(id, history ? { label: history[1], shape: 'circle' } : { label: pText(id) }, cur())
     }
     return id
   }
@@ -1350,7 +1404,8 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
         if (fill) c.style = { fill }
         continue
       }
-      b.node(id, { label: history ? (kind!.endsWith('*') ? 'H*' : 'H') : shape ? '' : pText(label), shape }, cur())
+      // (the points where a composite state is entered and left have their names beside them)
+      b.node(id, { label: history ? (kind!.endsWith('*') ? 'H*' : 'H') : shape ? '' : pText(label), shape, xlabel: /^(?:entry|exit)point$/.test(kind ?? '') ? pText(label) : undefined }, cur())
       const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
       if (fill) b.node(id).style = { fill }
       continue
@@ -1405,7 +1460,7 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
   for (const c of [...b.g.clusters].reverse()) if (!c.id.includes('\u0000')) b.dissolve(c.id, 'round')
   for (const n of b.g.nodes) {
     const d = desc.get(n.id)
-    if (d && n.shape === 'round') n.sections = [{ rows: [[n.label]], bold: true, center: true }, { rows: d.map((x) => [x]) }]
+    if (d && n.shape === 'round') n.sections = [{ rows: n.label.split('\n').map((x) => [x]), bold: true, center: true }, { rows: d.map((x) => [x]) }]
   }
   // (what is said of a composite state stands under its name)
   for (const c of b.g.clusters) c.label = [c.label, ...(desc.get(c.id) ?? [])].join('\n')

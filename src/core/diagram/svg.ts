@@ -266,15 +266,12 @@ export function replaceBetween(text: string, open: string, close: string, repl: 
 
 const TAG_START = /^<\/?[a-z]/i
 
-/**
- * The text without its tags: `<…>` where `start` matches (given the nine characters from the `<`; any letter when
- * left out). Read once, the same way: a `<a` that no `>` closes ends the search.
- */
-export function withoutTags(s: string, start: RegExp = TAG_START): string {
+/** The text without its tags, `<a…>`, `</a>`. Read once, the same way: a `<a` that no `>` closes ends the search. */
+function withoutTags(s: string): string {
   let out = ''
   let last = 0
   for (let a = s.indexOf('<'); a >= 0; ) {
-    if (!start.test(s.slice(a, a + 9))) {
+    if (!TAG_START.test(s.slice(a, a + 3))) {
       a = s.indexOf('<', a + 1)
       continue
     }
@@ -298,14 +295,19 @@ export function guillemets(s: string): string {
   return name && !/[<>\n]/.test(name) ? `«${name}»` : s.replace(/<<(?=[^<>\s])([^<>\n]*)(?<!\s)>>/g, '«$1»')
 }
 
-/** Mermaid / PlantUML / DOT label text: entity codes, <br>, markdown-string quotes, tags dropped. */
+/** `&lt;`, `&#8734;`: the characters they stand for */
+export const entities = (s: string): string =>
+  s.replace(/&(quot|amp|lt|gt|nbsp|apos|#\d+);/g, (m, e: string) =>
+    e[0] === '#' ? String.fromCodePoint(Math.min(Number(e.slice(1)), 0x10ffff)) : (({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" }) as Record<string, string>)[e] ?? m,
+  )
+
+/** Mermaid / DOT label text: entity codes, <br>, markdown-string quotes, tags dropped. */
 export function labelText(s: string): string {
-  return withoutTags(guillemets(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n')))
-    .replace(/#(\d+);/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
-    .replace(/#([a-z]+);/gi, (m, name: string) => ({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" })[name.toLowerCase()] ?? m)
-    .replace(/&(quot|amp|lt|gt|nbsp|apos|#\d+);/g, (m, e: string) =>
-      e[0] === '#' ? String.fromCodePoint(Math.min(Number(e.slice(1)), 0x10ffff)) : (({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" }) as Record<string, string>)[e] ?? m,
-    )
+  return entities(
+    withoutTags(guillemets(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n')))
+      .replace(/#(\d+);/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+      .replace(/#([a-z]+);/gi, (m, name: string) => ({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" })[name.toLowerCase()] ?? m),
+  )
 }
 
 /** Mermaid "`markdown string`": the text without the markup */
