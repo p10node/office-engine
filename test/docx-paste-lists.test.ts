@@ -438,7 +438,8 @@ test('a Markdown file: the numbers are saved; it has no letters, and shows none'
 })
 
 test('a number is read as what writes it', () => {
-  for (const fmt of ['decimal', 'decimalZero', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman']) for (const n of [1, 2, 4, 9, 10, 26, 27, 40, 53, 99, 100, 399, 2027]) expect([fmt, n, readNumber(formatNumber(n, fmt), fmt)]).toEqual([fmt, n, n])
+  // (letters begin again after 780: what 2027 has is 467 as well)
+  for (const fmt of ['decimal', 'decimalZero', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman']) for (const n of [1, 2, 4, 9, 10, 26, 27, 40, 53, 99, 100, 399, 780, 2027]) expect([fmt, n, readNumber(formatNumber(n, fmt), fmt)]).toEqual([fmt, n, /Letter$/.test(fmt) && n > 780 ? 467 : n])
   for (const [text, fmt] of [['iiii', 'lowerRoman'], ['ab', 'lowerLetter'], ['01', 'decimal'], ['1a', 'decimal'], ['99999', 'decimal'], ['', 'decimal'], ['II', 'lowerRoman']]) expect(readNumber(text, fmt)).toBeUndefined()
   expect(markerNumber('i.')).toEqual({ n: 1, fmt: 'lowerRoman' })
   expect(markerNumber('i.', { n: 8, fmt: 'lowerLetter' })).toEqual({ n: 9, fmt: 'lowerLetter' })

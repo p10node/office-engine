@@ -26,7 +26,8 @@ const KINDS: [string, string, Auto?][] = [
   ['*, †, ‡, §, **, ††, ...', 'chicago'],
   ['①, ②, ③, ...', 'decimalEnclosedCircle', 'circleNumDb'],
   ['１, ２, ３, ...', 'decimalFullWidth', 'arabicDb'],
-  ['一, 二, 三, ...', 'chineseCounting', 'ea1Chs'],
+  // (101 is 一百零一 in LibreOffice: `chineseCounting` would be 一○一, `chineseCountingThousand` 一百〇一)
+  ['一, 二, 三, ...', 'taiwaneseCountingThousand', 'ea1Chs'],
   ['一, 二, 三, ... (ko)', 'koreanDigital2', 'ea1JpnKor'],
   ['壹, 贰, 叁, ...', 'chineseLegalSimplified'],
   ['壹, 貳, 參, ...', 'ideographLegalTraditional'],
@@ -50,7 +51,8 @@ const KINDS: [string, string, Auto?][] = [
   ['١, ٢, ٣, ...', 'decimal'],
   ['۱, ۲, ۳, ...', 'decimal'],
   ['१, २, ३, ...', 'hindiNumbers', 'hindiNum'],
-  ['क, ख, ग, ...', 'hindiConsonants', 'hindiAlpha1'],
+  // (the letters are consonants, whatever the name says: see `ALPHABETS` of docx/numbering.ts)
+  ['क, ख, ग, ...', 'hindiVowels', 'hindiAlpha1'],
   ['ก, ข, ค, ...', 'thaiLetters', 'thaiAlpha'],
   ['א, ב, ג, ...', 'hebrew2', 'hebrew2'],
   ['א, י, ק, ...', 'hebrew1'],

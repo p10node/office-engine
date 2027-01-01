@@ -235,12 +235,12 @@ describe('P3-011 note references show their ordinal', () => {
 
 describe('P3-012 list number formats', () => {
   test.each([
-    ['chineseCounting', 3, '三'], ['chineseCounting', 11, '十一'], ['chineseCounting', 20, '二十'], ['chineseCounting', 105, '一百零五'],
+    ['chineseCounting', 3, '三'], ['chineseCounting', 11, '十一'], ['chineseCounting', 20, '二十'], ['chineseCounting', 105, '一○五'], ['chineseCountingThousand', 105, '一百〇五'],
     ['ideographTraditional', 3, '丙'], ['ideographZodiac', 3, '寅'], ['decimalEnclosedCircle', 3, '③'], ['decimalEnclosedCircle', 25, '25'],
     ['aiueo', 3, 'ｳ'], ['aiueoFullWidth', 3, 'ウ'], ['iroha', 3, 'ﾊ'], ['irohaFullWidth', 3, 'ハ'], ['koreanDigital', 3, '삼'], ['koreanCounting', 3, '삼'], ['ganada', 3, '다'], ['chosung', 3, 'ㄷ'],
     ['hebrew1', 3, 'ג'], ['hebrew1', 15, 'טו'], ['hebrew2', 3, 'ג'], ['arabicAlpha', 3, 'ت'], ['arabicAbjad', 3, 'ج'], ['thaiLetters', 3, 'ค'], ['thaiNumbers', 12, '๑๒'],
     ['russianLower', 3, 'в'], ['russianUpper', 3, 'В'], ['cardinalText', 3, 'Three'], ['cardinalText', 21, 'Twenty-one'], ['ordinalText', 3, 'Third'], ['ordinalText', 21, 'Twenty-first'],
-    ['decimalZero', 5, '05'], ['decimalZero', 12, '12'], ['numberInDash', 3, '-3-'], ['decimalFullWidth', 12, '１２'], ['upperLetter', 28, 'BB'], ['hex', 255, 'FF'],
+    ['decimalZero', 5, '05'], ['decimalZero', 12, '12'], ['numberInDash', 3, '- 3 -'], ['decimalFullWidth', 12, '１２'], ['upperLetter', 28, 'BB'], ['hex', 255, 'FF'],
   ])('%s %d', (fmt, n, want) => expect(formatNumber(n as number, fmt as string)).toBe(want))
   test('every format is bounded', () => {
     for (const fmt of ['chineseCounting', 'chineseLegalSimplified', 'ideographTraditional', 'decimalEnclosedCircle', 'aiueo', 'iroha', 'koreanDigital', 'koreanCounting', 'ganada', 'chosung', 'hebrew1', 'hebrew2', 'arabicAlpha', 'arabicAbjad', 'thaiLetters', 'thaiNumbers', 'russianLower', 'cardinalText', 'ordinalText', 'numberInDash', 'decimalFullWidth', 'hex', 'hindiVowels', 'vietnameseCounting']) {
