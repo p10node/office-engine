@@ -899,13 +899,14 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the category axis drawn: the first one shown (a combination's groups each have their own), else the first
   const catGroups = groups.filter((g) => !xValued(g))
   const catAxis = catGroups.map((g) => axis(g.axIds[0])).find((a) => a && !a.deleted) ?? axis(catGroups[0]?.axIds[0] ?? '')
-  const cats = catLabels(catGroups[0]?.series[0], catAxis, m.date1904)
+  const allCats = catLabels(catGroups[0]?.series[0], catAxis, m.date1904)
   // (points without X values are numbered on past the last category; one with an X value can stand at a name that the
   // columns or lines have no value for)
   const points = groups.filter((g) => onCategories(g, groups))
   const numbered = catAxis?.kind === 'date' ? [] : points.flatMap((g) => g.series.filter((s) => !s.xs))
-  const named = points.length ? cats.reduce((last, c, k) => (c ? k + 1 : last), 0) : 0
+  const named = points.length ? allCats.reduce((last, c, k) => (c ? k + 1 : last), 0) : 0
   const n = Math.max(1, named, highest(catGroups.flatMap((g) => g.series.map((s) => s.values.length))), highest([0, ...numbered.map((s) => s.values.reduce<number>((last, v, k) => (v === null ? last : k + 1), 0))]))
+  const cats = allCats.slice(0, n)
   // The length of the plot along a value axis, as Excel takes it to find the steps: less the title of the other axis and,
   // up the side, a line of labels below it (in the size of this axis' own, and there or not) and half of its first and
   // last label. The room for the names beside bars is in how many steps there may be.
