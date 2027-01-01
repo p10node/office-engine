@@ -231,12 +231,49 @@ export function applyDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | 'ne
   }
 }
 
+/** the format (0: none) of a column or a row that has `now`, where a change that left `left` goes back to `to`: see `StyleEditor.partsBack` */
+export type FormatBack = (now: number, left: number, to: number) => number
+
+/** the properties of a column or a row (`@`: in its `x`) that are one thing, its format the last; each other one is its own */
+const FORMAT = ['@style', '@s', '@customFormat']
+const ONE = [['w', 'prevW', 'fit'], ['ht', 'auto'], ['hidden', 'kept', 'shown', 'fold'], FORMAT]
+
+/**
+ * The column or row `now` with what `left` and `to` have different as in `to`, property by property. One that is not as
+ * in `left` any more is somebody else's: a row hidden by one person and painted by another is shown again, in its color.
+ */
+function propsBack<P extends ColProps | RowAttrs>(now: P, left: P, to: P, format: FormatBack): P {
+  type Bag = Record<string, unknown>
+  const flat = ({ x, ...p }: P): Bag => ({ ...p, ...Object.fromEntries(Object.entries(x ?? {}).map(([k, v]) => ['@' + k, v])) })
+  const [n, l, t] = [flat(now), flat(left), flat(to)]
+  const says = (p: Bag, keys: string[]) => JSON.stringify(keys.map((k) => p[k]))
+  const look = (p: Bag) => Number(p['@style'] ?? (/^(1|true)$/.test(String(p['@customFormat'])) ? p['@s'] : 0)) || 0
+  const others = new Set([...Object.keys(l), ...Object.keys(t)].filter((k) => !ONE.flat().includes(k)))
+  for (const keys of [...ONE, ...[...others].map((k) => [k])]) {
+    if (says(l, keys) === says(t, keys)) continue
+    let from = t
+    // (what folding found goes with its row, without a say: see `rowKey`)
+    const told = keys.filter((k) => k !== 'fold')
+    if (says(n, told) !== says(l, told)) {
+      if (keys !== FORMAT) continue
+      const st = format(look(n), look(l), look(t))
+      if (st === look(n)) continue
+      if (st !== look(t)) from = !st ? {} : 'w' in now ? { '@style': String(st) } : { '@s': String(st), '@customFormat': '1' }
+    }
+    for (const k of keys) n[k] = from[k]
+  }
+  const has = Object.entries(n).filter(([, v]) => v !== undefined)
+  const x = has.filter(([k]) => k[0] === '@').map(([k, v]) => [k.slice(1), v])
+  return { ...Object.fromEntries(has.filter(([k]) => k[0] !== '@')), ...(x.length ? { x: Object.fromEntries(x) } : {}) } as P
+}
+
 /**
  * The delta that sets what `delta` touched to its state `which` from the state the sheet is in now: only the keys
  * that still hold what the change left in them. A key somebody else changed since is theirs (as a cell somebody
- * typed over is, see `restoreRecord`); a merge that cannot come back because another one covers its cells stays out.
+ * typed over is, see `restoreRecord`), of a column and a row each property; a merge that cannot come back because
+ * another one covers its cells stays out. `format`: what goes back of a format that is another by now.
  */
-export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | 'next'): LayoutDelta | undefined {
+export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | 'next', format: FormatBack = (now, left, to) => (now === left ? to : now)): LayoutDelta | undefined {
   const next = which === 'next'
   const out: LayoutDelta = {}
   if (delta.merges) {
@@ -257,15 +294,23 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
   }
   if (delta.cols) {
     const cols: NonNullable<LayoutDelta['cols']> = []
+    // (what a column without an entry says)
+    const usual: ColProps = { w: d.defaultColW }
     for (const c of delta.cols) {
       const [left, to] = next ? [c.before, c.after] : [c.after, c.before]
       // (the run as it is now, piece by piece: part of it may be somebody else's by now)
       const here = d.colInfo.filter((ci) => ci.max >= c.min && ci.min <= c.max)
       const at = [...new Set([c.min, c.max + 1, ...here.flatMap((ci) => [Math.max(ci.min, c.min), Math.min(ci.max, c.max) + 1])])].sort((a, b) => a - b)
       for (const run of runs(sorted(here), at)) {
-        if (run.max < c.min || run.min > c.max || colKey(run.p) !== colKey(left)) continue
-        if (colKey(run.p) === colKey(to)) continue
-        cols.push({ min: run.min, max: run.max, before: cloneProps(run.p), after: cloneProps(to) })
+        if (run.max < c.min || run.min > c.max) continue
+        let back = to
+        if (colKey(run.p) !== colKey(left)) {
+          back = propsBack(run.p ?? usual, left ?? usual, to ?? usual, format)
+          if (colKey(back) === colKey(run.p ?? usual)) continue
+          if (colKey(back) === colKey(usual)) back = null
+        }
+        if (colKey(run.p) === colKey(back)) continue
+        cols.push({ min: run.min, max: run.max, before: cloneProps(run.p), after: cloneProps(back) })
       }
     }
     if (cols.length) out.cols = cols
@@ -282,7 +327,8 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
         to = to && withKept(to, to.hidden && cur?.kept)
       }
       // (what folding found goes back and forth with its row, without a say in whether the row does)
-      if (rowKey(cur) === rowKey(left) && (rowKey(cur) !== rowKey(to) || cur?.fold !== to?.fold)) rows.push({ r, before: cloneRow(cur), after: cloneRow(to) })
+      const back = rowKey(cur) === rowKey(left) ? to : propsBack(cur ?? {}, left ?? {}, to ?? {}, format)
+      if (rowKey(cur) !== rowKey(back) || cur?.fold !== back?.fold) rows.push({ r, before: cloneRow(cur), after: rowKey(back) ? cloneRow(back) : null })
     }
     if (rows.length) out.rows = rows
   }
