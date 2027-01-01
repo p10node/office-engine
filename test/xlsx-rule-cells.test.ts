@@ -307,6 +307,46 @@ describe('what a rule reads past an end of the sheet (#1716)', () => {
   })
 })
 
+describe('a row put in beside the first cell of a rule', () => {
+  const grid = ['n', 1, 1, 2, 2, 3].map((v) => [v])
+  const rowsIn = (at: number) => (o: Opened) => op(o, { op: 'insertRows', at, n: 1 })
+  for (const [what, tail] of [['a conditional format', cf], ['one kept in the other form', cf14], ['a validation', dv], ['one of those kept so', dv14]] as const) {
+    test(`leaves ${what} as it reads for all its cells`, async () => {
+      const o = await open(grid, tail('A2:A6', 'A2<>A1'))
+      await rowsIn(1)(o)
+      expect(await saved(o)).toEqual(['A3:A7: A3<>A2'])
+      await undo(o)
+      expect(await saved(o)).toEqual(['A2:A6: A2<>A1'])
+      await o.engine.call('xlsx.redo', [] as never)
+      expect(await saved(o)).toEqual(['A3:A7: A3<>A2'])
+      const next = await open(grid, tail('A2:A6', 'A2<>A3'))
+      await rowsIn(2)(next)
+      expect(await saved(next)).toEqual(['A2:A7: A2<>A3'])
+    })
+  }
+
+  test('the same cells are colored as before', async () => {
+    const o = await open(grid, cf('A2:A6', 'A2<>A1'))
+    expect(await pink(o)).toBe('A2 A4 A6')
+    await rowsIn(1)(o)
+    expect(await pink(o)).toBe('A3 A5 A7')
+    expect(await pink(await again(o))).toBe('A3 A5 A7')
+  })
+
+  test('in a room too, and a copy that joins later holds the same', async () => {
+    const { all, hub, join, same, close } = await room(await make(grid, cf('A2:A6', 'A2<>A1') + dv('C2:C6', 'C2>=C1')), 'Ann', 'Bob')
+    await Promise.all([all[0].client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 }), all[1].client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 2, n: 2 })])
+    expect(await same()).toEqual(['A3:A9: A3<>A2', 'C3:C9: C3>=C2'])
+    await join('Eve')
+    expect(await same()).toEqual(['A3:A9: A3<>A2', 'C3:C9: C3>=C2'])
+    await all[1].client.call('xlsx.undo')
+    await all[0].client.call('xlsx.undo')
+    expect(await same()).toEqual(['A2:A6: A2<>A1', 'C2:C6: C2>=C1'])
+    expect(hub.rooms.get('rules')!.log.length).toBeGreaterThan(3)
+    close()
+  })
+})
+
 /** people in one room, all with `file`; `same`: the rules each of them saves, which are the same */
 async function room(file: Blob, ...names: string[]) {
   const hub = new CollabHub()

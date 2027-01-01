@@ -16,8 +16,8 @@ export interface Env {
   breakShort?: boolean
   /** the lines under and through text go on under the spaces a line ends with (`DocxMeta.ulTrail`) */
   ulTrail?: boolean
-  /** the spaces of a justified line may be made narrower for one more word (`DocxMeta.tighten`) */
-  tighten?: boolean
+  /** the document is laid out as from Word 2013 on (`DocxMeta.modern`): the spaces of a justified line may be made narrower for one more word */
+  modern?: boolean
   /** told of text no font file serves (set in Helvetica) */
   missing(font: string): void
   warn(text: string): void

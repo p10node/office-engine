@@ -65,9 +65,9 @@ function paragraphs(blocks: any[], pre = ''): { pa: string; text: string }[] {
 
 /** whether `now`, put into the source, is the character typed */
 const isTyped = (c: string, now: string) => ({ ' ': /^( |&nbsp;)$/, '&': /^&amp;$/, '<': /^&lt;$/, '>': /^&gt;$/ }[c]?.test(now) ?? now === c)
-/** whether `was`, taken from the source, is the character gone */
+/** whether `was`, taken from the source, is the character gone: a `<br>` with the white space after it, which would show without it */
 const isGone = (c: string, was: string) =>
-  c === '\n' ? /^(<br\s*\/?>|\r?\n)$/i.test(was) : /^[ \u00a0]$/.test(c) ? /^(\s+|&nbsp;)$/.test(was) : was === c || was === { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]
+  c === '\n' ? /^(<br\s*\/?>\s*|\r?\n)$/i.test(was) : /^[ \u00a0]$/.test(c) ? /^(\s+|&nbsp;)$/.test(was) : was === c || was === { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]
 
 /** what `b` has in place of what of `a`: the one stretch that differs */
 function change(a: string, b: string): { at: number; was: string; now: string } {

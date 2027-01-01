@@ -319,6 +319,7 @@ export interface CellSeed {
   rowSpan: number
   /** the cell's own background */
   fill?: string
+  vAlign?: TableCell['vAlign']
 }
 
 /**
@@ -369,12 +370,12 @@ export function columnsIn(rows: { colSpan: number; rowSpan: number }[][]): numbe
  * A table from rows of cells as HTML has them (a cell with a row span is left out of the rows it covers; short rows are
  * filled up with empty cells), `width` pt wide, with the grid of a table the toolbar inserts; `said`: what its columns say of their widths.
  */
-export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Paragraph, said?: { pt?: number; part?: number }[]): Table {
+export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Paragraph, said?: { pt?: number; part?: number }[], own?: Pick<TableRow, 'h' | 'exact' | 'header'>[]): Table {
   const border = '0.5pt solid #000000'
   const occ: boolean[][] = []
   const rows: Table['rows'] = []
   const nCols = columnsIn(seeds)
-  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill, set: { shd: true } } : {}) })
+  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill } : {}), ...(c.vAlign ? { vAlign: c.vAlign } : {}), ...(c.fill || c.vAlign ? { set: { ...(c.fill ? { shd: true } : {}), ...(c.vAlign ? { vAlign: true } : {}) } } : {}) })
   seeds.forEach((row, ri) => {
     const cells: TableCell[] = []
     let g = 0
@@ -394,7 +395,7 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
       if (g >= nCols) break
       place({ blocks: [], colSpan: 1, rowSpan: 1 })
     }
-    rows.push({ cells })
+    rows.push({ ...own?.[ri], cells })
   })
   return { t: 'tbl', cols: shareWidth(nCols, width, said), rows }
 }

@@ -4,6 +4,7 @@ import { textWidth } from '../src/core/diagram/svg'
 import { renderChart } from '../src/core/xlsx/chart-svg'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { of2007 } from './office-2007'
 import { book, openBook, rows } from './xlsx-builder'
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -26,7 +27,7 @@ const axes = (a: number, b: number, cross: string, o: { cat?: string; hidden?: b
   `<c:valAx><c:axId val="${b}"/><c:axPos val="${o.pos ?? 'l'}"/><c:majorGridlines/><c:crossAx val="${a}"/>${o.pos === 'r' ? '<c:crosses val="max"/>' : ''}${cross ? `<c:crossBetween val="${cross}"/>` : ''}</c:valAx>`
 
 const draw = async (area: string, view = '') => {
-  const file = await book({
+  const file = await of2007(await book({
     sheets: [{ name: 'S', rows: rows([['Year', 'Users'], ...YEARS.map((y, k) => [y, VALUES[k]])]), tail: `<drawing xmlns:r="${REL}" r:id="rId1"/>` }],
     parts: {
       'xl/worksheets/_rels/sheet1.xml.rels': `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
@@ -37,7 +38,7 @@ const draw = async (area: string, view = '') => {
     types:
       '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
       '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
-  })
+  }))
   const model: ChartModel = ((await (await openBook(file)).engine.call('xlsx.drawings', [0])) as SheetDrawing[])[0].model!
   const svg = renderChart(model, 500, 300)
   const texts = [...svg.matchAll(/<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>([\s\S]*?)<\/text>/g)].map((t) => ({ x: +t[1], y: +t[2], t: t[3].replace(/<[^>]*>/g, '') }))
