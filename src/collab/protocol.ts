@@ -480,8 +480,10 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: where rows are inserted or deleted so that the cells of a conditional format or a validation read on in more
+ *   ways than one, the formula is that of the most of them: a copy of before takes the one of the first cell
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

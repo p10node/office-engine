@@ -383,11 +383,43 @@ function awayFrom(was: string, from: number, left: Range[], s: Shift, sheet: str
 }
 
 /**
+ * The formula most cells of a rule have after rows were inserted or deleted, as `formula` gives it for a row, written
+ * for the first cell. They do not all have one: `A2<>A1` on `A2:A8` is `A3<>A1` for the first cell when a row is put in
+ * above it, and `A4<>A3`, the row above as before, for the next. Excel makes a rule of its own for each kind; here the
+ * others follow the most. Rows put in between two of the rule count as the one above them, whose rule Excel gives
+ * them. `was`: the formula as row `from` reads it, whose kind is taken where two have as many.
+ */
+function mostRead(was: string, from: number, left: Range[], s: Shift, sheet: string, home: string, formula: (row: number) => string | undefined): string {
+  const end = s.at - Math.min(s.delta, 0)
+  // the rows at which another kind begins: the row itself, or one it reads, is past the change or round the end of the sheet
+  const starts = new Set([s.at, end])
+  const reads = [from]
+  for (const x of refsIn(was)) if (sameName(x.sheet ?? home, sheet)) for (const [at, fixed] of [[x.r0, x.ar0], [x.r1, x.ar1]] as const) if (!fixed) reads.push(at)
+  for (const at of reads) for (const edge of [0, s.at, end, MAX_ROWS]) starts.add(from + edge - at)
+  const kinds = new Map<string, number>()
+  const own = formula(from)!
+  for (const g of left) {
+    const width = g.c1 - g.c0 + 1
+    const count = (row: number, n: number) => {
+      const f = formula(row)
+      if (f !== undefined) kinds.set(f, (kinds.get(f) ?? 0) + n * width)
+    }
+    const rows = [g.r0, ...[...starts].filter((r) => r > g.r0 && r <= g.r1).sort((a, b) => a - b), g.r1 + 1]
+    for (let i = 0; i + 1 < rows.length; i++) count(rows[i], rows[i + 1] - rows[i])
+    if (s.delta > 0 && g.r0 < s.at && s.at <= g.r1) count(s.at - 1, s.delta)
+  }
+  let most = own
+  for (const [f, n] of kinds) if (n > (kinds.get(most) ?? 0)) most = f
+  return most
+}
+
+/**
  * A formula of a rule of the sheet `home` after the rows or columns `s` of `sheet` were inserted or deleted. It is
  * written for the corner of `ranges` before it, and for `to`, the corner of the cells the rule is on then, after it;
  * `left`: those of its cells that are not deleted, where they were. A reference the first cell lost may be one that
  * other cells keep, as each reads its own: the formula is then that of such a cell (see `awayFrom`), written for the
- * first one. `A2<>A1` stays that when row 2 goes; where the rule then begins in row 1, it is `A1<>A1048576`.
+ * first one. `A2<>A1` stays that when row 2 goes; where the rule then begins in row 1, it is `A1<>A1048576`. Where it
+ * lost none, it is that of most of the rows (see `mostRead`). Of columns it is that of the first cell, as Excel has it.
  */
 export function shiftRuleFormula(text: string, ranges: Range[], left: Range[], to: Corner, s: Shift, sheet: string, home: string): string {
   const row = s.axis === 'row'
@@ -403,7 +435,13 @@ export function shiftRuleFormula(text: string, ranges: Range[], left: Range[], t
   const start = unwound(writtenFor(text, origin, first), from, left, s, (x) => sameName(x ?? home, sheet))
   const [r0, c0] = row ? [start, first.c0] : [first.r0, start]
   const { was, now } = at(r0, c0)
-  if (s.delta >= 0 || !lost(was, now)) return written(now, r0, c0)
+  // (on a sheet that is not its own the cells stay: no two of them read as far from themselves after it)
+  if (!lost(was, now)) return own && row ? mostRead(was, start, left, s, sheet, home, (r) => {
+    const g = left.find((g) => r >= g.r0 && r <= g.r1)!
+    const c = Math.min(Math.max(first.c0, g.c0), g.c1)
+    const other = at(r, c)
+    return lost(other.was, other.now) ? undefined : written(other.now, r, c)
+  }) : written(now, r0, c0)
   for (const d of awayFrom(was, start, left, s, sheet, home)) {
     const i = start + d
     // (in the column of the first cell where a range has it, else in the nearest of the range)
