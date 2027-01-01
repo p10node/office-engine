@@ -452,6 +452,8 @@
   pointer-events: none;
 }
 .de-em[data-under]::before { inset-block: 100% auto; }
+/* (a smaller letter adds nothing to its line: this, a character that is not seen and changes no break, has the room of the mark) */
+.de-em[data-small]::after { content: '\fe00'; }
 .de-doc {
   color: var(--de-page-ink, #000);
   /* text is set as the PDF sets it, and as Word does unless a run asks for more: no kerning, no ligatures */

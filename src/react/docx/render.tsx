@@ -4,6 +4,7 @@ import { cellDecimal } from '../../core/docx/cell-decimal'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
+import { formParts, smallCapParts, smallCapSize } from '../../core/docx/capitals'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
@@ -127,13 +128,13 @@ export function authorColor(author: string | undefined): string {
  * `run`'s style as a tracked change: inserted text underlined, deleted text struck through, in the author's colour,
  * with the lines the text has of its own (struck-through text inserted is still struck through). One style for all
  * the lines: solid, as the change's. (Longhands only, here and in `runCss`: React warns when a run's style changes
- * and has both a shorthand and one of its longhands.)
+ * and has both a shorthand and one of its longhands.) `apart`: `letters` draws the line through deleted text.
  */
-function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
+function trackCss(tc: TrackMark, run: CSSProperties, apart?: boolean): CSSProperties {
   const color = authorColor(tc.author)
   const own = String(run.textDecorationLine ?? '').split(' ').filter((x) => x && x !== 'none')
-  const line = tc.k === 'ins' ? 'underline' : 'line-through'
-  return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' '), textDecorationColor: color, textDecorationStyle: 'solid' }
+  const line = tc.k === 'ins' ? 'underline' : apart ? '' : 'line-through'
+  return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' ').trim() || 'none', textDecorationColor: color, textDecorationStyle: 'solid' }
 }
 
 /** the fill of a cell of a row, or column, that was put in or deleted: Word's light blue and pink, over its own */
@@ -172,7 +173,6 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (s.hl || s.shd) css.background = cssColor(s.hl ?? s.shd)
   if (s.va) css.verticalAlign = s.va === 'sup' ? 'super' : 'sub'
   if (s.caps) css.textTransform = 'uppercase'
-  if (s.smallCaps) css.fontVariant = 'small-caps'
   if (s.spacing) css.letterSpacing = `${s.spacing}pt`
   // (the text of a document has neither, see `.de-doc`, unless the run asks)
   const set = fontFeatures(s, s.sz ?? usual, text)
@@ -180,7 +180,7 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (set.ligatures) css.fontVariantLigatures = 'common-ligatures'
   // (raised letters make their line higher, as in Word; smaller ones are raised from where they stand)
   if (s.pos) css.verticalAlign = s.va ? `calc(${s.va === 'sup' ? 0.51 : -0.31}em + ${s.pos}pt)` : `${s.pos}pt`
-  if (s.em) Object.assign(css, emphasis(s.em))
+  if (s.em) Object.assign(css, emphasis(s.em, inSmallCaps(s)))
   const fx = effectOf(s)
   if (fx) {
     if (fx.ink) css.color = fx.ink
@@ -190,13 +190,19 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   return css
 }
 
-const emphasis = (em: NonNullable<RunStyle['em']>): CSSProperties => ({
-  textEmphasis: em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot',
+/** `small`: of small capitals, where the marks are drawn by elements (see `marked`) and those of the browser only take their room */
+const emphasis = (em: NonNullable<RunStyle['em']>, small: boolean): CSSProperties => ({
+  textEmphasis: `${em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot'}${small ? ' transparent' : ''}`,
   // (in turned text the sides have other names, see `.de-turn`)
   textEmphasisPosition: em === 'underDot' ? 'var(--de-under, under)' : 'var(--de-over, over)',
 })
-/** the line through the text is not the color of the one under it: it is drawn by an element of its own (CSS has one color for both) */
-const struckApart = (s: RunStyle) => !!s.uc && !!s.u && s.u !== 'none' && (!!s.strike || !!s.dstrike)
+/** in small capitals (All caps goes before) */
+const inSmallCaps = (s: RunStyle) => !!s.smallCaps && !s.caps
+/**
+ * The line through the text is drawn by an element of its own: it is not the color of the one under it (CSS has one color
+ * for both), or the text has letters of two sizes
+ */
+const struckApart = (s: RunStyle) => (!!s.strike || !!s.dstrike) && ((!!s.uc && !!s.u && s.u !== 'none') || inSmallCaps(s))
 
 /** a line of a box on screen, in a color CSS takes */
 const screenBorder = (b: Border, side: LineSide) => screenLine({ ...b, color: cssColor(b.color) ?? 'currentColor' }, side)
@@ -258,20 +264,69 @@ const MARK = { dot: '\u2022', underDot: '\u2022', circle: '\u25e6', comma: '\ufe
 
 /**
  * Text with a mark at each letter that takes no room of its line, for lines of an exact height: `text-emphasis` makes a
- * line higher. (Elements in the line, not boxes: a line is broken where it is without them.)
+ * line higher; and for small capitals, whose marks it puts as high as each letter's size says. (Elements in the line, not
+ * boxes: a line is broken where it is without them.) `look`: how the text in it is drawn
  */
-function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
+function marked(node: ReactNode, em: NonNullable<RunStyle['em']>, look?: (text: string) => ReactNode): ReactNode {
   if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{marked(x as ReactNode, em)}</Fragment>)
   // (text of another script and text between tabs are elements in it)
   if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, marked(node.props.children, em))
-  if (typeof node !== 'string' || !MARKED.test(node)) return node
-  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
+  if (typeof node !== 'string') return node
+  const drawn = look ?? ((text: string) => text)
+  if (!MARKED.test(node)) return drawn(node)
+  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined} data-small={look && ''}>{drawn(t)}</span> : t && <Fragment key={i}>{drawn(t)}</Fragment>))
 }
 
-/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height */
-function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
-  const text = exact && s.em ? marked(node, s.em) : node
-  return struckApart(s) ? <span style={{ textDecorationLine: 'line-through', textDecorationStyle: s.dstrike ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span> : text
+/** what stands in a run in capitals as it is typed: see `formParts` */
+const AS_IS: CSSProperties = { textTransform: 'none' }
+
+/**
+ * Text in capitals (the run's own `text-transform` makes them) or in small capitals, as the PDF sets it: the browser's
+ * small capitals are of another size, have wide spaces, and like its capitals make two characters of ß. (The smaller
+ * letters add nothing to the height of their line.) `usual`: see `runCss`
+ */
+function inCapitals(node: ReactNode, s: RunStyle, usual: number): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{inCapitals(x as ReactNode, s, usual)}</Fragment>)
+  if (isValidElement<{ children?: ReactNode }>(node)) return node.props.children === undefined ? node : cloneElement(node, {}, inCapitals(node.props.children, s, usual))
+  if (typeof node !== 'string') return node
+  const form = (text: string): ReactNode => {
+    const parts = formParts(text)
+    return parts.length === 1 && !parts[0].kept ? text : parts.map((x, i) => (x.kept ? <span key={i} style={AS_IS}>{x.text}</span> : x.text))
+  }
+  if (s.caps) return form(node)
+  const sz = s.sz ?? usual
+  const css: CSSProperties = { fontSize: `${smallCapSize(sz) / sz}em`, lineHeight: 0, textTransform: 'uppercase' }
+  // (Chrome leaves out the line under or through the spaces that end text of another size, as if the line ended there)
+  const end = / *$/.exec(node)!.index
+  const small = (text: string) => <span style={css}>{form(text)}</span>
+  return smallCapParts(node).map((p, i) => {
+    if (!p.small) return <Fragment key={i}>{s.em ? marked(node.slice(p.from, p.to), s.em) : node.slice(p.from, p.to)}</Fragment>
+    const text = Math.min(p.to, Math.max(p.from, end))
+    return (
+      <Fragment key={i}>
+        {text > p.from && (s.em ? marked(node.slice(p.from, text), s.em, small) : small(node.slice(p.from, text)))}
+        {p.to > text && <span style={{ ...css, textDecorationSkipSpaces: 'none' } as CSSProperties}>{node.slice(text, p.to)}</span>}
+      </Fragment>
+    )
+  })
+}
+
+/**
+ * `text` with the line through it that `struckApart` asks for, or that it has as deleted text (`gone`). A browser puts a
+ * line through each letter at the height of its own size, in steps through small capitals; a line under the text is at
+ * one height, so there it is that, moved up.
+ */
+function struck(s: RunStyle, text: ReactNode, gone?: boolean): ReactNode {
+  const small = inSmallCaps(s)
+  if (!struckApart(s) && !(small && gone)) return text
+  const line: CSSProperties = small ? { textDecorationLine: 'underline', textUnderlineOffset: '-0.35em', textDecorationSkipInk: 'none' } : { textDecorationLine: 'line-through' }
+  return <span style={{ ...line, textDecorationStyle: s.dstrike && !gone ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span>
+}
+
+/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height; `usual`: see `runCss`; `gone`: deleted, as a tracked change */
+function letters(s: RunStyle, node: ReactNode, usual = 10, exact?: boolean, gone?: boolean): ReactNode {
+  const own = exact && s.em && !inSmallCaps(s) ? marked(node, s.em) : node
+  return struck(s, s.caps || s.smallCaps ? inCapitals(own, s, usual) : own, gone)
 }
 
 /**
@@ -949,12 +1004,12 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
         <span
           data-o={o}
           lang={x.s.lang}
-          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text)) : runCss(s, ctx.sz, x.text), exact, s), s, box)}
+          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text), inSmallCaps(s)) : runCss(s, ctx.sz, x.text), exact, s), s, box)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {letters(s, pieces ?? text, exact)}
+          {letters(s, pieces ?? text, ctx.sz, exact, tc?.k === 'del')}
         </span>
       )
       // a note's own mark leads back to where the note is called
@@ -973,7 +1028,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
         <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
-          {letters(s, String(v), exact)}
+          {letters(s, String(v), ctx.sz, exact)}
         </span>
       )
     }
@@ -995,13 +1050,13 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
-                {letters(s, text)}
+                {letters(s, text, ctx.sz)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
-                <rt style={runCss(guideLook(x.ruby.text, x.ruby.s), ctx.sz, x.ruby.text)} data-guide={x.ruby.text} />
+                <rt style={{ ...runCss({ ...guideLook(x.ruby.text, x.ruby.s), smallCaps: undefined }, ctx.sz, x.ruby.text), ...(x.ruby.s.smallCaps ? { fontVariant: 'small-caps' } : {}) }} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (
-            letters(s, text, exact)
+            letters(s, text, ctx.sz, exact)
           )}
         </span>,
       )
@@ -1081,7 +1136,8 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
-  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const [look, own] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const text = m.s.caps || m.s.smallCaps ? struck(m.s, inCapitals(own, m.s, usual ?? 10)) : own
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span

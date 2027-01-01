@@ -342,10 +342,10 @@ describe('line breaking', () => {
       expect(many.slice(0, 2)).toEqual(['abאבab-', 'אבabאב-'])
     })
 
-    test('in capitals (ß is two), small capitals, and right-to-left text', async () => {
+    test('in capitals (ß stays one), small capitals, and right-to-left text', async () => {
       const with_ = (t: string, s: object) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, ...s } })
-      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
-      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 3)).toEqual(['Aß-', 'CD'])
+      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 3)).toEqual(['Aß-', 'CD'])
       expect(await cut([run('אבג\u00adדהו')], 200, { bidi: true })).toEqual(['אבגדהו'])
     })
 

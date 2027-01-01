@@ -24,6 +24,7 @@ import { highlight, languageOf } from '../../syntax'
 import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
+import { capitals, smallCapParts, smallCapSize } from '../capitals'
 import { strips, WAVE, wavePath } from '../border-lines'
 import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
@@ -312,12 +313,12 @@ const isSpace = (c: string) => c === ' ' || c === '\u3000'
 const SOFT = '\u00ad'
 /** a run's text as it is measured: without its soft hyphens (letters join and stand as if they were not there) */
 const unsoft = (text: string) => text.replaceAll(SOFT, '')
-/** where the soft hyphens of a run's text stand in the text measured (capitals can be more characters: ß) */
-function softAt(text: string, s: RunStyle): number[] {
+/** where the soft hyphens of a run's text stand in the text measured */
+function softAt(text: string): number[] {
   const out: number[] = []
   let at = 0
   const parts = text.split(SOFT)
-  for (const part of parts.slice(0, -1)) out.push((at += s.caps || s.smallCaps ? part.toUpperCase().length : part.length))
+  for (const part of parts.slice(0, -1)) out.push((at += part.length))
   return out
 }
 /** characters a line breaks around: CJK ideographs, kana, Hangul */
@@ -344,7 +345,7 @@ function orderOf(clusters: number[]): 'asc' | 'desc' | null {
   return asc ? 'asc' : desc ? 'desc' : null
 }
 
-type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean }
+type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean; /** the size (pt) of the run these are small capitals of */ capsOf?: number }
 
 /**
  * Text in one style measured, one segment for each stretch of one direction (`dirs`: the directions of its units as the
@@ -373,26 +374,31 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, extra, lvl, around(text, p.from, p.to, outer)))
     return out
   }
-  // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
-  if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
+  // small capitals: small letters, and spaces, as capitals of a smaller size (each stretch measured alone)
+  if (s.smallCaps && !s.caps) {
+    const full = s.sz ?? env.size
+    const plain = { ...s, smallCaps: false }
+    const small = { ...plain, sz: smallCapSize(full) }
     const out: TextSeg[] = []
-    // (a letter's combining marks stay with it)
-    for (const m of text.matchAll(/(?:\p{Ll}\p{M}*)+|[^\p{Ll}]+/gu)) {
-      const lower = /\p{Ll}/u.test(m[0])
-      add(out, await measureOne(env, lower ? m[0].toUpperCase() : m[0], lower ? { ...s, smallCaps: false, sz: (s.sz ?? env.size) * 0.8 } : { ...s, smallCaps: false }, extra, lvl, around(text, m.index, m.index + m[0].length, outer)))
+    for (const p of smallCapParts(text)) {
+      const t = text.slice(p.from, p.to)
+      add(out, await measureOne(env, p.small ? capitals(t) : t, p.small ? small : plain, p.small ? { ...extra, capsOf: full } : extra, lvl, around(text, p.from, p.to, outer)))
     }
-    return out
+    if (out.length) return out
   }
   const look = runLook(env, s)
-  const shown = s.caps ? text.toUpperCase() : text
+  const shown = s.caps ? capitals(text) : text
   const sizeNominal = look.size
   const size = s.va ? sizeNominal * (2 / 3) : sizeNominal
-  const rise = (s.va === 'sup' ? sizeNominal * 0.33 : s.va === 'sub' ? -sizeNominal * 0.14 : 0) + (s.pos ?? 0) * PX
+  // (the line, and what is drawn under and through the text, are those of the run)
+  const lineSize = extra.capsOf ? extra.capsOf * PX : sizeNominal
+  const barSize = s.va ? lineSize * (2 / 3) : lineSize
+  const rise = (s.va === 'sup' ? lineSize * 0.33 : s.va === 'sub' ? -lineSize * 0.14 : 0) + (s.pos ?? 0) * PX
   const weight = s.b ? 700 : 400
   // character spacing as Word allows it (-1584 to 1584 pt)
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, sizeNominal / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, lineSize / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -418,12 +424,12 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       })
       if (!metrics) {
         const lm = p.font.lineMetrics('word')
-        const km = sizeNominal / p.font.unitsPerEm
+        const km = lineSize / p.font.unitsPerEm
         const fm = p.font.metrics
         metrics = {
           asc: lm.ascent * km, desc: lm.descent * km, gap: lm.lineGap * km,
-          ul: [-fm.underlinePosition * (size / p.font.unitsPerEm), Math.max(fm.underlineThickness * (size / p.font.unitsPerEm), 0.5)],
-          st: [fm.strikeoutPosition * (size / p.font.unitsPerEm), Math.max(fm.strikeoutSize * (size / p.font.unitsPerEm), 0.5)],
+          ul: [-fm.underlinePosition * (barSize / p.font.unitsPerEm), Math.max(fm.underlineThickness * (barSize / p.font.unitsPerEm), 0.5)],
+          st: [fm.strikeoutPosition * (barSize / p.font.unitsPerEm), Math.max(fm.strikeoutSize * (barSize / p.font.unitsPerEm), 0.5)],
         }
       }
     } else {
@@ -451,7 +457,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc' })
     }
   }
-  metrics ??= { asc: STD.ascent * sizeNominal, desc: STD.descent * sizeNominal, gap: STD.gap * sizeNominal, ul: [size * 0.1, Math.max(size / 15, 0.5)], st: [size * 0.3, Math.max(size / 15, 0.5)] }
+  metrics ??= { asc: STD.ascent * lineSize, desc: STD.descent * lineSize, gap: STD.gap * lineSize, ul: [barSize * 0.1, Math.max(barSize / 15, 0.5)], st: [barSize * 0.3, Math.max(barSize / 15, 0.5)] }
   // an equation's line is as high as its text, not as the math font's lines (whose room is for stacked formulas)
   if (extra.math) metrics = { ...metrics, asc: Math.min(metrics.asc, sizeNominal * 0.95), desc: Math.min(metrics.desc, sizeNominal * 0.3), gap: 0 }
   // tracked changes as the view shows them: inserted text underlined, deleted text struck through, in the author's color
@@ -863,7 +869,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         const sym = symbolFontOf(x.s.font)
         const measure = async () => roomed(env, x, await measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base }))
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
-        if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text, x.s))
+        if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text))
         break
       }
       case 'field':
