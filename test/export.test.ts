@@ -153,6 +153,34 @@ describe('what a download of a document holds', () => {
     expect(docxToHtml(blocks)).toContain('<td><ul style="list-style-type:none">\n<li>(1) second para</li></ul></td><td><a href="#here">link</a> and <strong>bold</strong></td>')
   })
 
+  test('Markdown: a link has its address again when the file is read, with a parenthesis, a backslash or a reference in it', async () => {
+    const at = 'https://example.org/'
+    const written: [address: string, as?: string][] = [
+      // (in pairs they need nothing, as it was)
+      [`${at}Rome_(city)`],
+      [`${at}(a(b))?c=(d)`],
+      [`${at}a)`, `<${at}a)>`],
+      [`${at}?q=(a`, `<${at}?q=(a>`],
+      [`${at})a(`, `<${at})a(>`],
+      // (a reader may stop at three in one another)
+      [`${at}((((a))))`, `<${at}((((a))))>`],
+      ['mailto:ann@example.org?subject=Order 12) now', '<mailto:ann@example.org?subject=Order%2012)%20now>'],
+      ['docs\\_plan (1).docx', 'docs\\\\_plan%20(1).docx'],
+      [`${at}a\\`, `${at}a\\\\`],
+      [`${at}?a=1&copy;=2`, `${at}?a=1\\&copy;=2`],
+      [`${at}a|b)`, `<${at}a|b)>`],
+    ]
+    for (const [address, as = address] of written) {
+      const p: Paragraph = { t: 'p', ps: {}, runs: [{ t: 'text', text: 'See ', s: {} }, { t: 'text', text: 'page', s: {}, href: address }, { t: 'text', text: ' for more', s: {} }] }
+      const md = docxToMarkdown([p, { t: 'tbl', rows: [{ cells: [{ blocks: [p] }] }] } as unknown as Block])
+      expect(md).toBe(`See [page](${as}) for more\n\n| See [page](${as.replace('|', '\\|')}) for more |\n| --- |\n`)
+      const { blocks } = await blocksOf(md, 'a.md')
+      const runs = blocks.flatMap((b) => (b.t === 'p' ? b.runs : b.t === 'tbl' ? (b.rows[0].cells[0].blocks[0] as Paragraph).runs : []))
+      const same = ['See ', 'page', address.replace(/ /g, '%20'), ' for more']
+      expect(runs.flatMap((r) => (r.t !== 'text' ? [] : r.href ? [r.text, r.href] : [r.text]))).toEqual([...same, ...same])
+    }
+  })
+
   test('a numbered heading is a heading with its number; lists keep their numbers and markers (#401)', async () => {
     const h = (n: number) => `<w:outlineLvl w:val="${n}"/>`
     const { blocks } = await docxBlocks(

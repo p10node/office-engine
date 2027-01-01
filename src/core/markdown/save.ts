@@ -22,8 +22,8 @@ import { paragraphOrder, type ImportPara } from '../convert'
 import { htmlBlock } from './htmlblock'
 import { grantedBits } from './inlinehtml'
 import { heldText } from './control'
-import { destination, escape, WORD } from './escape'
-import { NOTE_MARK, normalizeLabel, TAG } from './inline'
+import { bareAddress, destination, escape, namesOne, WORD } from './escape'
+import { NOTE_MARK, normalizeLabel, readBare, TAG } from './inline'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, titleOf, type Resolved, type Table as Constructs } from './marks'
 import { quoted, titleIn } from './titles'
@@ -153,7 +153,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
   const text = (t: string): string => bareLinks(t, cell, dollars, html)
   // the elements of HTML that are around what is being written
   const around = new Set<Construct>()
-  const write = (from: number, to: number, link: boolean, used: number): string => {
+  const write = (from: number, to: number, link: boolean, used: number, boxed = false): string => {
     let out = ''
     for (let i = from; i < to; ) {
       const r = runs[i]
@@ -163,9 +163,11 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       let flag = 0
       let linked = false
       let element: Construct | undefined
-      // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`)
+      // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`; so does one whose end would be left out: `<http://a.com/b)>`; but one with a `&copy;` in it, which not every reader takes for the same there, gets a text and an address)
       const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href) && !titleOf(r, pictures.table)
-      const angle = own && !link && !html && (r.angle || !startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
+      const named = own && !html && namesOne(r.t)
+      const whole = !own || html || readBare(r.t)
+      const angle = own && !link && !html && (r.angle || (!named && (!startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1) || (!whole && r.href === r.t)))) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
       // (bold, or in an element, that is not written yet: that goes around the brackets)
       if (angle && !MARKS.some(([bit]) => r.m & bit & ~used) && !within(r, around)) {
         out += `<${cell ? r.t.replace(/\|/g, '\\|') : r.t}>`
@@ -173,7 +175,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
         continue
       }
       // (the address of an `<a>` is in its tag)
-      if (!link && r.href && !angle && !(own && (html || startsThere(r, runs[i - 1])) && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
+      if (!link && r.href && !angle && !(own && whole && (html || startsThere(r, runs[i - 1])) && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
         let j = i
         // (a formula and a footnote's mark have no address of their own; the link of the file goes around them)
         const within = (x: Run) => x.link === r.link && (x.href === r.href || (!!r.link && !!(x.math || x.note)))
@@ -237,7 +239,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       }
       if (wrap) {
         if (element) around.add(element)
-        const inner = write(i, end, link || linked || !!element?.href, used | flag)
+        const inner = write(i, end, link || linked || !!element?.href, used | flag, boxed || linked)
         if (element) around.delete(element)
         // (a "!" before a link would make a picture of it)
         if (linked && /(?<!\\)!$/.test(out)) out = out.slice(0, -1) + '\\!'
@@ -271,7 +273,8 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       } else if (r.t === '\n') out += cell ? '<br>' : '\\\n'
       else if (r.m & CODE & ~used) out += codeSpan(r.t, cell)
       else {
-        let t = text(r.t)
+        // (between brackets an address is text, in which marks are read)
+        let t = boxed && own ? escape(r.t, cell, dollars, html) : text(r.t)
         if (runs[i - 1]?.math && r.t.startsWith('$')) t = t.replace(/^\$/, '\\$')
         // (against a footnote's mark a "(" would make a link of it, and a ":" behind the first of a paragraph a definition)
         if (!html && runs[i - 1]?.note && (t[0] === '(' || (i === 1 && !head && t[0] === ':'))) t = '\\' + t
@@ -343,7 +346,7 @@ function bareLinks(s: string, cell: boolean, dollars?: boolean, html = false): s
   let out = ''
   let last = 0
   for (const m of s.matchAll(/(?:https?:\/\/|www\.)[^\s<`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) {
-    out += escape(s.slice(last, m.index), cell, dollars, html) + m[0]
+    out += escape(s.slice(last, m.index), cell, dollars, html) + bareAddress(m[0], cell, html)
     last = m.index + m[0].length
   }
   return out + escape(s.slice(last), cell, dollars, html)
@@ -454,6 +457,16 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
   // (in a `<code>` element Markdown is read, unlike in a code span)
   if (u.k === 'text') for (const r of u.runs) for (let n = r.math || r.pic !== undefined ? 1 : r.t.length; n > 0; n--) code.push(!!(r.m & CODE & ~grantedBits(r.mk)))
   const dollars = findMath(b).length > 0
+  // (between the brackets of a link an address is text, in which marks are read: no address of its own)
+  const boxed: boolean[] = []
+  const own: boolean[] = []
+  if (u.k === 'text')
+    for (const r of u.runs)
+      for (let n = r.math || r.pic !== undefined ? 1 : r.t.length; n > 0; n--) {
+        own.push(!!r.href && bare(r.t, r.href))
+        boxed.push(!!r.href && !bare(r.t, r.href))
+      }
+  const addresses = o.k === 'code' ? [] : addressesIn(b).filter(([x]) => !boxed[x])
   // each stretch changed, the last first, so that where the earlier ones stand holds
   const out = [...lines]
   for (const [a0, a1, b0, b1] of hunks(a, b, at, end).reverse()) {
@@ -465,6 +478,8 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
     if (!from || !to) return null
     let put = b.slice(b0, b1)
     if (o.k !== 'code' && /[\n\uFFFC]/.test(put)) return null
+    // (a link whose address names a character is not written bare: see `inline`)
+    if (!html && addresses.some(([x, y]) => x < b1 && y > b0 && own[x] && namesOne(b.slice(x, y)))) return null
     // (typed after an address in angle brackets: after the bracket, or it is part of the address)
     // (in an address in angle brackets what is typed against its end is of it, but for a sentence's punctuation)
     if (a1 === a0 && out[from[0]][from[1]] === '>' && /<[^<>\s]+$/.test(out[from[0]].slice(0, from[1])) && (/^[\s.,;:!?)\]'"<]/.test(put) || !/<(?:[a-z][a-z0-9+.-]+:|[^<>\s]+@)[^<>\s]*$/i.test(out[from[0]].slice(0, from[1])))) from[1] = to[1] = from[1] + 1
@@ -473,7 +488,7 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
     if (o.k !== 'code') {
       if (b1 > b0 && code.slice(b0, b1).every(Boolean)) put = cell ? put.replace(/\|/g, '\\|') : put
       else {
-        put = escapeTyped(out[from[0]].slice(0, from[1]), put, out[to[0]].slice(to[1]), cell, dollars, html)
+        put = b1 > b0 && boxed[b0] ? escape(put, cell, dollars, html) : escapeTyped(out[from[0]].slice(0, from[1]), put, out[to[0]].slice(to[1]), addresses.map(([x, y]) => [x - b0, y - b0]), cell, dollars, html)
         if (from[1] <= Math.max(0, file.cut[o.from + from[0]])) put = lead(put)
       }
     }
@@ -494,18 +509,23 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
 /** an address as a reader takes it where it stands bare or in angle brackets */
 const ADDRESS = /(?<![^\s*_~(<])(?:https?:\/\/|www\.)[^\s<>`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g
 
+/** from where to where the addresses of a text go */
+const addressesIn = (s: string): [number, number][] => [...s.matchAll(ADDRESS)].map((m) => [m.index, m.index + m[0].length])
+
 /**
  * Text typed between `before` and `after`, escaped, but for what of it is of an address there: an address is read as it
- * stands, so a backslash written into it would be part of it.
+ * stands, so a backslash written into it would be part of it. `known`: the addresses of the whole new text, from where
+ * `put` begins (of one typed over a word that has letters of it, what goes before them is not written yet).
  */
-function escapeTyped(before: string, put: string, after: string, cell: boolean, dollars: boolean, html: boolean): string {
+function escapeTyped(before: string, put: string, after: string, known: [number, number][], cell: boolean, dollars: boolean, html: boolean): string {
   let out = ''
   let done = 0
-  for (const m of (before + put + after).matchAll(ADDRESS)) {
-    const a = Math.max(done, m.index - before.length)
-    const b = Math.min(put.length, m.index + m[0].length - before.length)
+  const there = addressesIn(before + put + after).map(([x, y]): [number, number] => [x - before.length, y - before.length])
+  for (const [x, y] of [...known, ...there].sort((p, q) => p[0] - q[0])) {
+    const a = Math.max(done, x)
+    const b = Math.min(put.length, y)
     if (b <= a) continue
-    out += escape(put.slice(done, a), cell, dollars, html) + put.slice(a, b)
+    out += escape(put.slice(done, a), cell, dollars, html) + bareAddress(put.slice(a, b), cell, html)
     done = b
   }
   return out + escape(put.slice(done), cell, dollars, html)
