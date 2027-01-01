@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { renderChart } from '../src/core/xlsx/chart-svg'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { of2007 } from './office-2007'
 import { book, openBook, rows, type Opened } from './xlsx-builder'
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -29,6 +30,8 @@ interface Shown {
   /** `c:plotVisOnly` */
   visible?: boolean
   legend?: string
+  /** has the title Excel gives a chart that does not say it was deleted */
+  title?: boolean
 }
 
 /** Plan, Actual and Last in B, C and D, with the names of three months in A */
@@ -36,7 +39,7 @@ const open = async (plot: string, o: Shown = {}) => {
   const hide = [...(o.hide ?? '')].map((c) => 'ABCD'.indexOf(c) + 1)
   const cells = rows([['Month', 'Plan', 'Actual', 'Last'], ['Jan', 40, 38, 30], ['Feb', 42, 44, 31], ['Mar', 45, 43, 32]])
   return openBook(
-    await book({
+    await of2007(await book({
       sheets: [
         {
           name: 'S',
@@ -49,12 +52,12 @@ const open = async (plot: string, o: Shown = {}) => {
         'xl/worksheets/_rels/sheet1.xml.rels': `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
         'xl/drawings/_rels/drawing1.xml.rels': `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/chart" Target="../charts/chart1.xml"/></Relationships>`,
         'xl/drawings/drawing1.xml': `${HEAD}<xdr:wsDr ${NS}>${ANCHOR}</xdr:wsDr>`,
-        'xl/charts/chart1.xml': `${HEAD}<c:chartSpace ${NS}><c:chart><c:plotArea><c:layout/>${plot}</c:plotArea><c:legend><c:legendPos val="r"/>${o.legend ?? ''}</c:legend><c:plotVisOnly val="${o.visible === false ? 0 : 1}"/></c:chart></c:chartSpace>`,
+        'xl/charts/chart1.xml': `${HEAD}<c:chartSpace ${NS}><c:chart><c:autoTitleDeleted val="${o.title ? 0 : 1}"/><c:plotArea><c:layout/>${plot}</c:plotArea><c:legend><c:legendPos val="r"/>${o.legend ?? ''}</c:legend><c:plotVisOnly val="${o.visible === false ? 0 : 1}"/></c:chart></c:chartSpace>`,
       },
       types:
         '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
         '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
-    }),
+    })),
   )
 }
 const modelOf = async (o: Opened): Promise<ChartModel> => ((await o.engine.call('xlsx.drawings', [0])) as SheetDrawing[])[0].model!
@@ -109,8 +112,11 @@ describe('a series whose cells are all hidden', () => {
     expect((await shown('B', out(4)))[1]).toBe('Actual,Last')
   })
 
-  test('the one left gives the chart no title of its own; where all are hidden the chart stays', async () => {
-    expect((await modelOf(await open(two, { hide: 'B' }))).title).toBeUndefined()
+  test('the one left gives the chart its title, as in Excel; where all are hidden the chart stays, without one', async () => {
+    const titled = async (hide: string, plot = two) => (await modelOf(await open(plot, { hide, title: true }))).title?.text
+    expect([await titled(''), await titled('B'), await titled('C'), await titled('BC')]).toEqual([undefined, 'Actual', 'Plan', undefined])
+    // bars and a line on axes of their own
+    expect(await titled('BC', bars(ser(0, 'B'), ser(1, 'C')) + lines(ser(2, 'D')) + AXES + AXES2)).toBe('Last')
     for (const o of [{ hide: 'BC' }, { hideRows: true }]) {
       const none = await modelOf(await open(two, o))
       expect(none.groups[0].series.map((s) => [s.name, s.values.length])).toEqual([['Plan', 0], ['Actual', 0]])

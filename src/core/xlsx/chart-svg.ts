@@ -795,7 +795,11 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
   const size = { w: W, h: H }
   chartSizes.set(svg, size)
   let top = PAD
-  if (m.title) top += textBlock(svg, m.title, W / 2, PAD, W - PAD * 2) + 6
+  // a title or legend that lies over the plot takes no room from it, and is drawn last
+  const over: (() => void)[] = []
+  const { title } = m
+  if (title?.overlay) over.push(() => textBlock(svg, title, W / 2, PAD, W - PAD * 2))
+  else if (title) top += textBlock(svg, title, W / 2, PAD, W - PAD * 2) + 6
   let area: Box = { x: PAD, y: top, w: W - PAD * 2, h: H - top - PAD }
 
   // legend: its own strip beside the plot, unless it lies over it
@@ -815,8 +819,10 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     else if (pos === 'l') lb = { x: area.x, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
     else if (pos === 'tr') lb = { x: area.x + area.w - ls.w, y: area.y, w: ls.w, h: ls.h }
     else lb = { x: area.x + area.w - ls.w, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
-    drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
-    if (!m.legend.overlay) {
+    const draw = () => drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
+    if (m.legend.overlay) over.push(draw)
+    else {
+      draw()
       legendBoxes.set(svg, lb)
       if (pos === 't') area = { ...area, y: area.y + ls.h + 6, h: area.h - ls.h - 6 }
       else if (pos === 'b') area = { ...area, h: area.h - ls.h - 6 }
@@ -841,6 +847,7 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
   else if (radar) drawRadar(svg, m, radar, inner ?? area, fontSize)
   else if (surface) drawSurface(svg, m, surface, area, inner, fontSize)
   else drawCartesian(svg, m, area, inner, fontSize)
+  for (const draw of over) draw()
   return svg.toString(W, H, bg)
 }
 

@@ -2147,7 +2147,7 @@ export class DocxDocument {
     for (const rel of this.rels.values()) {
       if (rel.external || !rel.type.endsWith('/chart') || !this.pkg.has(rel.target) || this.charts.has(rel.target)) continue
       // (a chart part that is broken itself costs the document that chart, no more)
-      const read = async () => readSavedChart(await this.pkg.chartXml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), budget })
+      const read = async () => readSavedChart(await this.pkg.chartXml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), left: !(await this.pkg.ofOffice2007()), budget })
       const model = await read().catch((e: Error) => {
         console.warn('[office-engine] chart not read:', e.message)
         return null

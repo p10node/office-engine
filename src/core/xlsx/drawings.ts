@@ -200,7 +200,7 @@ async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: Po
   // a bar chart is drawn with upright columns unless its direction says bars
   if (type?.n.startsWith('bar') && attr(kid(type, 'barDir'), 'val') !== 'bar') chart = 'column'
   const title = desc(kid(root, 'chart'), 'title')
-  const model = await readChart(root, { theme: await chartTheme(wb.pkg, part, wb.theme), date1904: wb.date1904, read: workbookReader(wb, sheet), pivot: pivotReader(wb, sheet), budget }).catch((e: Error) => {
+  const model = await readChart(root, { theme: await chartTheme(wb.pkg, part, wb.theme), date1904: wb.date1904, left: !(await wb.pkg.ofOffice2007()), read: workbookReader(wb, sheet), pivot: pivotReader(wb, sheet), budget }).catch((e: Error) => {
     console.warn('[office-engine] chart not read:', e.message)
     return null
   })

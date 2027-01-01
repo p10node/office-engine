@@ -9,6 +9,7 @@ import type { ChartModel } from '../src/core/xlsx/chart'
 import { niceScale, renderChart } from '../src/core/xlsx/chart-svg'
 import { labelsAt } from '../src/core/xlsx/chart'
 import { textWidth } from '../src/core/diagram/svg'
+import { of2007 } from './office-2007'
 
 const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -53,7 +54,7 @@ async function withChart(plot: string, opts: { hideRow?: number; visOnly?: strin
     '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>',
   )
   files.set('[Content_Types].xml', ct)
-  return rebuildZip(zip, files, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  return of2007(await rebuildZip(zip, files, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))
 }
 
 async function modelOf(book: Blob, engine = new Engine(() => {})): Promise<{ model: ChartModel | undefined; engine: Engine; drawing: SheetDrawing }> {
