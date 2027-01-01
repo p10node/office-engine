@@ -343,11 +343,11 @@ function mixedPage(): string {
   return Array.from({ length: 1 + rnd(3) }, () => pick([line, line, () => `<div>${line()}</div>`, () => `<ul>\n<li>${line()}</li>\n<li>${word()}</li>\n</ul>`, () => `<p>${word()}</p>`])()).join('\n') + '\n'
 }
 
-/** pages with tables whose tags are out of place: text between the cells, cells in no row, forms around rows, and ends left out */
+/** pages with tables whose tags are out of place: text between the cells, cells in no row, forms around rows, ends left out, and ends that end nothing */
 function loosePage(): string {
-  const inl = () => pick([word(), word(), `<b>${word()}</b> ${word()}`, `<i>${word()}</i>`, `${word()} <!--c-->`])
+  const inl = () => pick([word(), word(), `<b>${word()}</b> ${word()}`, `<i>${word()}</i></div>`, `${word()} <!--c-->`])
   const end = (tag: string) => (rnd(3) ? `</${tag}>` : '')
-  const between = () => (rnd(3) ? '' : pick([word(), ` ${word()} `, `<b>${word()}</b>`, `<p>${word()}</p>`, `<font color=red>${word()}`, '<form>', '</form>', '<!--c-->']))
+  const between = () => (rnd(3) ? '' : pick([word(), ` ${word()} `, `<b>${word()}</b>`, `<p>${word()}</p>`, `<font color=red>${word()}`, '</div>', '<form>', '</form>', '<!--c-->']))
   const grid = (): string => {
     const cols = 1 + rnd(3)
     const cell = () => `<td>${pick([inl, inl, () => `<p>${inl()}</p>`])()}${end('td')}`

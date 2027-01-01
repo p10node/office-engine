@@ -53,6 +53,17 @@ const TABLES: [why: string, src: string, reads: string][] = [
   ['every end left out that may be', '<table><caption>c</caption><colgroup><col><thead><tr><th>h<tbody><tr><td>a<td>b<tr><td>c<tfoot><tr><td>d</table>', 'c ¶ [h |  // a | b // c |  // d | ]'],
 ]
 
+const ENDS: [why: string, src: string, reads: string][] = [
+  ['</div> in a cell', '<div align="right"><table><tr><td>a</div>b</td><td>c</td></tr></table>d</div>e', '[ab | c] ¶ d ¶ e'],
+  ['</center> in a cell', '<center><table><tr><td>a</center></td><td>b</td></tr></table>c</center>d', '[a | b] ¶ c ¶ d'],
+  ['</font>, </span> and </b> in a cell', '<font><span><b><table><tr><td>a</font></span></b></td><td>b</td></tr></table>c</b></span></font>', '[a | b] ¶ c'],
+  ['</li> in a cell', '<ul><li>a<table><tr><td>b</li></td><td>c</td></tr></table></ul>', 'a ¶ [b | c]'],
+  ['</tr> in the caption of a table in a cell', '<table><tr><td><table><caption>c</tr></caption><tr><td>a</table></td><td>b</td></tr></table>', '[c ¶ a | b]'],
+  ['</body> and </html> in a cell', '<html><body><table><tr><td>a</body></html></td><td>b</td></tr></table></body></html>', '[a | b]'],
+  ['</tbody> of a <tbody> that is not written, and text behind it', '<table><tr><td>a</td></tbody>one<tr><td>b</td></tr></table>', 'one ¶ [a // b]'],
+  ['</div> in a cell of no table', '<div><td>a</div>b</td>', 'a ¶ b'],
+]
+
 const SOUND: [why: string, src: string, reads: string][] = [
   ['what may be between the rows', '<table>\n<!-- c --><style>b{}</style><script>x</script><input type=hidden name=n><template><tr><td>t</template>\n<col><tr>\n<td>a</td>\n</tr>\n</table>\n', '[a]'],
   ['the ends of cells, rows and parts left out', '<table><caption>c</caption><thead><tr><th>h<tbody><tr><td>a<td>b<tr><td>c<tfoot><tr><td>d</table>', 'c ¶ [h |  // a | b // c |  // d | ]'],
@@ -60,18 +71,27 @@ const SOUND: [why: string, src: string, reads: string][] = [
 ]
 
 describe('tags out of place', () => {
-  for (const [name, cases] of Object.entries({ 'a table': TABLES, 'no change': SOUND }))
+  for (const [name, cases] of Object.entries({ 'a table': TABLES, 'an end tag': ENDS, 'no change': SOUND }))
     for (const [why, src, reads] of cases)
       test(`${name}: ${why}`, async () => {
         const d = await open(src)
         expect(look(d.blocks)).toBe(reads)
-        expect(!!d.client.info.misnested).toBe(cases !== SOUND)
+        expect(!!d.client.info.misnested).toBe(cases !== SOUND && !/of no table/.test(why))
         d.client.destroy()
       })
 
-  const PAGE = '<table>one<td>a</table>'
+  test('an end tag in a cell ends nothing around the table: what follows it is still in there', async () => {
+    const { blocks, client } = await open('<div align="right"><table><tr><td>a</div></td></tr></table>b</div>c')
+    expect(blocks.filter((b) => b.t === 'p').map((b) => [textOf(b), b.ps.align])).toEqual([['b', 'right'], ['c', undefined]])
+    client.destroy()
+    const list = await open('<ul><li>a<ul>b</li><li>c</ul></ul>')
+    expect(list.blocks.map((b) => [textOf(b), b.ilvl])).toContainEqual(['c', 1])
+    list.client.destroy()
+  })
+
+  const PAGE = '<table>one<td>a</div>b</table>'
   test('in a mail, a page saved as one file, Markdown and a page a Word document holds', async () => {
-    const reads = 'one ¶ [a]'
+    const reads = 'one ¶ [ab]'
     expect(await read(`From: a@b.example\nSubject: s\nContent-Type: text/html\n\n${PAGE}`, 'a.eml')).toContain(reads)
     expect(await read(`From: <Saved by X>\nMIME-Version: 1.0\nContent-Type: multipart/related; boundary="=B"; type="text/html"\n\n--=B\nContent-Type: text/html\nContent-Location: http://a.example/\n\n${PAGE}\n--=B--\n`, 'a.mht')).toBe(reads)
     expect(await read(`# t\n\n${PAGE}\n`, 'a.md')).toBe(`t ¶ ${reads}`)
@@ -115,7 +135,7 @@ async function edited(src: string, pa: string, o: number, act: Act): Promise<str
 
 describe('a page with tags out of place, saved', () => {
   test('keeps every byte where nothing is edited', async () => {
-    for (const [, src] of [...TABLES, ...SOUND]) {
+    for (const [, src] of [...TABLES, ...ENDS, ...SOUND]) {
       const d = await open(src)
       const { text, lost } = await saveHtml(src, d.blocks, (t) => docxBodyHtml([t]), new Map(), (t) => d.client.call('text.reread', t, 'a.html') as Promise<any>)
       expect([text, lost]).toEqual([src, []])
@@ -134,6 +154,8 @@ describe('a page with tags out of place, saved', () => {
     expect(await edited(PAGE, '2.0.0.0', 1, type('Z'))).toBe(ordered('one', 'aZ'))
     expect(await edited(PAGE, '1', 3, type('Z'))).toBe(ordered('oneZ', 'a'))
     expect(await edited('<table><p>a<form>b</p><tr><td>c</td></tr></table>', '2.0.0.0', 1, type('Z'))).toBe('<p>a<form>b</p><table><tr><td>cZ</td></tr></table>')
+    // (an end tag that ends nothing in the table would end something behind it)
+    expect(await edited('<div>\n<table><b>one</div></b><tr><td>a</td></tr></table>\nb</div>c', '1.0.0.0', 1, type('Z'))).toBe('<div>\n<b>one</b><table><tr><td>aZ</td></tr></table>\nb</div>c')
   })
 
   test('has the end of a table that only another one ended, where something is put behind it', async () => {

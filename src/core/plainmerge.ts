@@ -2123,14 +2123,15 @@ function reached(src: string, tables: Map<LElement, Loose>, splices: Splice[]): 
  * follow each other as what they show does.
  */
 function ordered(file: File, tables: Map<LElement, Loose>, away: boolean): string {
-  const { src } = file
+  const { src, root } = file
   const w = new Writer(file)
   type Out = (string | Out)[]
   const flat = (o: Out): string => o.map((x) => (typeof x === 'string' ? x : flat(x))).join('')
   const all: Out = []
   let out = all
-  /** the places where something begins or ends */
-  const cuts: { at: number; from: number; ends: boolean; then: () => void }[] = []
+  /** the places where something begins or ends; `to`: what of the source from there on goes */
+  const cuts: { at: number; from: number; ends: boolean; then?: () => void; to?: number }[] = []
+  const strays = root.strays ?? []
   const ended = new Set<LElement>()
   /** writes the end tags that the node, and what it ends with, does not have */
   const end = (n: LNode | undefined, away = false) => {
@@ -2154,6 +2155,8 @@ function ordered(file: File, tables: Map<LElement, Loose>, away: boolean): strin
         if (at[k] < table.from) continue
         let around = out
         cuts.push({ at: at[k], from: at[k], ends: false, then: () => void ([around, out] = [out, before]) }, { at: at[k + 1], from: at[k], ends: true, then: () => void (out = around) })
+        // (an end tag that ends nothing in the table would end something outside of it)
+        for (let n = 2 * atLeast(strays.length / 2, (i) => strays[2 * i] >= at[k]); strays[n] < at[k + 1]; n += 2) cuts.push({ at: strays[n], from: strays[n], ends: false, to: strays[n + 1] })
       }
     }
   }
@@ -2162,8 +2165,8 @@ function ordered(file: File, tables: Map<LElement, Loose>, away: boolean): strin
   let at = 0
   for (const x of cuts) {
     out.push(src.slice(at, x.at))
-    at = x.at
-    x.then()
+    at = Math.max(at, x.to ?? x.at)
+    x.then?.()
   }
   out.push(src.slice(at))
   return flat(all)

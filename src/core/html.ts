@@ -1498,6 +1498,8 @@ export interface LElement extends HElement {
   unshown?: true
   /** of the root: tags of the page are out of place, and it was read as another page before revision 165 of the operations (see `MISNESTED_REV`) */
   misnested?: true
+  /** of the root: where the end tags are that end nothing ([from, to, from, to…]) */
+  strays?: number[]
 }
 export interface LText extends HNode {
   nodeType: 3
@@ -1534,6 +1536,11 @@ for (const tag of IN_ROW) TABLE_PART.set(tag, { like: IN_ROW, within: ['TR', ...
 const HOLDS_TEXT = ['TD', 'TH', 'CAPTION', 'TEMPLATE']
 const AMONG_PARTS = new Set(['STYLE', 'SCRIPT', 'TEMPLATE', 'FORM'])
 const HOLDS_PARTS = new Set(['TABLE', ...SECTIONS, 'TR'])
+/** what an end tag does not reach out of: a table and its cells, where one is open (cells outside of any are none), and of an item of a list the list */
+const scopeOf = (tag: string, inTable: boolean): string[] =>
+  tag === 'TEMPLATE' ? [] : tag === 'LI' ? (inTable ? ITEM_SCOPE : ['UL', 'OL']) : !inTable ? [] : tag === 'TABLE' || TABLE_PART.has(tag) ? TABLE_ROOT : END_SCOPE
+const END_SCOPE = ['TABLE', ...HOLDS_TEXT]
+const ITEM_SCOPE = [...END_SCOPE, 'UL', 'OL']
 
 /** HTML 4 Latin-1 entities, U+00A0 to U+00FF */
 const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));?/g
@@ -1717,6 +1724,8 @@ export function parseHtml(html: string, file = false): LElement {
     return el
   }
   const n = html.length
+  /** where the end tags begin that end the page: nothing is behind them, so they end whatever is open */
+  const foot = n - (/(?:<\/(?:body|html)\s*>\s*)+$/i.exec(html.slice(-99))?.[0].length ?? 0)
   let i = html.charCodeAt(0) === 0xfeff ? 1 : 0
   while (i < n) {
     const lt = html.indexOf('<', i)
@@ -1759,10 +1768,17 @@ export function parseHtml(html: string, file = false): LElement {
     i = Math.min(j + 1, n)
     if (end) {
       tagEnd = i
-      const k = nearest([tag], [])
+      // (an end tag in a cell ends nothing outside of the table: `<div><table><tr><td>a</div>b` has the `b` in the cell)
+      const scope = tagAt < foot ? scopeOf(tag, tables > 0) : []
+      const k = nearest([tag], scope)
       const el = stack[k]
-      if (!k) continue
-      if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
+      if (!k) {
+        // (rows right in a table are in a `<tbody>` that a browser makes: its end tag ends the last one)
+        const row = tag === 'TBODY' ? nearest(['TR'], TABLE_ROOT) : 0
+        if (row && stack[row - 1].tagName === 'TABLE') popTo(row)
+        if (row || (scope.length && nearest([tag], []))) root.misnested = true
+        ;(root.strays ??= []).push(tagAt, tagEnd)
+      } else if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
       else {
         popTo(k + 1)
         if (!closed.has(el)) [el.innerEnd, el.to] = [tagAt, tagEnd]
