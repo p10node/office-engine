@@ -207,16 +207,44 @@ export function replacedAlike(a: string, b: string, head: number, tail: number):
 }
 
 /**
+ * `runsText` of several states of a paragraph, to compare them: an object is a character of its own there, the same one
+ * in all of them, told by the run of the file it comes from and the picture it shows (not by its size or its look, which
+ * another may have changed), or by what it shows if it comes from none. By `runsText` the mark a field begins with, its
+ * instruction and a picture in it are one text: an undo that took the one for the other put the picture in a second time
+ * and left the field without its beginning.
+ */
+function textsApart(...states: RRun[][]): string[] {
+  const texts = states.map(runsText)
+  if (!texts.some((t) => t.includes('\uFFFC'))) return texts
+  const taken = new Set(texts.flatMap((t) => t.match(/[\uE000-\uF8FF]/g) ?? []))
+  const chars = new Map<string, string>()
+  let code = 0xe000
+  const own = (r: RRun) => {
+    const { target, away, math } = r as RRun & { target?: string; away?: string; math?: { tex: string } }
+    // (the text of a pasted formula is another once the worker has written it, its TeX stays)
+    const key = JSON.stringify([r.t, r.src, r.fc, target, away, r.src ? '' : math ? math.tex : r.text])
+    let c = chars.get(key)
+    if (c === undefined) {
+      while (taken.has(String.fromCharCode(code))) code++
+      // (a letter for private use that the texts do not have. Of more objects than there are such, the rest are alike)
+      chars.set(key, (c = code > 0xf8ff ? '\uFFFC' : String.fromCharCode(code++)))
+    }
+    return c
+  }
+  return states.map((runs) => runs.map((r) => (r.t === 'text' ? r.text : own(r))).join(''))
+}
+
+/**
  * The change of text `from` → `to` made in `cur`, which is `from` with someone else's change in it: what `to` replaced
  * is replaced in `cur` where it stands now, their text left as it is. `at`: where the replaced text ends in the result.
  * Null when the two changes are of the same characters, or when `from` → `to` changed no text (a look only): the change
  * cannot be told from theirs then.
  */
 export function rebaseRuns<R extends RRun>(cur: R[], from: R[], to: R[]): { runs: R[]; at: number } | null {
-  const base = runsText(from)
-  const mine = textDiff(base, runsText(to))
+  const [now, base, target] = textsApart(cur, from, to)
+  const mine = textDiff(base, target)
   if (!mine) return null
-  const theirs = textDiff(base, runsText(cur))
+  const theirs = textDiff(base, now)
   let at = mine.at
   if (theirs) {
     if (theirs.at + theirs.del <= mine.at) at = mine.at - theirs.del + theirs.ins
@@ -316,9 +344,8 @@ export function textDiffs(a: string, b: string, unit = /[\p{L}\p{M}\p{N}]+|[^]/g
  * the result: what was replaced of `cur`. Null when nothing can be told apart from theirs.
  */
 export function rebaseCuts<R extends RRun>(cur: R[], from: R[], to: R[], cuts: [number, number, number][]): { runs: R[]; at: number; cuts: [number, number, number][] } | null {
-  const base = runsText(from)
-  const target = runsText(to)
-  const theirs = textDiffs(base, runsText(cur))
+  const [now, base, target] = textsApart(cur, from, to)
+  const theirs = textDiffs(base, now)
   // (those behind which the cut looked at is, and how much longer they made the text)
   let [k, by] = [0, 0]
   const done: { at: number; del: number; from: number; ins: number }[] = []
