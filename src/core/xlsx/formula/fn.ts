@@ -51,6 +51,8 @@ export interface Ev {
   readonly provider: CellProvider
   /** calls a function value (a LAMBDA, a function named as an argument) with values; an error when it is not one */
   invoke(f: Val, args: (Val | undefined)[]): Val
+  /** the same, for a function that calls one by itself, not by `Calling`: GROUPBY and PIVOTBY */
+  within(f: LambdaV, args: (Val | undefined)[]): Val
   /** LET(name, value, …, result) */
   letIn(args: Ast[], top: boolean): Val
   /** LAMBDA(parameter, …, body) */
@@ -70,6 +72,13 @@ export interface Ev {
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
 export type LazyFn = (args: Ast[], ev: Ev, top: boolean) => Val
+/** a function that calls a function value for each of many: it gives out one call after the other, and is given what each gives */
+export type Calling = (args: Val[], ev: Ev) => Generator<Call, Val, Val>
+/** a function value, and what it is called with */
+export interface Call {
+  f: Val
+  args: (Val | undefined)[]
+}
 
 export type FnDef =
   /**
@@ -77,7 +86,7 @@ export type FnDef =
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
    * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value; `omittedAsTrue`: where it is TRUE.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAsTrue?: readonly number[] }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAsTrue?: readonly number[]; calling?: Calling }
   /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
   | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
 
@@ -148,6 +157,17 @@ export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value, om
 export function A(min: number, max: number, fn: EagerFn, omittedAsTrue?: readonly number[]): FnDef {
   const single = (fn as Lifted).single
   return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single, omittedAsTrue } : { kind: 'eager', min, max, scalarArgs: false, fn, omittedAsTrue }
+}
+
+/** Function that calls a function value for each of many. */
+export function C(min: number, max: number, calling: Calling): FnDef {
+  const fn: EagerFn = (args, ev) => {
+    const calls = calling(args, ev)
+    let next = calls.next()
+    while (!next.done) next = calls.next(ev.invoke(next.value.f, next.value.args))
+    return next.value
+  }
+  return { ...A(min, max, fn), calling } as FnDef
 }
 
 /** `fn`, whose first `n` arguments are ranges: one that is itself an error (the cells were deleted) is its result, not an array of one error */

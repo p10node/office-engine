@@ -1,5 +1,5 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
-import { A, guard, INF, L, nums, ofRanges, total as sum, type Ev, type FnDef } from './fn'
+import { A, C, guard, INF, L, nums, ofRanges, total as sum, type Call, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, whole, type Val } from './values'
 
@@ -329,24 +329,28 @@ function line(src: Val, d: Grid, i: number, row: boolean): Val {
   return new ArrayV(row ? [d[i]] : d.map((r) => [r[i]]))
 }
 
-function map(a: Val[], ev: Ev): Val {
+/** an array of h × w, each of its values what `f` gives with the arguments `args` says */
+function* made(h: number, w: number, f: LambdaV, args: (i: number, j: number) => Val[], ev: Ev): Generator<Call, Val, Val> {
+  const res: Grid = []
+  for (let i = 0; i < h; i++) {
+    const row: Value[] = []
+    for (let j = 0; j < w; j++) row.push(cellOf(yield { f, args: args(i, j) }, ev))
+    res.push(row)
+  }
+  return out(res)
+}
+
+function map(a: Val[], ev: Ev) {
   const f = fn(a[a.length - 1])
   const srcs = a.slice(0, -1)
   const ds = srcs.map((x) => grid(x, ev))
   const h = Math.max(...ds.map((d) => d.length))
   const w = Math.max(...ds.map((d) => d[0].length))
-  return out(
-    Array.from({ length: h }, (_, i) =>
-      Array.from({ length: w }, (_, j) => {
-        // (arrays of different sizes: #N/A where one has no value)
-        const args = ds.map((d, k): Val => (i < d.length && j < d[0].length ? item(srcs[k], d, i, j) : ERR.NA))
-        return cellOf(ev.invoke(f, args), ev)
-      }),
-    ),
-  )
+  // (arrays of different sizes: #N/A where one has no value)
+  return made(h, w, f, (i, j) => ds.map((d, k): Val => (i < d.length && j < d[0].length ? item(srcs[k], d, i, j) : ERR.NA)), ev)
 }
 
-function reduce(a: Val[], ev: Ev, scan: boolean): Val {
+function* reduce(a: Val[], ev: Ev, scan: boolean): Generator<Call, Val, Val> {
   const f = fn(a[2])
   const d = grid(a[1], ev)
   let acc: Val | undefined = a[0] === null ? undefined : a[0]
@@ -356,7 +360,7 @@ function reduce(a: Val[], ev: Ev, scan: boolean): Val {
     for (let j = 0; j < d[0].length; j++) {
       const x = item(a[1], d, i, j)
       // without a start, the first value is the start
-      acc = acc === undefined ? (x instanceof RangeV ? ev.cell(x.sheet, x.r0, x.c0) : x) : ev.invoke(f, [acc, x])
+      acc = acc === undefined ? (x instanceof RangeV ? ev.cell(x.sheet, x.r0, x.c0) : x) : yield { f, args: [acc, x] }
       if (scan) row.push(cellOf(acc, ev))
     }
     res.push(row)
@@ -365,12 +369,11 @@ function reduce(a: Val[], ev: Ev, scan: boolean): Val {
   return acc === undefined ? ERR.CALC : acc
 }
 
-function byLine(a: Val[], ev: Ev, rows: boolean): Val {
+function byLine(a: Val[], ev: Ev, rows: boolean) {
   const f = fn(a[1])
   const d = grid(a[0], ev)
   const n = rows ? d.length : d[0].length
-  const res = Array.from({ length: n }, (_, i) => cellOf(ev.invoke(f, [line(a[0], d, i, rows)]), ev))
-  return out(rows ? res.map((v) => [v]) : [res])
+  return made(rows ? n : 1, rows ? 1 : n, f, (i, j) => [line(a[0], d, rows ? i : j, rows)], ev)
 }
 
 // ---------------------------------------------------------------- matrices
@@ -475,7 +478,7 @@ function works(v: Val): Work {
 }
 
 /** the aggregate a function value gives of the values of a group (and of those it is a part of, for one that takes both: PERCENTOF) */
-const aggregate = (f: LambdaV, ev: Ev, vals: ArrayV, all: () => ArrayV): Value => cellOf(ev.invoke(f, f.min === 2 ? [vals, all()] : [vals]), ev)
+const aggregate = (f: LambdaV, ev: Ev, vals: ArrayV, all: () => ArrayV): Value => cellOf(ev.within(f, f.min === 2 ? [vals, all()] : [vals]), ev)
 
 /** a row or a column of the result: the rows of the data with the fields `key` in common, all of them at first (no key) */
 interface Group {
@@ -848,18 +851,18 @@ export const ARRAY: Record<string, FnDef> = {
   GROUPBY: A(3, 8, ofRanges(2, groupBy)),
   PIVOTBY: A(4, 11, ofRanges(3, pivotBy)),
 
-  MAP: A(2, INF, map),
-  REDUCE: A(3, 3, (a, ev) => reduce(a, ev, false)),
-  SCAN: A(3, 3, (a, ev) => reduce(a, ev, true)),
-  BYROW: A(2, 2, (a, ev) => byLine(a, ev, true)),
-  BYCOL: A(2, 2, (a, ev) => byLine(a, ev, false)),
-  MAKEARRAY: A(3, 3, (a, ev) => {
+  MAP: C(2, INF, map),
+  REDUCE: C(3, 3, (a, ev) => reduce(a, ev, false)),
+  SCAN: C(3, 3, (a, ev) => reduce(a, ev, true)),
+  BYROW: C(2, 2, (a, ev) => byLine(a, ev, true)),
+  BYCOL: C(2, 2, (a, ev) => byLine(a, ev, false)),
+  MAKEARRAY: C(3, 3, (a, ev) => {
     const h = cut(a, 0, ev, 0)
     const w = cut(a, 1, ev, 0)
     const f = fn(a[2])
     if (h < 1 || w < 1) throw ERR.VALUE
     sized(h, w)
-    return out(Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => cellOf(ev.invoke(f, [i + 1, j + 1]), ev))))
+    return made(h, w, f, (i, j) => [i + 1, j + 1], ev)
   }),
 
   MMULT: A(2, 2, (a, ev) => {

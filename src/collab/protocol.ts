@@ -486,8 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: a LAMBDA that calls itself is computed up to 1,000 calls deep: a copy of before gives #NUM! past 192 (#NAME?
+ *   where it has a name). So are formulas that read one another with many functions in each, and one of more than some
+ *   hundred operators: in the worker of a copy of before the stack runs out (#VALUE!, #NUM!)
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

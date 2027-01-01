@@ -1,6 +1,6 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
 import { getDate1904, getDayFirst, hasOrder, setDate1904, setDayFirst, setThisYear, writtenOrder, type DayFirst } from './dates'
-import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
+import { eachRef, guard, pick, type Calling, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
@@ -48,10 +48,75 @@ const local = (name: string) => name.toLowerCase().replace(/^_xlpm\./, '')
  */
 const MAX_STEPS = 10_000_000
 
-/** function values calling one another, nested: past this many the result is #NUM! (a LAMBDA that calls itself without end) */
-const MAX_CALLS = 192
+/**
+ * Function values calling one another, nested: past this many the result is #NUM! (a LAMBDA that calls itself without
+ * end). Excel computes 400, and not 1000.
+ */
+const MAX_CALLS = 1000
+/**
+ * From this depth on a call is three steps, as one off the stack takes about three times as long. (Not by whether it is
+ * off the stack: that depends on the cells that wait for this one, and what a formula gives must not.)
+ */
+const FAR = 32
+/**
+ * So deep, a formula has this many steps left: half a million calls for one that is meant to go so deep, and a function
+ * that calls itself twice at each level is soon done.
+ */
+const DEEP = 192
+const DEEP_STEPS = 1_500_000
+/** The calls that wait, so deep, keep this many values of arrays at most: each has those it is not done with. */
+const MAX_KEPT = 20_000_000
+/** Names defined by names: the same. */
+const MAX_NAMES = 192
+/**
+ * GROUPBY and PIVOTBY, each in the function of another (in a LAMBDA that calls itself): the same. They call it by
+ * themselves, on the stack.
+ */
+const MAX_INNER = 16
+/** lists of turns (see `Evaluator.inTurn`), each in one of another: one for each of those, and the first */
+const MAX_TURNS = MAX_INNER + 1
+/** an argument left out that a name hands on, among what is kept of a turn */
+const LEFT = new FormulaError('#NULL!')
+
+/**
+ * Parts of formulas being evaluated inside one another, in all the formulas open: each takes up to 1.4 KB of the stack
+ * of the machine (0.6 KB once the code is warm). How large that is no program can ask: in a worker of Chromium 500 KB.
+ */
+let deep = 0
+/** with so many, a LAMBDA is called off that stack (see `Evaluator.inTurn`) */
+const ROOM = 100
+/** and with so many, no other formula is begun (see `Calc.settle`): one that such a LAMBDA reads still is */
+export const crowded = () => deep >= ROOM + 50
+
+/** What the calls, functions and names in the body of a turn gave so far, by where they are in it: each is set once */
+class Kept extends Map<object, Val> {
+  /** how many values the arrays among them have */
+  cells = 0
+  override set(at: object, v: Val): this {
+    if (v instanceof ArrayV) this.cells += v.h * v.w
+    return super.set(at, v)
+  }
+  override delete(at: object): boolean {
+    const v = this.get(at)
+    if (v instanceof ArrayV) this.cells -= v.h * v.w
+    return super.delete(at)
+  }
+}
+
+/** A call that has its turn: see `Evaluator.inTurn`. Thrown, it is what the turn of another comes to. */
+class Turn {
+  constructor(
+    /** goes on, with what the call it came to gave */
+    readonly go: (got: Val) => Val,
+    /** where the turn it was thrown in keeps what it gives: the arguments of the call */
+    readonly at?: Ast[],
+    /** of a call of a function value */
+    readonly kept?: Kept,
+  ) {}
+}
 
 type Operand = Value | Value[][]
+type Operation = Extract<Ast, { type: 'binary' }>
 
 function map1(v: Operand, f: (x: Value) => Value): Val {
   return Array.isArray(v) ? new ArrayV(v.map((row) => row.map(f))) : f(v)
@@ -109,7 +174,14 @@ export class Evaluator implements Ev {
   /** the INDIRECTs that take a constant list whole in the older language: looked for when one is given an array */
   private lists: ReadonlySet<Ast[]> | undefined
   private calls = 0
+  private names = 0
+  private inner = 0
+  private turns = 0
   private steps = 0
+  /** of the turn being had (see `inTurn`) */
+  private kept: Kept | undefined
+  /** how many values of arrays the turns below it keep */
+  private held = 0
 
   private record: ListRecord | undefined
 
@@ -167,7 +239,13 @@ export class Evaluator implements Ev {
   evaluate(ast: Ast, top: boolean): Val {
     this.left = ast.type === 'missing'
     const { still, left } = this.record ?? {}
-    if (!still?.has(ast)) return this.evaluated(ast, top)
+    if (!still?.has(ast)) {
+      // (one that an error ends is taken off where the error is caught)
+      deep++
+      const v = this.evaluated(ast, top)
+      deep--
+      return v
+    }
     let v = still.get(ast)
     if (v !== undefined) this.left = left!.has(ast)
     else {
@@ -190,9 +268,9 @@ export class Evaluator implements Ev {
       case 'value':
         return ast.value
       case 'name':
-        return this.named(ast.name, ast.sheet, top)
+        return this.named(ast, top)
       case 'invoke':
-        return this.invoke(this.evaluate(ast.fn, false), this.args(ast.args))
+        return this.calling(this.evaluate(ast.fn, false), ast.args)
       case 'array':
         return new ArrayV(ast.rows)
       case 'ref':
@@ -223,6 +301,7 @@ export class Evaluator implements Ev {
           return n instanceof FormulaError ? n : n / 100
         })
       case 'binary': {
+        if (ast.left.type === 'binary') return this.chain(ast, top)
         const l = this.value(this.evaluate(ast.left, top), top)
         const r = this.value(this.evaluate(ast.right, top), top)
         const op = ast.op
@@ -231,6 +310,21 @@ export class Evaluator implements Ev {
       case 'call':
         return this.call(ast.name, ast.args, top)
     }
+  }
+
+  /** `a+b+c…`, a tree that leans to the left: from its first part on, so that a long one does not nest */
+  private chain(ast: Operation, top: boolean): Val {
+    const rest = [ast]
+    let first = ast.left
+    for (; first.type === 'binary' && !this.record?.still.has(first); first = first.left) rest.push(first)
+    let v = this.evaluate(first, top)
+    for (let at = rest.pop(); at; at = rest.pop()) {
+      const { op, last } = at
+      const l = this.value(v, top)
+      const r = this.value(this.evaluate(at.right, top), top)
+      v = map2(l, r, (a, b) => binop(op, a, b, last))
+    }
+    return v
   }
 
   /** the values of the arguments of a function value (one left out is undefined) */
@@ -246,14 +340,13 @@ export class Evaluator implements Ev {
 
   /** evaluates outside the names of LET / LAMBDA in reach: a defined name does not see those of the formula using it */
   private apart<T>(f: () => T): T {
-    const saved = this.scope
+    if (this.names >= MAX_NAMES) this.runaway()
+    if (this.names >= MAX_NAMES || ++this.steps > MAX_STEPS) throw ERR.NUM
+    const { scope, kept } = this
+    const at = deep
+    this.names++
     this.scope = undefined
-    if (++this.calls > MAX_CALLS || ++this.steps > MAX_STEPS) {
-      if (this.calls > MAX_CALLS) this.runaway()
-      this.calls--
-      this.scope = saved
-      throw ERR.NUM
-    }
+    this.kept = undefined
     // (Excel works on arrays in a definition, whatever the formula naming it is: see `intersects`)
     const legacy = this.legacy
     this.legacy = false
@@ -261,8 +354,10 @@ export class Evaluator implements Ev {
       return f()
     } finally {
       this.legacy = legacy
-      this.calls--
-      this.scope = saved
+      this.names--
+      this.scope = scope
+      this.kept = kept
+      deep = at
     }
   }
 
@@ -286,7 +381,8 @@ export class Evaluator implements Ev {
   }
 
   /** a name: of LET / LAMBDA, a structured reference, a defined name, a table, or a function named as a value */
-  private named(name: string, sheet: string | undefined, top: boolean): Val {
+  private named(ast: Extract<Ast, { type: 'name' }>, top: boolean): Val {
+    const { name, sheet } = ast
     if (sheet === undefined) {
       const s = this.bound(name)
       if (s) return s.value === undefined ? null : s.value
@@ -301,7 +397,7 @@ export class Evaluator implements Ev {
       return new RangeV(rows.sheet, rows.r0 + i, rows.c0 + col, rows.r0 + i, rows.c0 + col)
     }
     const def = this.definition(name, sheet)
-    if (def) return guard(() => this.apart(() => this.defined(def, top)))
+    if (def) return this.once(ast, () => guard(() => this.apart(() => this.defined(def, top))))
     if (sheet === undefined || sheet === THIS_BOOK) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
       if (tb) return new RangeV(tb.sheet, tb.r0 + tb.headers, tb.c0, Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), tb.c1)
@@ -422,27 +518,163 @@ export class Evaluator implements Ev {
    * The calls went as deep as they may: a function that calls itself without end. What is left of the evaluation
    * gets few calls more (every level of it may be calling itself again and again: 2^depth calls).
    */
-  private runaway() {
-    this.steps = Math.max(this.steps, MAX_STEPS - 10_000)
+  private runaway(left = 10_000) {
+    this.steps = Math.max(this.steps, MAX_STEPS - left)
+  }
+
+  /** whether one call more is too many */
+  private full(): boolean {
+    const deepest = this.calls >= MAX_CALLS || (this.calls >= DEEP && this.held > MAX_KEPT)
+    if (this.calls >= DEEP) this.runaway(deepest ? undefined : DEEP_STEPS)
+    return deepest || (this.steps += this.calls >= FAR ? 3 : 1) > MAX_STEPS
   }
 
   invoke(f: Val, args: (Val | undefined)[]): Val {
     if (!(f instanceof LambdaV)) return f instanceof FormulaError ? f : ERR.VALUE
-    if (this.calls >= MAX_CALLS) {
-      this.runaway()
-      return ERR.NUM
-    }
-    if (++this.steps > MAX_STEPS) return ERR.NUM
+    if (this.full()) return ERR.NUM
+    if (deep >= ROOM && f.name === undefined) return this.inTurn(f, args)
+    const at = deep
     this.calls++
     try {
       return f.fn(args)
     } catch (e) {
-      if (e instanceof FormulaError) return e
-      // (the stack of the machine ran out before the count did)
-      if (e instanceof RangeError) return ERR.NUM
-      throw e
+      return ended(e)
     } finally {
       this.calls--
+      deep = at
+    }
+  }
+
+  /** the same, for a function that waits for it on the stack */
+  within(f: LambdaV, args: (Val | undefined)[]): Val {
+    if (f.name !== undefined) return this.invoke(f, args)
+    if (this.inner >= MAX_INNER) {
+      this.runaway()
+      return ERR.NUM
+    }
+    this.inner++
+    try {
+      return this.invoke(f, args)
+    } finally {
+      this.inner--
+    }
+  }
+
+  /** a call written in the formula: in a turn, it is waited for */
+  private calling(f: Val, args: Ast[]): Val {
+    const { kept } = this
+    if (!kept || !(f instanceof LambdaV)) return this.invoke(f, this.args(args))
+    if (f.name !== undefined) return this.once(args, () => this.byName(f, args))
+    const had = kept.get(args)
+    if (had !== undefined) return had
+    const vals = this.args(args)
+    throw this.turn(() => f.fn(vals), args, new Kept())
+  }
+
+  /** the same of a function of the engine, given as a value (`LET(f,MAP,f(…))`) */
+  private byName(f: LambdaV, args: Ast[]): Val {
+    const vals = this.args(args)
+    const def = FUNCTIONS[f.name!]
+    if (def.kind === 'eager' && def.calling && args.length >= def.min && args.length <= def.max) throw this.turnOf(def.calling, vals.map((v) => v ?? null), args, new Kept())
+    const v = this.invoke(f, vals)
+    for (const x of args) this.drop(x, this.kept!)
+    return v
+  }
+
+  /** the turn of what is written here: dates in it are read as they are here */
+  private turn(go: (got: Val) => Val, at?: Ast[], kept?: Kept): Turn {
+    const { own } = this
+    const order = getDayFirst()
+    return new Turn((got) => this.reading(own, order, () => go(got)), at, kept)
+  }
+
+  /** the turn of a function that calls a function value for each of many (`kept`: it is called as one is) */
+  private turnOf(calling: Calling, vals: Val[], at: Ast[], kept?: Kept): Turn {
+    let calls: ReturnType<Calling> | undefined
+    return this.turn((got) => {
+      calls ??= calling(vals, this)
+      const next = calls.next(got)
+      if (next.done) return next.value
+      const { f, args } = next.value
+      throw this.turn(() => (f as LambdaV).fn(args), undefined, new Kept())
+    }, at, kept)
+  }
+
+  /** what was kept of the arguments of a call that is done: its own result is kept now */
+  private drop(a: Ast, kept: Kept): void {
+    if (a.type === 'name') return void kept.delete(a)
+    for (const v of Object.values(a)) {
+      if (!v || typeof v !== 'object') continue
+      if (Array.isArray(v)) {
+        if (!kept.delete(v)) for (const x of v) if (x && typeof x === 'object' && 'type' in x) this.drop(x as Ast, kept)
+      } else if ('type' in v) this.drop(v as Ast, kept)
+    }
+  }
+
+  /** what `f` gives; in a turn that began again, what it gave before */
+  private once(at: object, f: () => Val): Val {
+    const { kept } = this
+    if (!kept) return f()
+    let v = kept.get(at)
+    if (v === undefined) kept.set(at, (v = f()) === null && this.left ? LEFT : v)
+    else if ((this.left = v === LEFT)) v = null
+    return v as Val
+  }
+
+  /**
+   * A call of a LAMBDA there is no room for on the stack of the machine. The calls it comes to have their turns in a
+   * list, one at a time: a body that waits for one is left, and begun again when it is there, with all that was worked
+   * out in it before. So one that calls itself takes as much of the stack at the last level as at the first (the way
+   * `Calc.settle` computes a chain of formulas).
+   */
+  private inTurn(f: LambdaV, args: (Val | undefined)[]): Val {
+    if (this.turns >= MAX_TURNS) {
+      this.runaway()
+      return ERR.NUM
+    }
+    const { kept, calls, held, legacy } = this
+    const at = deep
+    this.legacy = false
+    const open = [this.turn(() => f.fn(args), undefined, new Kept())]
+    this.turns++
+    this.calls++
+    try {
+      for (let got: Val = null; ; ) {
+        const turn = open[open.length - 1]
+        this.kept = turn.kept
+        try {
+          got = turn.go(got)
+        } catch (e) {
+          deep = at
+          if (e instanceof Turn) {
+            // (a call of a function value: one too many is an error)
+            if (!e.kept || !this.full()) {
+              open.push(e)
+              this.held += turn.kept?.cells ?? 0
+              if (e.kept) this.calls++
+            } else if (e.at) turn.kept!.set(e.at, ERR.NUM)
+            else got = ERR.NUM
+            continue
+          }
+          got = ended(e)
+        }
+        open.pop()
+        if (turn.kept) this.calls--
+        if (!open.length) return got
+        const waited = open[open.length - 1].kept
+        this.held -= waited?.cells ?? 0
+        if (turn.at && waited) {
+          for (const x of turn.at) this.drop(x, waited)
+          waited.set(turn.at, got)
+        }
+      }
+    } finally {
+      this.turns--
+      this.legacy = legacy
+      this.calls = calls
+      this.held = held
+      this.kept = kept
+      deep = at
     }
   }
 
@@ -603,14 +835,17 @@ export class Evaluator implements Ev {
     // a name of LET / LAMBDA called as a function comes before a function of that name
     if (this.scope) {
       const s = this.bound(name)
-      if (s) return this.invoke(s.value === undefined ? null : s.value, this.args(args))
+      if (s) return this.calling(s.value === undefined ? null : s.value, args)
     }
     if (!Object.hasOwn(FUNCTIONS, name)) {
       // a defined name that is a LAMBDA
       const def = this.provider.name?.(name, this.sheet, false, this.r, this.c)
       if (def) {
+        // (a call that is done does not ask for the name again)
+        const had = this.kept?.get(args)
+        if (had !== undefined) return had
         const f = guard(() => this.apart(() => this.defined(def, false)))
-        if (f instanceof LambdaV) return this.invoke(f, this.args(args))
+        if (f instanceof LambdaV) return this.calling(f, args)
       }
       // only what a file writes as a function of no program (`_xludf.`, Google's `__xludf.`) is known to have no answer
       return this.unknown(name.startsWith('__XLUDF.') || !!this.ctx.written?.toUpperCase().includes(`_XLUDF.${name}(`))
@@ -620,13 +855,20 @@ export class Evaluator implements Ev {
     if (def.kind === 'lazy') {
       // (IF and the like do not hand down the work on arrays of what they are in: see `spills`)
       const arrays = this.arrays
+      const at = deep
       this.arrays = 0
       try {
         return guard(() => def.fn(args, this, top))
       } finally {
+        deep = at
         this.arrays = arrays
         if (!GIVES_LEFT.has(name)) this.left = false
       }
+    }
+    const had = this.kept?.get(args)
+    if (had !== undefined) {
+      this.left = false
+      return had
     }
     let refs = false
     const vals = args.map((a, i) => {
@@ -645,6 +887,11 @@ export class Evaluator implements Ev {
     })
     const list = name === 'INDIRECT' && vals[0] instanceof ArrayV && this.intersects() && this.constantList(args) ? 1 : 0
     this.arrays += list
+    if (this.kept && def.calling && !refs) {
+      // (it reads all of its ranges whatever it gives)
+      if (this.provider.ask) this.askRest(name, def, vals, top)
+      throw this.turnOf(def.calling, vals, args)
+    }
     let out: Val
     try {
       out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
@@ -653,6 +900,10 @@ export class Evaluator implements Ev {
     }
     this.left = false
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
+    if (this.kept) {
+      for (const x of args) this.drop(x, this.kept)
+      this.kept.set(args, out)
+    }
     return out
   }
 
@@ -673,11 +924,16 @@ export class Evaluator implements Ev {
     if (ev.isStill(f.ast)) record.still.set(f.ast, undefined)
     const value = () => ev.reading(own, () => !!own(), () => ev.scalar(ev.evaluate(f.ast, f.legacy)))
     ev.calls = this.calls
+    ev.names = this.names
+    ev.inner = this.inner
+    ev.turns = this.turns
     return (i) => {
+      const at = deep
       record.i = i
       // (the steps are those of the whole function: past them its result is #NUM!, not that of the records so far)
       ev.steps = this.steps
       const v = guard(value)
+      deep = at
       this.steps = ev.steps
       if (this.steps > MAX_STEPS) throw ERR.NUM
       return v
@@ -853,6 +1109,13 @@ export class Evaluator implements Ev {
     if (v instanceof LambdaV) return ERR.CALC
     return v
   }
+}
+
+/** what a call gives that an error ended; #NUM! where the stack of the machine ran out all the same */
+function ended(e: unknown): Val {
+  if (e instanceof FormulaError) return e
+  if (e instanceof RangeError) return ERR.NUM
+  throw e
 }
 
 /** the functions that only look at where a reference is, or pick cells of it */
@@ -1046,7 +1309,11 @@ function datesBefore(): () => void {
   const system = getDate1904()
   const order = setDayFirst(false)
   const year = setThisYear(() => new Date().getFullYear())
+  const at = deep
+  // (what computes it and asks for it, too)
+  deep += 3
   return () => {
+    deep = at
     setDate1904(system)
     setDayFirst(order)
     setThisYear(year)
