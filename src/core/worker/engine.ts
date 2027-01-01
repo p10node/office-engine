@@ -302,6 +302,7 @@ export class Engine {
         const read = await withChunks(pkg, main.path)
         this.pkg = pkg = read.pkg
         if (read.notes.length) this.notice = [this.notice, ...read.notes].filter(Boolean).join('\n')
+        if (read.misnested) res.misnested = true
       }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown

@@ -170,6 +170,8 @@ export interface OpenResult {
   itemHeads?: true
   /** a Markdown file that begins with a rule (`---`), whose text down to the next one was front matter, not shown, before revision 164 (see `MARKDOWN_RULE_REV`) */
   firstRule?: true
+  /** an HTML file, a Markdown file with HTML in it or a document with a page embedded, that has tags out of place (`<table><td>`, a `</div>` in a cell for one around the table): it was read as another document before revision 165 (see `MISNESTED_REV`) */
+  misnested?: true
   /** a Markdown or HTML file with a block of Mermaid or PlantUML, drawn or not (see `DRAWN_REV`) */
   umlBlocks?: true
   /**
