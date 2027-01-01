@@ -4,6 +4,7 @@
  */
 import type { Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
+import { tabBox } from './tabs'
 import type { Lines, NoteMark } from './paginate'
 import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
 
@@ -392,7 +393,7 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   const mid = (o: number) => {
     const r = runAt(o)
     let rect: DOMRect
-    if (!r.text) rect = r.el.getBoundingClientRect()
+    if (!r.text) rect = tabBox(r.el)
     else {
       // (what comes before the first run is not drawn, as hidden text: it is where that begins)
       let i = Math.max(0, Math.min(o - r.o, r.n - 1))

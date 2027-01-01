@@ -1,6 +1,13 @@
 /** Text at a right, centre or decimal tab stop past the edge of its paragraph stays on its line (#768) */
 import { expect, test } from 'bun:test'
-import { bareDocx, para, table, type DocxParts } from '../test/docx-builder'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import { FontBook } from '../src/core/font'
+import { OpcPackage } from '../src/core/opc'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx, item, listParts, para, table, type DocxParts } from '../test/docx-builder'
+import { buildFont } from '../test/font-tables'
 import { docxParas, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -246,3 +253,182 @@ test('text that ends at the edge stays on its line on any paper, at any zoom: a 
   }
   expect(v.errors).toEqual([])
 }, 60_000)
+
+test('a tab that has no room begins the next line, and the text before it stays whole (#1619)', async () => {
+  const words = 'words of a text '.repeat(6) + 'longer'
+  const v = await open(
+    inRuns(stops(['center', 234], ['right', 468]), 'Annual report\tDraft\t31 December 2026\t') +
+      inRuns(stops(['center', 234], ['right', 468]), 'Annual report\tDraft\t31 December 2026\tnext') +
+      inRuns('<w:ind w:left="240" w:right="200"/>', `${words}\tnext\tand`) +
+      inRuns('<w:ind w:left="720" w:hanging="720" w:right="200"/>', `${words}s\tnext`) +
+      inRuns('<w:ind w:left="240" w:right="200"/><w:jc w:val="both"/>', `${words}\t\tnext`) +
+      inRuns(stops(['left', 500]), `${words}\tnext`) +
+      inRuns(stops(['right', 500]), 'Annual report\t') +
+      inRuns(stops(['right', 500]), `${words}\t`),
+    {},
+    { editable: true },
+  )
+  const check = async () => {
+    const [bare, header, text, hang, two, none, ...empty] = (await lines(v)).map((p) => p.map((l) => l.filter((x) => x[0] !== '~')) as At[][])
+    const said = (p: At[][]) => p.map((l) => l.map((x) => x[0]))
+    expect(said(bare)[0]).toEqual(['Annual report', 'Draft', '31 December 2026'])
+    expect(near(bare[0][2][2], 468)).toBe(true)
+    expect(said(header)).toEqual([['Annual report', 'Draft', '31 December 2026'], ['next']])
+    expect(near((header[1][0][1] + header[1][0][2]) / 2, 234)).toBe(true)
+    expect(said(text)).toEqual([[words], ['next', 'and']])
+    expect([near(text[1][0][1], 36), near(text[1][1][1], 72)]).toEqual([true, true])
+    expect(said(hang)).toEqual([[words + 's'], ['next']])
+    expect(near(hang[1][0][1], 72)).toBe(true)
+    expect(said(two)).toEqual([[words], ['next']])
+    expect(near(two[1][0][1], 72)).toBe(true)
+    // (a stop past the edge has no room on the next line either)
+    expect(said(none)).toEqual([[words], ['next']])
+    // (a tab with nothing behind it takes no word along)
+    expect(empty.map(said)).toEqual([[['Annual report']], [[words]]])
+  }
+  await check()
+  // typed before the tab and taken back, it is laid out anew
+  await v.selectText('31 December 2026', 'end')
+  await v.page.keyboard.type(' and more')
+  await v.page.waitForTimeout(300)
+  expect((await lines(v))[0].slice(0, 1).map((l) => l.filter((x) => x[0] !== '~').map((x) => x[0]))).toEqual([['Annual report', 'Draft', '31 December 2026 and more']])
+  for (let i = 0; i < 9; i++) await v.page.keyboard.press('Backspace')
+  await v.page.waitForTimeout(300)
+  await check()
+  expect(v.errors).toEqual([])
+})
+
+test('a small tab behind large text, and a large one behind small text, stay on their line (#1619)', async () => {
+  const run = (sz: number, s: string) => `<w:r><w:rPr><w:sz w:val="${sz}"/></w:rPr>${s}</w:r>`
+  const p = (text: number, tab: number) => `<w:p><w:pPr>${stops(['left', 200])}</w:pPr>${run(text, '<w:t>Title</w:t>')}${run(tab, '<w:tab/>')}${run(text, '<w:t>next</w:t>')}</w:p>`
+  const v = await open(p(48, 8) + p(8, 48) + p(72, 2))
+  expect((await read(v)).map((x) => [x.lines, x.ends.length])).toEqual(Array(3).fill([1, 2]))
+  expect(await v.page.locator('.de-tabchar[data-turn]').count()).toBe(0)
+  expect(v.errors).toEqual([])
+})
+
+test('a tab in another size that begins the next line leaves the line before it as high as its text, as in the PDF (#1619)', async () => {
+  const sized = (sz: number, s: string) => `<w:r><w:rPr><w:sz w:val="${sz * 2}"/></w:rPr>${s}</w:r>`
+  const t = (s: string) => `<w:t xml:space="preserve">${s}</w:t>`
+  const link = (s: string) => `<w:hyperlink w:anchor="there">${s}</w:hyperlink>`
+  const words = (n: number) => sized(8, t('words of a text '.repeat(6).slice(0, n)))
+  const SIZES = [8, 11, 28, 5]
+  // (behind the tab: nothing, text in a run of its own, the same behind a link of the tab alone, more tabs; before it: a tab on the line)
+  const cases = SIZES.flatMap((sz) => {
+    const tab = sized(sz, '<w:tab/>')
+    const next = sized(8, t('next'))
+    return [...[tab, tab + next, link(tab) + next, tab + tab + next].map((x) => words(93) + x), words(77) + sized(8, `<w:tab/>${t('bbbbbbbb')}`) + tab + next]
+  })
+  const FONT = buildFont({ family: 'Courier New', advances: Array(96).fill(600), chars: Array.from({ length: 95 }, (_, i) => [0x20 + i, i + 1]), hhea: [930, -240, 0], win: [930, 240], typo: [930, -240, 0] })
+  const v = await viewer({ onSave: true, fonts: JSON.stringify([{ family: 'Courier New', src: 'gen/case.ttf' }]) }, {
+    wait: false,
+    viewport: { width: 1400, height: 2400 },
+    setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: Buffer.from(FONT), contentType: 'application/octet-stream' })),
+  })
+  /** of each case, px from the text before the paragraph: to its first line, and to the text behind it */
+  const heights = (ts: [string, number][]) => {
+    const out: [number, number][] = []
+    for (let i = 1, from = ts[0][1]; i < ts.length; i++) {
+      if (ts[i][0].startsWith('words')) out.push([ts[i][1] - from, 0])
+      if (ts[i][0] === 'after') out[out.length - 1][1] = -from + (from = ts[i][1])
+    }
+    return out
+  }
+  for (const spacing of ['', '<w:spacing w:line="360" w:lineRule="auto"/>', '<w:spacing w:line="280" w:lineRule="exact"/>', '<w:spacing w:line="280" w:lineRule="atLeast"/>']) {
+    const after = `<w:p>${sized(8, t('after'))}</w:p>`
+    const blob = await bareDocx(after + cases.map((runs) => `<w:p><w:pPr>${stops(['left', 200], ['left', 400])}${spacing}${indR(6)}</w:pPr>${runs}</w:p>${after}`).join(''), {
+      rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="16"/>',
+      sectPr: '<w:pgSz w:w="12240" w:h="31680"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/>',
+    })
+    const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+    const doc = await DocxDocument.open(pkg, (await pkg.mainPart()).path)
+    const [page] = await docxPages(await readDocx(doc), { fonts: new FontBook([{ family: 'Courier New', src: FONT }]), part: async () => null })
+    const pdf = heights(page.items.flatMap((i): [string, number][] => (i.t === 'text' ? [[i.text.trim(), i.y]] : [])))
+    await v.page.evaluate((b) => (window as any).__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'case.docx' }), Buffer.from(await blob.arrayBuffer()).toString('base64'))
+    await v.ready('docx')
+    await v.page.waitForTimeout(300)
+    const shown = heights(
+      await v.page.evaluate(() => {
+        const page = document.querySelector('.de-page')!
+        const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT)
+        const r = document.createRange()
+        const out: [string, number][] = []
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.textContent!.trim() || !n.parentElement!.closest('.de-p')) continue
+          r.selectNodeContents(n)
+          out.push([n.textContent!.trim(), (r.getClientRects()[0].top * 816) / page.getBoundingClientRect().width])
+        }
+        return out
+      }),
+    )
+    expect([pdf.length, shown.length]).toEqual([cases.length, cases.length])
+    const wrong = cases.flatMap((_, i) => {
+      const [[line, all], [asked, total]] = [shown[i], pdf[i]]
+      // (lines of an exact height: their text stands in the middle of them by its sizes. Of a least height: small type in the middle of it)
+      const same = (spacing.includes('exact') || Math.abs(line - shown[0][0]) < 0.3) && Math.abs(asked - pdf[0][0]) < 0.3
+      return same && (spacing.includes('atLeast') || Math.abs(all - total) < 1.5) ? [] : [[spacing, SIZES[Math.floor(i / 5)], i % 5, line, all, asked, total].join(' ')]
+    })
+    expect(wrong).toEqual([])
+  }
+  expect(v.errors).toEqual([])
+})
+
+/** a stop every half inch, up to the edge: as the default ones, but set */
+const EVERY = stops(...Array.from({ length: 13 }, (_, i): [string, number] => ['left', 36 * (i + 1)])).replaceAll(' w:leader="dot"', '')
+
+test('a tab goes to the stop right behind its text, also where less room than a space is left (#1619)', async () => {
+  // (in Courier the space, the gap and the tab itself are pieces of their own for the browser)
+  const v = await open(Array.from({ length: 30 }, (_, i) => inRuns(EVERY, `${'i'.repeat(i + 1)}\tnext`) + inRuns(`${EVERY}<w:jc w:val="both"/>`, `Word ${'i'.repeat(i + 1)}\tnext`)).join(''), { rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="22"/>' })
+  const wrong = (await lines(v)).flatMap((p) => {
+    const [text, next] = p[0].filter((x) => x[0] !== '~') as At[]
+    const stop = (Math.floor((text[2] + 0.5) / 36) + 1) * 36
+    return p.length === 1 && near(next[1], stop) === true ? [] : [[text, next, stop]]
+  })
+  expect(wrong).toEqual([])
+  expect(v.errors).toEqual([])
+})
+
+test('a stop at the end of the line with less room before it than a space: the tab ends its line (#1619)', async () => {
+  const words = 'words of a text '.repeat(6)
+  const v = await open(['', 'a', '.', 'm'].flatMap((x) => Array.from({ length: 8 }, (_, i) => inRuns(EVERY, `${words}${x}${'i'.repeat(i + 10)}\tnext`))).join(''))
+  let close = 0
+  const wrong = (await lines(v)).flatMap((p) => {
+    const at = p.map((l) => l.filter((x) => x[0] !== '~')) as At[][]
+    const end = at[0].at(-1)![2]
+    if (at[0].length > 1 || end <= 432) return []
+    if (end > 465.5 && end < 467.4) close++
+    // (the last stop is the edge, 468 pt)
+    return at.length === 2 && near(at[1][0][1], end < 467.5 ? 0 : 36) === true ? [] : [at]
+  })
+  expect(wrong).toEqual([])
+  expect(close).toBeGreaterThan(0)
+  expect(v.errors).toEqual([])
+})
+
+test('a page drawn again has its lines and tabs where they were (#1619)', async () => {
+  const runs = (...parts: string[]) => parts.map((t) => `<w:r>${t === '\t' ? '<w:tab/>' : `<w:t xml:space="preserve">${t}</w:t>`}</w:r>`).join('')
+  const v = await viewer({ onSave: true }, { wait: false, viewport: { width: 1400, height: 1000 } })
+  const moved: string[] = []
+  for (const t of [stops(['right', 501], ['right', 651]), stops(['left', 430]), stops(['right', 470]), EVERY, `${EVERY}<w:jc w:val="both"/>`]) {
+    // (each the first of its page, with a list item below, whose number is laid out before the tabs are: the browser can keep lines from then)
+    for (const last of [8, 9]) {
+      const body = `<w:p><w:pPr>${t}<w:ind w:left="1800" w:right="540"/></w:pPr>${runs('k0k abcde abcdefg abc ab abcdefgh a abc abcdefgh ' + 'a'.repeat(last), '\t', 'abcdefghi ab', '\t', 'abcd', '\t', 'abcdef abcdefghi abc abcdefghi')}</w:p>${item('below')}`
+      const blob = await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:sz w:val="20"/>', ...listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>') })
+      await v.page.evaluate((b) => (window as any).__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'case.docx' }), Buffer.from(await blob.arrayBuffer()).toString('base64'))
+      await v.ready('docx')
+      await v.page.waitForTimeout(150)
+      const seen = [JSON.stringify(await lines(v))]
+      for (let i = 0; i < 2; i++) {
+        await v.page.evaluate((i) => (window as any).__setProps({ className: `again-${i}` }), i)
+        await v.page.waitForTimeout(60)
+        seen.push(JSON.stringify(await lines(v)))
+      }
+      // (and laid out from nothing)
+      await v.page.evaluate(() => { const p = document.querySelector<HTMLElement>('.de-page .de-p')!; p.style.display = 'none'; void p.offsetHeight; p.style.display = '' })
+      seen.push(JSON.stringify(await lines(v)))
+      if (new Set(seen).size > 1) moved.push([t.slice(0, 60), last, ...new Set(seen)].join('\n'))
+    }
+  }
+  expect(moved).toEqual([])
+  expect(v.errors).toEqual([])
+})

@@ -1615,6 +1615,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     '--docx-size': meta ? `${meta.sz}pt` : undefined,
     '--docx-tab': meta?.tab ? `${meta.tab}pt` : undefined,
     '--docx-decimal': meta?.decimal ? `"${meta.decimal}"` : undefined,
+    '--docx-tabs-end': meta?.tabsEnd ? 1 : undefined,
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
     ...inkOver(meta?.back),
   } as CSSProperties

@@ -2289,6 +2289,8 @@ export class DocxDocument {
   breakShort = false
   /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
   tighten = false
+  /** made of a file of another format (.doc, .odt, text): the rules of Word 2013 for its own files are not asked for */
+  converted = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2362,6 +2364,7 @@ export class DocxDocument {
   async again(): Promise<DocxDocument> {
     const doc = await DocxDocument.open(this.pkg, this.mainPath)
     doc.markdown = this.markdown
+    doc.converted = this.converted
     return doc
   }
 
@@ -2572,6 +2575,7 @@ export class DocxDocument {
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
       ...(this.tighten ? { tighten: true } : {}),
+      ...(this.tighten && !this.converted ? { tabsEnd: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []

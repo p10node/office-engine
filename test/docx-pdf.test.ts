@@ -1296,6 +1296,27 @@ describe('tab stops past the end of the line (#768)', () => {
     expect(await ends(tabbed('', full, '15'))).toEqual([[full, 474], ['15', 60]])
   })
 
+  test('a tab that has no room begins the next line, and the text before it stays whole (#1619)', async () => {
+    const header = stops(['center', 234], ['right', 468])
+    const date = '31 December 2026'
+    expect(await ends(tabbed(header, 'Annual report', 'Draft', date, ''))).toEqual([[`Annual reportDraft${date}`, 468]])
+    // what is behind the tab stands at the first stop of that line
+    expect(await ends(tabbed(header, 'Annual report', 'Draft', date, 'ab'))).toEqual([[`Annual reportDraft${date}`, 468], ['ab', 246]])
+    expect(await ends(tabbed(stops(['center', 234], ['center', 390]) + indR(10), 'a', 'b', date.slice(0, 11), 'c'))).toEqual([['ab31 December', 453], ['c', 240]])
+    // in text with the stops every half inch, and with an indent (the line ends 10 pt before a stop)
+    const words = 'aaaaaaaaa '.repeat(3) + 'bbbbbbb'
+    const ind = (more = '') => `<w:ind w:right="200" ${more}/>`
+    expect(await ends(tabbed(ind(), words + 'bb', 'c'))).toEqual([[words + 'bb', 450], ['c', 48]])
+    expect(await ends(tabbed(ind('w:left="240"'), words + 'b', 'c'))).toEqual([[words + 'b', 450], ['c', 48]])
+    expect(await ends(tabbed(ind('w:left="720" w:hanging="720"'), words + 'bb', 'c'))).toEqual([[words + 'bb', 450], ['c', 84]])
+    // two tabs: both on the next line
+    expect(await ends(tabbed(ind(), words + 'bb', '', 'c'))).toEqual([[words + 'bb', 450], ['c', 84]])
+    // no room there either: the tab ends the line
+    expect(await ends(tabbed(stops(['left', 500]), words, 'c'))).toEqual([[words, 426], ['c', 12]])
+    // a stop at the end of the line has room
+    expect(await ends(tabbed('', words + 'bbb', 'c'))).toEqual([[words + 'bbb', 462], ['c', 12]])
+  })
+
   test('centre and decimal stops, and several stops after another', async () => {
     expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
     expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])
@@ -1319,6 +1340,70 @@ describe('tab stops past the end of the line (#768)', () => {
     const header = `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${tabbed(right(500), 'left', '7')}</w:hdr>`
     const parts: DocxParts = { files: { 'word/header1.xml': header }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` }
     expect((await ends(para('body'), parts))[0]).toEqual(['left7', 500])
+  })
+})
+
+describe('a right tab stop past the right margin, in a document of Word 2013 and later (#1618)', () => {
+  const mode = (n: number): DocxParts => ({ settings: `<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${n}"/></w:compat>` })
+  const right = (...pos: number[]) => `<w:tabs>${pos.map((p) => `<w:tab w:val="right" w:pos="${p * 20}"/>`).join('')}</w:tabs>`
+  const tabbed = (pPr: string, ...parts: string[]) => `<w:p><w:pPr>${pPr}</w:pPr><w:r>${parts.map((t, i) => `${i ? '<w:tab/>' : ''}<w:t xml:space="preserve">${t}</w:t>`).join('')}</w:r></w:p>`
+  const indR = (pt: number) => `<w:ind w:right="${pt * 20}"/>`
+  const ends = async (body: string, parts: DocxParts = mode(15)) => lines((await layout(body, parts))[0]).map((l) => [l.text, Math.round((l.end - 96) * 0.75)])
+  const long = (n: number) => 'a'.repeat(n)
+
+  test('its text ends at the margin, also where the stop is off the page', async () => {
+    expect(await ends(tabbed(right(500), 'Chapter 1', '15') + tabbed(right(600), 'Chapter 1', '15') + tabbed(right(468), 'Chapter 1', '15'))).toEqual(Array(3).fill(['Chapter 115', 468]))
+    // the older modes, and a file that says none: where the stop is
+    expect(await ends(tabbed(right(500), 'Chapter 1', '15'), mode(14))).toEqual([['Chapter 115', 500]])
+    expect(await ends(tabbed(right(500), 'Chapter 1', '15'), {})).toEqual([['Chapter 115', 500]])
+  })
+
+  test('text too long for its room: the words that fit end at the margin, the others are on the next line', async () => {
+    // (the space the line ends with stands past the margin)
+    expect(await ends(tabbed(right(600), long(33), '31 December 2026'))).toEqual([[`${long(33)}31 `, 474], ['December 2026', 150]])
+    expect(await ends(tabbed(right(500), long(33), '31 December 2026'))).toEqual([[`${long(33)}31 `, 474], ['December 2026', 150]])
+    // no word fits
+    expect(await ends(tabbed(right(500), long(36), '12345 x'))).toEqual([[long(36), 432], ['12345 x', 78]])
+  })
+
+  test('another tab after it, and two such stops: one stop, at the margin', async () => {
+    expect(await ends(tabbed(right(500), 'a', 'b', 'c'))).toEqual([['ab', 468], ['c', 468]])
+    expect(await ends(tabbed(right(480, 500), 'a', 'b', 'c'))).toEqual([['ab', 468], ['c', 468]])
+  })
+
+  test('past the indent but not the margin: where it is; an indent below zero is the margin of its lines', async () => {
+    expect(await ends(tabbed(right(468) + indR(36), 'a', '15') + tabbed(right(450) + indR(36), 'a', '15') + tabbed(right(500) + indR(36), 'a', '15'))).toEqual([['a15', 468], ['a15', 450], ['a15', 468]])
+    expect(await ends(tabbed(right(500) + indR(-48), 'a', '15') + tabbed(right(600) + indR(-48), 'a', '15'))).toEqual([['a15', 500], ['a15', 516]])
+  })
+
+  test('in a cell, a text column and a header', async () => {
+    expect(await ends(table([['x']], { widths: [4000] }).replace(para('x'), tabbed(right(230), 'a', '15')))).toEqual([['a15', expect.any(Number)]])
+    expect(await ends(tabbed(right(230), 'a', '15'), { ...mode(15), sectPr: sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>') })).toEqual([['a15', 216]])
+    const header = `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${tabbed(right(500), 'left', '7')}</w:hdr>`
+    const parts: DocxParts = { ...mode(15), files: { 'word/header1.xml': header }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` }
+    expect((await ends(para('body'), parts))[0]).toEqual(['left7', 468])
+  })
+
+  test('the document says it of a file of Word 2013 and later, not of one converted from another format', async () => {
+    const says = async (bytes: Uint8Array, name: string) => {
+      let meta: { tabsEnd?: boolean } | undefined
+      const engine = new Engine((event, data) => event === 'docx:meta' && (meta = data as never))
+      await engine.open(bytes, { name })
+      await engine.call('docx.start', [])
+      return !!meta!.tabsEnd
+    }
+    const docx = async (parts: DocxParts) => new Uint8Array(await (await bareDocx(para('a'), parts)).arrayBuffer())
+    expect(await says(await docx(mode(15)), 'a.docx')).toBe(true)
+    expect(await says(await docx(mode(14)), 'a.docx')).toBe(false)
+    expect(await says(await docx({}), 'a.docx')).toBe(false)
+    for (const [text, name] of [['{\\rtf1\\ansi a\\par}', 'a.rtf'], ['# a', 'a.md'], ['<p>a</p>', 'a.html']]) expect(await says(new TextEncoder().encode(text), name)).toBe(false)
+  })
+
+  test('centre, decimal and left stops are as before', async () => {
+    for (const a of ['center', 'decimal', 'left']) {
+      const body = tabbed(right(480).replace('"right"', `"${a}"`), 'a', '15')
+      expect(await ends(body)).toEqual(await ends(body, mode(14)))
+    }
   })
 })
 

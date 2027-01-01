@@ -305,6 +305,7 @@ export class Engine {
       }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown
+      this.docx.converted = this.builtHere || !!converted
       if (this.docx.protection) res.protection = this.docx.protection
       if (this.docx.trackRevisions && !this.odt) res.trackRevisions = true
     }
@@ -874,6 +875,7 @@ export class Engine {
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
     copy.markdown = doc.markdown
+    copy.converted = doc.converted
     const all = await docxPages(await readDocx(copy), {
       fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),

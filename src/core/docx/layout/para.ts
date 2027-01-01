@@ -217,6 +217,8 @@ export interface MPara {
   ulTrail?: boolean
   /** the spaces of a justified line may be made narrower for one more word (`Env.tighten`) */
   tighten?: boolean
+  /** a right tab stop past the right margin stands at it (`Env.tabsEnd`) */
+  tabsEnd?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -964,6 +966,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     breakShort: env.breakShort,
     ulTrail: env.ulTrail,
     tighten: env.tighten,
+    tabsEnd: env.tabsEnd,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
     ...(soft.size ? { soft } : {}),
@@ -1136,7 +1139,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     // (a line without the first one's indent: what a word that goes to the next one has)
     const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
     // (not past a float; the stops of a right-to-left paragraph are not measured from its side)
-    const ln = fill(m, start, pen, avail, first, own, rtl ? 0 : (r0.x + r0.w < full ? r0.x + r0.w : Math.max(full, width + past)) - left)
+    const ln = fill(m, start, pen, avail, first, own, rtl ? 0 : (r0.x + r0.w < full ? r0.x + r0.w : Math.max(full, width + past)) - left, m.tabsEnd && !rtl ? full : Infinity)
     const { h, base, below } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {
@@ -1218,16 +1221,17 @@ function textAfter(m: MPara, at: Pos): string {
   return out
 }
 
-/** where a tab at `x` (px from the text margin) goes: its stop, alignment and leader */
-function tabStop(m: MPara, x: number, first: boolean, avail: number, left: number, ptab?: PTab): { pos: number; a: string; ld?: TabLeader } {
+/** where a tab at `x` (px from the text margin) goes: its stop, alignment and leader. `margin`: where a right stop past it stands */
+function tabStop(m: MPara, x: number, first: boolean, avail: number, left: number, margin: number, ptab?: PTab): { pos: number; a: string; ld?: TabLeader } {
   if (ptab) {
     const [a, b] = ptab.indent ? [m.indL, left + avail] : [0, left + avail + m.indR]
     return { pos: ptab.a === 'center' ? (a + b) / 2 : ptab.a === 'right' ? b : a, a: ptab.a, ld: ptab.ld }
   }
-  const set = m.tabs.find((t) => t.pos > x + 0.01)
+  const at = (t: { pos: number; a: string }) => (t.a === 'right' ? Math.min(t.pos, margin) : t.pos)
+  const set = m.tabs.find((t) => at(t) > x + 0.01)
   // a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do
   const hang = first && m.indFirst < 0 && x < m.indL - 0.01 ? m.indL : Infinity
-  if (set && set.pos <= hang) return set
+  if (set && at(set) <= hang) return { ...set, pos: at(set) }
   if (hang < Infinity) return { pos: hang, a: 'left' }
   return { pos: (Math.floor((x + 0.01) / DEFAULT_TAB) + 1) * DEFAULT_TAB, a: 'left' }
 }
@@ -1244,9 +1248,10 @@ const TIGHT = 0.2
  * worked out as the pen reaches them. The text at a right, centre or decimal stop past the line's end, up to the next tab,
  * stays on the line (the page number of a contents line whose text ends before it), where it ends within `most`. A word
  * right after the number of a list item that is longer than a line (`own`) is cut beside the number, not below it.
+ * `margin`: a right stop past it stands there, and text too long for its room ends there with the words that fit.
  * `cut`: the line ends inside a word. `tight`: see `Line`.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail, most = 0): { cut?: boolean; to: Pos; next: Pos; inked: number; tight?: boolean; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail, most = 0, margin = Infinity): { cut?: boolean; to: Pos; next: Pos; inked: number; tight?: boolean; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
   const segs = m.segs
   let x = 0
   let inked = 0
@@ -1291,22 +1296,25 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         // (only spaces after the last tab give way: text that is past the end for them ends the line before a tab)
         if (brk && slack && end === avail && inked > avail + 0.01) return { to: brk.pos, next: brk.pos, inked: brk.inked, ...tight(brk.inked), tabs: new Map(tabs.slice(0, brk.tabs)), last: false, hyphen: brk.hyphen }
         const pen = left + x
-        const stop = tabStop(m, pen, first, avail, left, ptab)
+        const stop = tabStop(m, pen, first, avail, left, margin, ptab)
         // (more than the spaces a full line ends with is past its end)
         const past = end > avail && x > avail + 0.01
         let w = Math.max(0, stop.pos - pen)
         if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
           const seg = following(m, { s: k, i: i + 1 }, stop.a === 'decimal')
-          w = Math.max(0, w - (stop.a === 'center' ? seg / 2 : seg))
+          // (at the margin what is too long for the line goes on on the next one)
+          const part = stop.a === 'right' && stop.pos >= margin - 0.01 && seg > w + 0.01 ? fill(m, { s: k, i: i + 1 }, pen, Math.max(0, avail - x), false, own) : undefined
+          w = part ? (part.cut ? 0 : Math.max(0, Math.min(w, avail - x) - part.inked)) : Math.max(0, w - (stop.a === 'center' ? seg / 2 : seg))
           const to = x + w + (stop.a === 'decimal' ? following(m, { s: k, i: i + 1 }, false) : seg)
-          end = w > 0 && to > avail && to <= most + 0.01 ? to : avail
+          end = !part && w > 0 && to > avail && to <= most + 0.01 ? to : avail
         } else end = avail
         // (after text at a stop past the line's end there is no room: the tab ends the line)
         if (past && end === avail) w = 0
-        // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
-        else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
-          const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
-          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        // a stop past the line's end: the tab begins the next line, and the text before it stays whole (where it has no
+        // room there either it ends this one, and that of a list number stays with it)
+        else if (stop.a === 'left' && x + w > avail + 0.01 && any && !s.marker) {
+          const at = m.p.ps.bidi ? m.indL : left - (first ? m.indFirst : 0)
+          if (tabStop(m, at, false, own, at, margin, ptab).pos - at <= own + 0.01) return { to: { s: k, i }, next: { s: k, i }, inked, ...tight(inked), tabs: new Map(tabs), last: false }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
         slack = 0
