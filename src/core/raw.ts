@@ -97,6 +97,9 @@ export function rootEl(nodes: RChild[]): RNode | undefined {
   return nodes.find(isNode)
 }
 
+/** whether a part is in the strict form of Open XML, as the namespaces of its root say: it has percentages with their sign */
+export const isStrict = (nodes: RChild[]): boolean => !!rootEl(nodes)?.a.includes('http://purl.oclc.org/ooxml/')
+
 export function kidsOf(n: RNode | undefined, loc?: string): RNode[] {
   if (!n) return []
   return n.c.filter((c): c is RNode => isNode(c) && (!loc || local(c.q) === loc))

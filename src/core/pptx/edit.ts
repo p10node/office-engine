@@ -3,13 +3,13 @@
  * Works on the raw slide XML so everything not touched is preserved.
  */
 import { hash128Bytes, hexOf } from '../hash'
-import { officeHex } from '../color'
+import { fraction, officeHex, percentage } from '../color'
 import { svgBlipExt } from '../ooxml'
 import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
 import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
-  clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  clone, el, getAttr, relIdAttrs, isNode, isStrict, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   escAttr, escText, takenBranch, type RChild, type RNode,
 } from '../raw'
 import { SLIDE_UNDERSTOOD } from '../xml'
@@ -992,7 +992,7 @@ function textOf(sp: RNode, A: string): RNode | undefined {
  * Formats every text in `shape` (see the `format` operation). `read`: the slide as read before it, which says how large
  * a run without a size of its own is, and which paragraphs are in a list.
  */
-function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<string, TextBody>, A: string) {
+function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<string, TextBody>, A: string, strict: boolean) {
   const set = runSet(op.set)
   const step = op.step === 1 || op.step === -1 ? op.step : undefined
   const { algn, bullet, lnPct, lvlBy } = op.para ?? {}
@@ -1013,7 +1013,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
         const own = Number(getAttr(rPr, 'sz')) / 100
         const was = drawn ? Math.round((drawn / (text?.fontScale ?? 1)) * 100) / 100 : own || 18
         const now = step ? { ...set, sz: stepSize(was, step) } : set
-        if (now) applyPRunSet(rPr, now, A)
+        if (now) applyPRunSet(rPr, now, A, strict)
         rPr.self = !rPr.c.length
       }
       if (set || step) {
@@ -1040,7 +1040,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
         p.self = false
       }
       const lvl = by ? Math.max(0, Math.min(8, (Number(getAttr(pPr, 'lvl')) || 0) + by)) : undefined
-      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A)
+      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A, strict)
     })
   }
   const visit = (n: RNode, sid: number | undefined) => {
@@ -1230,7 +1230,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
           const shape = branches(node)[0]
           if (!shape) break
           const was = serialize([shape])
-          formatTexts(shape, op, read!, A)
+          formatTexts(shape, op, read!, A, isStrict(nodes))
           if (serialize([shape]) === was) break
           // (a fallback stands around a wrapped shape only: the slide is not gone through for the others)
           if (shape !== node) await pres.dropFallback(path, nodes, shape)
@@ -1507,12 +1507,12 @@ const holdsOf = (shape: RNode, ph: Placeholder): Holds => {
  * Crops the picture of `shape`, in the frame `from` until now, for the frame `to` (see `cropFor`). Its own width over
  * height is read from its file, else told by the frame it was in.
  */
-async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, from: Box, to: Box, A: string): Promise<void> {
+async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, from: Box, to: Box, A: string, strict: boolean): Promise<void> {
   const fill = pictureFill(shape)
   if (!fill || kidOf(fill, 'tile') || !(from.w > 0 && from.h > 0 && to.w > 0 && to.h > 0)) return
   if (Math.abs(from.w / from.h - to.w / to.h) < 1e-3) return
   let rect = kidOf(fill, 'srcRect')
-  const crop = ['l', 't', 'r', 'b'].map((k) => (Number(rect && getAttr(rect, k)) || 0) / 100000) as Crop
+  const crop = ['l', 't', 'r', 'b'].map((k) => (rect && fraction(getAttr(rect, k))) ?? 0) as Crop
   const blip = kidOf(fill, 'blip')
   const part = blip && (await pres.pkg.rels(path)).get(getAttr(blip, 'r:embed') ?? '')?.target
   const file = part && pres.pkg.has(part) ? pictureInfo(new Uint8Array(await (await pres.pkg.blob(part)).arrayBuffer())) : null
@@ -1524,7 +1524,7 @@ async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, f
     fill.c.splice(at + 1, 0, rect)
     fill.self = false
   }
-  ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
+  ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? percentage(next[i], strict) : undefined))
 }
 
 /**
@@ -1605,7 +1605,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   if (moved.length) {
     for (const s of moved) {
       const to = await pres.placeOf(index, idOf(s.top)!)
-      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A)
+      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A, isStrict(nodes))
     }
     after = serialize(nodes)
     pres.pkg.setPart(path, after)

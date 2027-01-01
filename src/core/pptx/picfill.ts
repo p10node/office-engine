@@ -1,6 +1,7 @@
 /**
  * Where a `blipFill` puts its picture, for the screen and the PDF alike.
  */
+import { fraction } from '../color'
 import { pictureInfo, printedSize, type PictureInfo } from '../picture'
 import type { Box, Fill, Tiling } from './types'
 
@@ -12,7 +13,7 @@ export const ALIGN: Record<string, [number, number]> = Object.assign(Object.crea
 
 /** the four insets of an `a:srcRect` or `a:fillRect` (l, t, r, b), as fractions */
 function insets(a: Record<string, string> | undefined): number[] {
-  return ['l', 't', 'r', 'b'].map((k) => Math.max(-10, Math.min(10, Number(a?.[k] ?? 0) / 100000 || 0)))
+  return ['l', 't', 'r', 'b'].map((k) => Math.max(-10, Math.min(10, fraction(a?.[k]) ?? 0)))
 }
 
 /**

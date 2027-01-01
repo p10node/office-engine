@@ -11,7 +11,7 @@
  * A chart of the newer chartex kinds (waterfall, treemap, ...) is in another part and has no model: it stays a placeholder.
  */
 import { capRuns, cased, type Caps } from './chart-caps'
-import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
+import { colorOf, cssColor, drawingColor, fraction, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
 import { desc, kid, kids, num, textOf, type XEl } from '../xml'
@@ -432,6 +432,8 @@ const GROUPS: Record<string, ChartType> = dict({
 })
 
 const val = (el: XEl | undefined, def?: string) => el?.a.val ?? def
+/** a whole percentage (the gap between bars, the hole of a ring), which a strict file may write with its sign */
+const percent = (el: XEl | undefined, def?: number) => num(el?.a.val?.replace(/%$/, ''), def)
 /** `v` kept to Excel's range for it, `def` when it is not a number */
 const within = (v: number, lo: number, hi: number, def: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def)
 const on = (el: XEl | undefined, def = false) => (el ? el.a.val === undefined || el.a.val === '1' || el.a.val === 'true' : def)
@@ -600,7 +602,7 @@ function lookOf(spPr: XEl | undefined, ctx: ColorCtx): FillLook | undefined {
   const grad = kid(spPr, 'gradFill')
   if (grad) {
     const stops = kids(kid(grad, 'gsLst'), 'gs')
-      .map((gs) => ({ pos: Math.max(0, Math.min(1, num(gs.a.pos, 0)! / 100000)), color: safe(colorOf(gs, ctx)) }))
+      .map((gs) => ({ pos: Math.max(0, Math.min(1, fraction(gs.a.pos) ?? 0)), color: safe(colorOf(gs, ctx)) }))
       .filter((s): s is { pos: number; color: string } => !!s.color)
       .sort((a, b) => a.pos - b.pos)
     if (!stops.length) return undefined
@@ -1528,23 +1530,23 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
       type,
       dir: val(kid(g, 'barDir')) === 'bar' ? 'bar' : 'col',
       grouping,
-      gapWidth: within(num(val(kid(g, 'gapWidth')), 150)!, 0, 500, 150),
-      overlap: within(num(val(kid(g, 'overlap')), grouping === 'stacked' || grouping === 'percentStacked' ? 100 : 0)!, -100, 100, 0),
+      gapWidth: within(percent(kid(g, 'gapWidth'), 150)!, 0, 500, 150),
+      overlap: within(percent(kid(g, 'overlap'), grouping === 'stacked' || grouping === 'percentStacked' ? 100 : 0)!, -100, 100, 0),
       varyColors,
-      holeSize: within(num(val(kid(g, 'holeSize')), 50)!, 10, 90, 50),
+      holeSize: within(percent(kid(g, 'holeSize'), 50)!, 10, 90, 50),
       firstSliceAng: within(num(val(kid(g, 'firstSliceAng')), 0)!, 0, 360, 0),
       scatterStyle: val(kid(g, 'scatterStyle')),
       ...(radarStyle ? { radarStyle } : {}),
       ...(ofPie ? { ofPie: ofPieOf(ofPie, ctx, textColor) } : {}),
       ...(type === 'bubble'
         ? {
-            bubbleScale: within(num(val(kid(g, 'bubbleScale')), 100)!, 0, 300, 100),
+            bubbleScale: within(percent(kid(g, 'bubbleScale'), 100)!, 0, 300, 100),
             sizeRepresents: val(kid(g, 'sizeRepresents')) === 'w' ? ('w' as const) : ('area' as const),
             showNegBubbles: on(kid(g, 'showNegBubbles')),
           }
         : {}),
       ...(type === 'stock' || (!three && (type === 'line' || type === 'area')) ? lineParts(g, type, ctx, textColor) : {}),
-      ...(three ? { three, gapDepth: within(num(val(kid(g, 'gapDepth')), 150)!, 0, 500, 150), ...(type === 'bar' ? { shape: val(kid(g, 'shape'), 'box') } : {}) } : {}),
+      ...(three ? { three, gapDepth: within(percent(kid(g, 'gapDepth'), 150)!, 0, 500, 150), ...(type === 'bar' ? { shape: val(kid(g, 'shape'), 'box') } : {}) } : {}),
       ...(type === 'surface' ? surfaceParts(g, ctx, style) : {}),
       axIds: kids(g, 'axId').map((a) => a.a.val ?? ''),
       series,
@@ -1669,7 +1671,7 @@ function viewOf(chart: XEl, groups: ChartGroup[], ctx: ColorCtx): View3D {
     const line = ownLine(sp, ctx, 0.75)
     return { ...fullFill(sp, ctx, null), ...(line !== undefined ? { line } : {}) }
   }
-  const hp = num(val(kid(v, 'hPercent')))
+  const hp = percent(kid(v, 'hPercent'))
   const floor = wall('floor')
   const side = wall('sideWall')
   const back = wall('backWall')
@@ -1678,7 +1680,7 @@ function viewOf(chart: XEl, groups: ChartGroup[], ctx: ColorCtx): View3D {
     rotY: within(num(val(kid(v, 'rotY')), pie ? 0 : 20)!, 0, 360, 20),
     rightAngle: pie ? false : on(kid(v, 'rAngAx'), !deep),
     perspective: within(num(val(kid(v, 'perspective')), 30)!, 0, 240, 30),
-    depthPercent: within(num(val(kid(v, 'depthPercent')), 100)!, 20, 2000, 100),
+    depthPercent: within(percent(kid(v, 'depthPercent'), 100)!, 20, 2000, 100),
     ...(hp !== undefined && Number.isFinite(hp) ? { hPercent: within(hp, 5, 500, 100) } : {}),
     ...(floor ? { floor } : {}),
     ...(side ? { side } : {}),
@@ -1716,7 +1718,7 @@ function lineParts(g: XEl, type: ChartType, ctx: ColorCtx, textColor: string): P
   return {
     ...drop,
     hiLow: hl ? (ownLine(kid(hl, 'spPr'), ctx, 0.75) ?? { color: textColor, width: 0.75 }) : null,
-    ...(ud ? { upDown: { gapWidth: num(val(kid(ud, 'gapWidth')), 150)!, up: bar(kid(ud, 'upBars'), '#ffffff'), down: bar(kid(ud, 'downBars'), '#000000') } } : {}),
+    ...(ud ? { upDown: { gapWidth: percent(kid(ud, 'gapWidth'), 150)!, up: bar(kid(ud, 'upBars'), '#ffffff'), down: bar(kid(ud, 'downBars'), '#000000') } } : {}),
   }
 }
 
@@ -1729,7 +1731,7 @@ function ofPieOf(g: XEl, ctx: ColorCtx, textColor: string): OfPie {
     bar: val(kid(g, 'ofPieType')) === 'bar',
     split: split === 'pos' || split === 'val' || split === 'percent' || split === 'cust' ? split : 'auto',
     ...(at !== undefined && Number.isFinite(at) ? { at } : {}),
-    size: within(num(val(kid(g, 'secondPieSize')), 75)!, 5, 200, 75),
+    size: within(percent(kid(g, 'secondPieSize'), 75)!, 5, 200, 75),
     // (lines the file says nothing about are in the text color; `a:noFill` takes them away)
     lines: !sl || line === null ? null : (line ?? { color: textColor, width: 0.75 }),
   }

@@ -219,6 +219,9 @@ export const fraction = (v: string | undefined): number | undefined => {
   return n === undefined ? undefined : n / (signed ? 100 : 100000)
 }
 
+/** the same the other way: `part` of 1 as a file writes it, `strict`: one in the strict form of Open XML (see `isStrict`) */
+export const percentage = (part: number, strict: boolean): string => (strict ? `${+(part * 100).toFixed(3)}%` : String(Math.round(part * 100000)))
+
 /** Resolves a DrawingML color element (srgbClr, schemeClr, …) to a CSS color. */
 export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
   let hex: string | undefined

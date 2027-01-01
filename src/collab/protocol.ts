@@ -486,8 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: in a presentation in the strict form of Open XML the line spacing, a raised or lowered text, the scale of a text
+ *   that shrinks and the crop of a picture are written with the sign of a percentage. A copy of before writes them
+ *   without it, and takes the scale and the crop the file has for none
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

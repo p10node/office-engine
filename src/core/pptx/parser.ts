@@ -1,4 +1,4 @@
-import { COLOR_TAGS, colorOf, drawingColor, fraction, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
+import { COLOR_TAGS, colorOf, drawingColor, fraction, hexToRgb, officeHex, percentage, rgbToHex, type ColorCtx } from '../color'
 import { NO_PLACE } from './holders'
 import { linkedFrame } from './linked'
 import { throughGroup } from './group'
@@ -31,7 +31,7 @@ import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
 import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, Gradient, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, GroupFx, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
-  clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
+  clone, el, escText, getAttr, isNode, isStrict, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
 import { markLook } from './textframe'
@@ -146,7 +146,8 @@ function inParagraph(c: RNode): boolean {
 const NOT_LOOKS = new Set(['lang', 'altLang', 'noProof', 'dirty', 'err', 'smtClean', 'smtId', 'bmk'])
 const NOT_LOOK_KIDS = new Set(['hlinkClick', 'hlinkMouseOver', 'sym', 'rtl'])
 
-export function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
+/** `strict`: the slide is in the strict form of Open XML */
+export function applyPRunSet(rPr: RNode, set: PRunSet, A: string, strict: boolean) {
   if (set.clear) {
     for (const [, name] of [...rPr.a.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)]) if (!NOT_LOOKS.has(name) && !name.startsWith('xmlns')) setAttr(rPr, name, undefined)
     const symbol = kidOf(rPr, 'latin')
@@ -173,7 +174,7 @@ export function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
   if (set.font) setOrdered(rPr, el(A + 'latin', { typeface: set.font }), 'latin', RPR_KIDS)
   const hl = officeHex(set.hl)
   if ('hl' in set) setOrdered(rPr, hl ? el(A + 'highlight', {}, [el(A + 'srgbClr', { val: hl })]) : undefined, 'highlight', RPR_KIDS)
-  if ('baseline' in set) setAttr(rPr, 'baseline', set.baseline ? String(Math.round(set.baseline * 1000)) : undefined)
+  if ('baseline' in set) setAttr(rPr, 'baseline', set.baseline ? percentage(set.baseline / 100, strict) : undefined)
 }
 
 /** where a link that has no relationship yet goes (`PRunSet.link`): in paragraphs on their way to a slide only */
@@ -186,8 +187,8 @@ const BULLETS = new Set(['buNone', 'buAutoNum', 'buChar', 'buBlip'])
 const LEVEL_STEP = 457200
 const MAX_MARL = 51206400
 
-/** paragraph-level changes made in the editor */
-export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
+/** paragraph-level changes made in the editor (`strict`: see `applyPRunSet`) */
+export function applyPPr(ppr: RNode, spec: PParaSpec, A: string, strict: boolean) {
   if (spec.algn) setAttr(ppr, 'algn', ALGN_OUT[spec.algn])
   const was = Number(getAttr(ppr, 'lvl') ?? 0)
   if (spec.lvl !== undefined && spec.lvl !== was) {
@@ -223,7 +224,7 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
       }
     }
   }
-  if (spec.lnPct) setOrdered(ppr, el(A + 'lnSpc', {}, [el(A + 'spcPct', { val: String(Math.round(spec.lnPct * 100000)) })]), 'lnSpc', PPR_KIDS)
+  if (spec.lnPct) setOrdered(ppr, el(A + 'lnSpc', {}, [el(A + 'spcPct', { val: percentage(spec.lnPct, strict) })]), 'lnSpc', PPR_KIDS)
   ppr.self = ppr.c.length === 0
 }
 
@@ -973,7 +974,7 @@ export class PptxPresentation {
    * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from. `lines`: where
    * the paragraphs of the text went, when the references say more of it than the words do (see `ParaMoves`).
    */
-  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[]; lines?: ParaMoves } {
+  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[], strict: boolean): { nodes: RNode[]; map: GenPara[]; lines?: ParaMoves } {
     const origBody = kidOf(orig, 'txBody')
     const origParas = kidsOf(origBody, 'p')
     const A = prefixOf((kidOf(origBody, 'bodyPr') ?? origParas[0])?.q ?? 'a:x') || 'a:'
@@ -986,7 +987,7 @@ export class PptxPresentation {
       const tplPPr = kidOf(tpl, 'pPr')
       const wants = spec.algn || spec.lvl !== undefined || spec.bullet || spec.lnPct
       const ppr = tplPPr ? clone(tplPPr) : wants ? el(A + 'pPr') : undefined
-      if (ppr && wants) applyPPr(ppr, spec, A)
+      if (ppr && wants) applyPPr(ppr, spec, A, strict)
       if (ppr) node.c.push(ppr)
       const end = kidOf(tpl, 'endParaRPr')
       const gp: GenPara = { k: spec.k, runs: [] }
@@ -999,7 +1000,7 @@ export class PptxPresentation {
       // (a run without properties gets none when what is set leaves nothing to say, as clearing does)
       const withSet = (own: RNode | undefined, set: PRunSet) => {
         const rPr = own ?? el(A + 'rPr')
-        applyPRunSet(rPr, set, A)
+        applyPRunSet(rPr, set, A, strict)
         return own || rPr.c.length || rPr.a.trim() ? rPr : undefined
       }
       for (const run of spec.runs) {
@@ -1036,7 +1037,7 @@ export class PptxPresentation {
       // (a paragraph that had none gets none; a new text, the usual one. One left without text keeps the look of what it had)
       if (spec.end && !gp.runs.length) {
         const rPr = baseRPr(spec.end.src) ?? el(A + 'rPr', { lang: 'en-US', dirty: '0' })
-        if (spec.end.set) applyPRunSet(rPr, spec.end.set, A)
+        if (spec.end.set) applyPRunSet(rPr, spec.end.set, A, strict)
         removeKids(rPr, (l) => l === 'hlinkClick' || l === 'hlinkMouseOver')
         rPr.self = rPr.c.length === 0
         node.c.push({ ...rPr, q: A + 'endParaRPr' })
@@ -1156,7 +1157,7 @@ export class PptxPresentation {
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
    * references they were built from (see `intern`). `size`: what the text takes, for a shape that grows to it.
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves; merged?: true }, step: boolean, size?: TextSize): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode, strict: boolean) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves; merged?: true }, step: boolean, size?: TextSize): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1175,7 +1176,7 @@ export class PptxPresentation {
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     dropDeadLinks(origShape, await this.pkg.rels(p))
-    const { nodes, map, lines, merged } = make(key, origShape, shape)
+    const { nodes, map, lines, merged } = make(key, origShape, shape, isStrict(curNodes))
     await this.linkRels(p, nodes)
     // (given as XML by a copy that made them before a slide they link to went)
     const rels = await this.pkg.rels(p)
@@ -1202,7 +1203,7 @@ export class PptxPresentation {
       retime(curNodes, sid, movesOf(lines, said, now), now.length)
     }
     const read = size && !cell && !merged ? await this.slide(index) : undefined
-    const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
+    const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!, isStrict(curNodes)))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
     this.pkg.setPart(p, text)
@@ -1276,7 +1277,7 @@ export class PptxPresentation {
    * to its text (`autofit: 'shape'`): it gets that size in the same step.
    */
   async setText(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step = false, size?: TextSize): Promise<SlideModel> {
-    return this.writeParas(index, sid, cell, (key, orig, shape) => this.buildParas(key, orig, shape, paras), step, size)
+    return this.writeParas(index, sid, cell, (key, orig, shape, strict) => this.buildParas(key, orig, shape, paras, strict), step, size)
   }
 
   /**
@@ -1300,7 +1301,7 @@ export class PptxPresentation {
       orig = this.template(p, sid, cell)!
     }
     dropDeadLinks(orig, await this.pkg.rels(p))
-    const made = this.buildParas(key, orig, shape, paras)
+    const made = this.buildParas(key, orig, shape, paras, isStrict(nodes))
     return { xml: made.nodes.map((n) => serialize(n)), map: made.map, ...(made.lines && !cell ? { lines: made.lines } : {}) }
   }
 
@@ -1468,10 +1469,10 @@ const lineKind = (n: string) => (FILLS.has(n) ? 'fill' : /Dash$/.test(n) ? 'dash
 
 const isJoin = (x: XEl) => x.n === 'round' || x.n === 'bevel' || x.n === 'miter'
 
-/** an `ST_PositivePercentage`, in hundred-thousandths or with a `%`, as a fraction */
+/** an `ST_PositivePercentage` as a fraction */
 const share = (v: string | undefined, not: number) => {
-  const n = v === undefined ? NaN : parseFloat(v) / (v.endsWith('%') ? 100 : 100000)
-  return Number.isFinite(n) && n >= 0 ? n : not
+  const n = fraction(v)
+  return n !== undefined && n >= 0 ? n : not
 }
 
 /** as many dashes and gaps as a custom dash is read for */
@@ -1658,7 +1659,7 @@ class SlideRenderer {
             return { ...picture, tile: false, ...(at ? { at } : {}) }
           }
           const flip = tile.a.flip === 'x' || tile.a.flip === 'y' || tile.a.flip === 'xy' ? tile.a.flip : undefined
-          const tiling: Tiling = { tx: emuToPx(num(tile.a.tx, 0)), ty: emuToPx(num(tile.a.ty, 0)), sx: num(tile.a.sx, 100000)! / 100000, sy: num(tile.a.sy, 100000)! / 100000, ...(flip ? { flip } : {}), ...(tile.a.algn ? { algn: tile.a.algn } : {}) }
+          const tiling: Tiling = { tx: emuToPx(num(tile.a.tx, 0)), ty: emuToPx(num(tile.a.ty, 0)), sx: fraction(tile.a.sx) ?? 1, sy: fraction(tile.a.sy) ?? 1, ...(flip ? { flip } : {}), ...(tile.a.algn ? { algn: tile.a.algn } : {}) }
           return { ...picture, tile: true, tiling }
         }
         case 'pattFill': {
@@ -1684,7 +1685,7 @@ class SlideRenderer {
     if (round) {
       /** the insets of a rectangle, which may reach outside the box; a side the file does not say is the box's */
       const insets = (rect: XEl | undefined): [number, number, number, number] => {
-        let [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(rect?.a[k], 0)! / 100000, -10, 10))
+        let [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(fraction(rect?.a[k]) ?? 0, -10, 10))
         for (let k = Math.round((still?.rot ?? 0) / 90) & 3; k > 0; k--) [l, t, r, b] = [t, r, b, l]
         if (still?.flipH) [l, r] = [r, l]
         if (still?.flipV) [t, b] = [b, t]
@@ -1798,8 +1799,8 @@ class SlideRenderer {
     const turns = sh.a.rotWithShape === undefined || sh.a.rotWithShape === '1' || sh.a.rotWithShape === 'true'
     const [mx, my] = [turns && box.flipH ? -1 : 1, turns && box.flipV ? -1 : 1]
     const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
-    const sx = num(sh.a.sx, 100000)! / 100000
-    const sy = num(sh.a.sy, 100000)! / 100000
+    const sx = fraction(sh.a.sx) ?? 1
+    const sy = fraction(sh.a.sy) ?? 1
     // (a slant of a quarter turn would be a line without end)
     const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89) * mx * my)
     const other: Record<string, string> = { ...(mx < 0 ? { l: 'r', r: 'l' } : {}), ...(my < 0 ? { t: 'b', b: 't' } : {}) }
@@ -1977,7 +1978,7 @@ class SlideRenderer {
     if (a.i !== undefined) out.i = a.i === '1' || a.i === 'true'
     if (a.u !== undefined) out.u = a.u
     if (a.strike !== undefined) out.strike = a.strike !== 'noStrike'
-    if (a.baseline !== undefined) out.baseline = Number(a.baseline) / 1000
+    if (a.baseline !== undefined) out.baseline = +((fraction(a.baseline) ?? 0) * 100).toFixed(3)
     if (a.cap !== undefined) out.cap = a.cap
     if (a.lang !== undefined) out.lang = a.lang
     // (hundredths of a point, within what the schema allows)
@@ -2037,17 +2038,17 @@ class SlideRenderer {
     for (const c of pPr.c) {
       switch (c.n) {
         case 'lnSpc': {
-          const pct = num(kid(c, 'spcPct')?.a.val)
+          const pct = fraction(kid(c, 'spcPct')?.a.val)
           const pts = num(kid(c, 'spcPts')?.a.val)
-          if (pct !== undefined) (out.lnPct = pct / 100000), (out.lnPts = undefined)
+          if (pct !== undefined) (out.lnPct = pct), (out.lnPts = undefined)
           else if (pts !== undefined) (out.lnPts = pts / 100), (out.lnPct = undefined)
           break
         }
         case 'spcBef':
         case 'spcAft': {
-          const pct = num(kid(c, 'spcPct')?.a.val)
+          const pct = fraction(kid(c, 'spcPct')?.a.val)
           const pts = num(kid(c, 'spcPts')?.a.val)
-          const v = pct !== undefined ? { pct: pct / 100000 } : { pts: (pts ?? 0) / 100 }
+          const v = pct !== undefined ? { pct } : { pts: (pts ?? 0) / 100 }
           if (c.n === 'spcBef') out.bef = v
           else out.aft = v
           break
@@ -2080,7 +2081,7 @@ class SlideRenderer {
           out.buSz = {}
           break
         case 'buSzPct':
-          out.buSz = { pct: clamp(num(c.a.val, 100000)!, 25000, 400000) / 100000 }
+          out.buSz = { pct: clamp(fraction(c.a.val) ?? 1, 0.25, 4) }
           break
         case 'buSzPts':
           out.buSz = { pts: clamp(num(c.a.val, 1800)!, 100, 400000) / 100 }
@@ -2166,8 +2167,8 @@ class SlideRenderer {
       else if (kid(bp, 'spAutoFit')) fitKind = 'shape'
       else if (kid(bp, 'noAutofit')) fitKind = undefined
     }
-    const fontScale = autofit ? num(autofit.a.fontScale, 100000)! / 100000 : 1
-    const lnReduce = autofit ? num(autofit.a.lnSpcReduction, 0)! / 100000 : 0
+    const fontScale = fraction(autofit?.a.fontScale) ?? 1
+    const lnReduce = fraction(autofit?.a.lnSpcReduction) ?? 0
     const { ins, anchor, ...place } = bodyPlace(bodyAttrs)
     const vert = flowOf(place.vert) && place.vert
     const count = listCounter()
