@@ -78,8 +78,9 @@ interface FieldState {
   instrAny?: boolean
   /** the innermost of them in its result whose result the PDF layout works out again */
   late?: FieldState
-  /** the innermost link */
+  /** the innermost link, and the number of the field that makes it */
   link?: string
+  linkN?: number
   /** of a page number field: the tracked changes its runs are in (each once, undefined: none), and its object */
   marks?: Map<string, TrackMark | undefined>
   made?: Inline
@@ -132,6 +133,7 @@ function settle(f: FieldState, below: FieldState | undefined): void {
   f.instrAny = !!below?.instrAny || (f.phase === 'instr' && !!f.closed)
   f.late = f.phase === 'result' && f.value !== undefined ? f : below?.late
   f.link = f.href ?? below?.link
+  f.linkN = f.href === undefined ? below?.linkN : f.n
 }
 
 /** an object that takes no room and shows nothing: a field's mark, markup that is only carried along */
@@ -749,8 +751,9 @@ export class Converter {
   private tableLayer?: Layer
   /** the tracked change (w:ins / w:del) the runs being read belong to */
   private tc?: TrackMark
-  /** the w:hyperlink the runs being read lie in */
+  /** the w:hyperlink the runs being read lie in, and how many fields had begun where it did: those may be around it */
   private lk?: string
+  private lkAfter = 0
   private boxDepth = 0
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
@@ -1112,10 +1115,12 @@ export class Converter {
           const link = id ? 'r:' + id : c.a.anchor ? 'a:' + c.a.anchor : undefined
           // (each w:hyperlink is its own: two of one target can differ in tooltip, frame…, and the writer carries those along)
           this.wraps.push(++this.wrapSeq)
-          const outer = this.lk
+          const [outer, after] = [this.lk, this.lkAfter]
           this.lk = link ?? lk
+          if (link) this.lkAfter = this.fieldSeq
           this.inlines(c.c, base, target ?? href, link ?? lk, sink)
           this.lk = outer
+          this.lkAfter = after
           this.wraps.pop()
           break
         }
@@ -1420,10 +1425,12 @@ export class Converter {
           }
           if (c.t) {
             fieldLink = f?.link !== undefined && f.whole && !this.lk ? 'f:' + f.link : undefined
+            // (a w:hyperlink in the result of the field is nearer: the text is in that link, as a picture there is)
+            const near = this.lk !== undefined && f?.linkN !== undefined && f.linkN <= this.lkAfter ? href : undefined
             // (the result of a field the PDF layout works out again: its instruction comes along)
             const late = f?.late
             if (late) late.resulted = true
-            text(c.t, s, f?.link ?? href, late?.value, late?.n)
+            text(c.t, s, near ?? f?.link ?? href, late?.value, late?.n)
           }
           break
         case 'ptab':

@@ -487,6 +487,8 @@ export function lookOver(host: RichHost, sel: Sel, within = linkIn(host, sel)): 
   const before = splitRuns(runs, s.o)[0].at(-1)
   const result = fld && before?.fld === fld && before.fn === fn ? { fld, fn } : {}
   const link = linkOf(first)
+  // (a link replaced whole among the words of a link that a field makes: the look of those beside it, see `lookAt`)
+  if (link !== undefined && link !== within && within?.startsWith('f:')) return undefined
   const own = link === undefined || link === within ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
   return { ...own, ...result }
 }
