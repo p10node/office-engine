@@ -602,6 +602,74 @@ describe('ods → xlsx: formulas and number formats', () => {
   })
 })
 
+describe('names that Excel does not take (.ods)', () => {
+  const num = (v: number, formula = '') => cellXml(`${formula && `table:formula="of:=${formula}"`} office:value-type="float" office:value="${v}"`, String(v))
+  const line = (...cells: string[]) => `<table:table-row>${cells.join('')}</table:table-row>`
+  const link = (to: string) => `<table:table-cell office:value-type="string"><text:p><text:a xlink:href="${to}" xlink:type="simple">${to}</text:a></text:p></table:table-cell>`
+  const range = (name: string, addr: string) => `<table:named-range table:name="${name}" table:base-cell-address="$Order.$A$1" table:cell-range-address="${addr}"/>`
+  const expression = (name: string, e: string) => `<table:named-expression table:name="${name}" table:base-cell-address="$Order.$A$1" table:expression="of:=${e}"/>`
+  const names = (...list: string[]) => `<table:named-expressions>${list.join('')}</table:named-expressions>`
+  const table = (name: string, attrs: string, ...inner: string[]) => `<table:table table:name="${name}" ${attrs}>${inner.join('')}</table:table>`
+  const definedNames = (wb: string) => Object.fromEntries([...wb.matchAll(/<definedName name="([^"]*)"(?: localSheetId="(\d+)")?[^>]*>([^<]*)/g)].map((m) => [m[2] ? `${m[1]} of ${m[2]}` : m[1], m[3]]))
+  const formulas = (xml: string) => [...xml.matchAll(/<f>([^<]*)/g)].map((m) => m[1])
+
+  // (the columns of LibreOffice ended at AMJ: `TAX2024` was no cell there)
+  test('one that is a cell there is called otherwise, and so it is in each formula, name and link', async () => {
+    const bytes = await ods(
+      table('Order', '', line(num(100), num(0.2)), line(num(20, '[.A1]*TAX2024')), line(num(20, '[.A1]*tax2024')), line(num(41, 'Twice+1')), line(num(20, 'SUM(INDEX(ROW2;2))')), line(link('#TAX2024'))) +
+        names(range('TAX2024', '$Order.$B$1'), expression('Twice', '[$Order.$A$1]*TAX2024*2'), range('ROW2', '$Order.$A$1:.$B$2')),
+    )
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    expect([1, 2, 3, 4].map((r) => after.text(r, 0))).toEqual(['40', '40', '81', '40'])
+    const saved = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(definedNames((await saved.text('xl/workbook.xml'))!)).toEqual({ _TAX2024: 'Order!$B$1', Twice: 'Order!$A$1*_TAX2024*2', _ROW2: 'Order!$A$1:$B$2' })
+    const xml = (await saved.text('xl/worksheets/sheet1.xml'))!
+    expect(formulas(xml)).toEqual(['A1*_TAX2024', 'A1*_TAX2024', 'Twice+1', 'SUM(INDEX(_ROW2,2,0))'])
+    expect(xml).toContain('location="_TAX2024"')
+  })
+
+  // ([MS-XLSB] 2.5.166: no address of a cell, and nothing that begins with a row or a column by its number. The one past
+  // the last row is a name to Excel, and a row of a large text file here)
+  test('only those are, and no two become the same', async () => {
+    const list = ['XFD1', 'XFE1', 'YTD2024', 'T0', 'Q20241231', 'C2H6', 'r1', 'Rate', '_TAX1', 'TAX1', '_TAX1_2', 'Net_', 'Net?', 'Größe', 'µ']
+    const part = await converted(await ods(table('Order', '', ...list.map((n) => line(num(1, `${n}*2`)))) + names(...list.map((n, i) => range(n, `$Order.$B$${i + 1}`)))))
+    const called = ['_XFD1', 'XFE1', 'YTD2024', 'T0', '_Q20241231', '_C2H6', '_r1', 'Rate', '_TAX1', '_TAX1_3', '_TAX1_2', 'Net_', 'Net__2', 'Größe', 'µ']
+    expect(definedNames(await part('xl/workbook.xml'))).toEqual(Object.fromEntries(called.map((n, i) => [n, `Order!$B$${i + 1}`])))
+    expect(formulas(await part('xl/worksheets/sheet1.xml'))).toEqual(called.map((n) => `${n}*2`))
+  })
+
+  test('a name of one sheet, used on another', async () => {
+    const bytes = await ods(
+      table('Order', '', line(num(6, 'Two.rate*2'), num(10, "'It''s'.VAT19*2"), num(10, "$'It''s'.$$VAT19*2"), num(14, 'rate*2')), line(num(8, "['It''s'.A1]+Two.rate"), link('#Two.rate'))) +
+        table('Two', '', line(num(3)), names(range('rate', '$Two.$A$1'))) +
+        table("It's", '', line(num(5, 'VAT19'), num(5)), names(range('VAT19', "$'It''s'.$B$1"))) +
+        names(expression('rate', '7')),
+    )
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(1)
+    await sheet(2)
+    await sheet(0)
+    await engine.call('xlsx.set', [1, [{ r: 0, c: 0, input: '30' }]])
+    await engine.call('xlsx.set', [2, [{ r: 0, c: 1, input: '50' }]])
+    const after = await sheet(0)
+    expect([after.row(0, 4), after.text(1, 0)]).toEqual([['60', '100', '100', '14'], '80'])
+    const part = await converted(bytes)
+    const xml = await part('xl/worksheets/sheet1.xml')
+    expect(formulas(xml)).toEqual(['Two!rate*2', "'It''s'!_VAT19*2", "'It''s'!_VAT19*2", 'rate*2', "'It''s'!A1+Two!rate"])
+    expect(xml).toContain('location="Two!rate"')
+    expect(definedNames(await part('xl/workbook.xml'))).toEqual({ rate: '7', 'rate of 1': 'Two!$A$1', '_VAT19 of 2': "'It''s'!$B$1" })
+  })
+
+  // (LibreOffice keeps Excel's own names of an .xlsx beside what it made of them: two of one name are a damaged file)
+  test("the print area is the table's, whatever name there is for it besides", async () => {
+    const part = await converted(await ods(table('Order', 'table:print-ranges="$Order.$A$1:$Order.$B$3"', line(num(1)), names(range('_xlnm.Print_Area', '$Order.$A$1:.$C$9'), range('rate', '$Order.$A$1')))))
+    expect((await part('xl/workbook.xml')).match(/<definedName [^/]*/g)).toEqual(['<definedName name="_xlnm.Print_Area" localSheetId="0">Order!$A$1:$B$3<', '<definedName name="rate" localSheetId="0">Order!$A$1<'])
+  })
+})
+
 describe('protected sheets (.ods)', () => {
   const auto =
     '<style:style style:name="open" style:family="table-cell"><style:table-cell-properties style:cell-protect="none"/></style:style>' +

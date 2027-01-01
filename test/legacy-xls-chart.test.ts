@@ -87,6 +87,13 @@ describe('xls: charts', () => {
     expect(g.series.map((s) => s.values)).toEqual([[20, 30, 40], [3, 4, 5]])
   })
 
+  test('a name that is a cell in the larger sheet of a workbook is called otherwise, here too', async () => {
+    const named = (n: string, tokens: Bytes) => rec(0x0018, u16(0), u8(0), u8(n.length), u16(tokens.length), u16(0), u16(0), u32(0), chars(n), tokens)
+    const body = chart([series({ ...EAST, val: ptg.nameX(0, 1) }), axes(0, catAxis(), valAxis(), group(bar()))])
+    const bytes = book([placed(body, AT)], { extra: [...LINKS, named('QTY2024', EAST.val)] })
+    expect(await (await parts(bytes)).text('xl/charts/chart1.xml')).toContain('_QTY2024</c:f>')
+  })
+
   test('a number format longer than Excel allows is left out', async () => {
     const body = chart([series(EAST), axes(0, catAxis(), valAxis(undefined, undefined, rec(0x104e, u16(200))), group(bar()))])
     const axis = async (code: string) => /<c:valAx>.*?<c:numFmt ([^>]*)\/>/.exec(await (await parts(book([placed(body, AT)], { formats: [[200, code]] }))).text('xl/charts/chart1.xml'))![1]

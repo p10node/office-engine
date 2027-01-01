@@ -7,12 +7,13 @@
  * conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
-import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlDefinedNames, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { addDocProps, type DocProps } from '../props'
 import { escAttr } from '../../raw'
 import { colName, XlsxWorkbook } from '../../xlsx/workbook'
 import { OpcPackage } from '../../opc'
 import { digitPx } from '../../xlsx/digits'
+import { isCellName } from '../../xlsx/formula/lexer'
 import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
 import { fontOfSet } from '../rtf/codepage'
 import { codepageDecoder, Parts, R, str8At } from './biff'
@@ -353,6 +354,12 @@ class XlsBook {
     const used = new Set<string>()
     if (!this.sheets.length) this.sheets.push({ pos: -1, state: 0, type: 0, name: 'Sheet1' })
     this.sheetNames = this.sheets.map((s) => sheetName(s.name, used))
+    // a name such as TAX2024 is a cell in the larger sheet of an XLSX workbook: it is called _TAX2024 there, as Excel does
+    // it (not a built-in name, nor that of a macro or a function)
+    const names = this.names.filter((n) => !(n.flags & 0x2e))
+    const renamed = smlDefinedNames(names.map((n) => n.name), (n) => (isCellName(n) ? `_${n}`.slice(0, 255) : n))
+    const nameNow = (name: string) => renamed.get(name.toLowerCase()) ?? name
+    for (const n of names) n.name = nameNow(n.name)
     const styles = new XlsxStyles(this.fonts, this.xfs, this.formats, this.palette)
     const strings = new SharedStrings(this.sst, styles)
     const formulas = this.formulaEnv()
@@ -406,6 +413,12 @@ class XlsBook {
       }
       if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
       const model = readSheet(env, this.data, at)
+      for (const l of model.links) {
+        // (a place in this workbook, which may be a name: `TAX2024`, `Costs!TAX2024`)
+        if (l.target || !l.location) continue
+        const at = l.location.lastIndexOf('!') + 1
+        l.location = l.location.slice(0, at) + nameNow(l.location.slice(at))
+      }
       const charts: string[] = []
       const anchors: Anchor[] = []
       for (const c of model.charts) {

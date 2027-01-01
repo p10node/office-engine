@@ -10,7 +10,7 @@
  * last column: those are never expanded. Empty rows below the content are dropped (unless formatted, and few),
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
-import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlDefinedNames, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText, xText } from '../../raw'
 import { digitPx } from '../../xlsx/digits'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
@@ -173,11 +173,15 @@ class OdsConverter {
   private truncated = false
   private listable = MAX_LISTED
   private view: ReturnType<typeof viewSettings>
-  private defined: string[] = []
+  /** the defined names written, each by its sheet and its name in lower case */
+  private defined = new Map<string, string>()
   private sheetOf = (s: string) => this.names.get(s) ?? this.lowerNames.get(s.toLowerCase()) ?? s
+  /** the file's names that a workbook writes otherwise, in lower case: one Excel does not take (`tax2024`), and one of a sheet on another (`costs.rate`) */
+  private renamed = new Map<string, string>()
+  private nameOf = (name: string, sheet?: string) => this.renamed.get((sheet === undefined ? name : `${sheet}.${name}`).toLowerCase())
   /** the named ranges, in lower case, and whether each is of several rows and columns (wherever it is defined) */
   private blocks = new Map<string, boolean>()
-  private block = (name: string) => this.blocks.get(name.toLowerCase()) ?? false
+  private block = (name: string) => this.blocks.get(name.slice(name.lastIndexOf('!') + 1).toLowerCase()) ?? false
   /** the sheets, and what the file keeps of those of other files */
   private tables: ONode[]
   private linked: LinkedFiles
@@ -306,7 +310,7 @@ class OdsConverter {
   /** a formula in Excel syntax, or undefined when it has none Excel would read (the cell keeps its value) */
   private formula(src: string): string | undefined {
     return this.linked.reading((other) => {
-      const f = excelFormula(src, this.sheetOf, this.block, other)
+      const f = excelFormula(src, this.sheetOf, this.block, this.nameOf, other)
       if (!f || f.length > 8192) return undefined
       const parses = (x: string) => {
         try {
@@ -707,7 +711,7 @@ class OdsConverter {
     const page = pageSetup(this.pkg.styles, tableStyle?.attrs['style:master-page-name'], this.pkg.heightsIncludeSpace)
 
     // defined names of the sheet: print area, print titles, autofilter
-    const local = (n: string, v: string, hidden = false) => this.defined.push(`<definedName name="${n}" localSheetId="${index}"${hidden ? ' hidden="1"' : ''}>${escText(v)}</definedName>`)
+    const local = (n: string, v: string, hidden = false) => this.define(n, v, index, hidden)
     const abs = (r: string) => r.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/g, '$$$2$$$4')
     const printRanges = rangeList(table.attrs['table:print-ranges'] ?? '')
       .map((r) => rangeOnSheet(r))
@@ -749,9 +753,15 @@ class OdsConverter {
     return { name, odfName, hidden, head, rows: rowBlobs, tail, links, notes }
   }
 
+  /** writes a name, of the workbook or of the sheet at `local`, which has one of it: the first counts */
+  private define(name: string, text: string, local?: number, hidden = false) {
+    const key = `${local ?? ''} ${name.toLowerCase()}`
+    if (this.defined.has(key)) return
+    this.defined.set(key, `<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}${hidden ? ' hidden="1"' : ''}>${escText(xText(text))}</definedName>`)
+  }
+
   /** named ranges and expressions (global, or of the sheet at `local`) */
   private namedExpressions(container: ONode | undefined, local?: number) {
-    const used = new Set<string>()
     for (const n of children(container)) {
       const raw = n.attrs['table:name']
       if (!raw) continue
@@ -764,24 +774,30 @@ class OdsConverter {
         })
       } else if (n.name === 'table:named-expression') {
         const e = n.attrs['table:expression'] ?? ''
-        v = this.linked.reading((other) => excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block, other))
+        v = this.linked.reading((other) => excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block, this.nameOf, other))
       }
-      const name = definedName(raw)
-      if (!v || used.has(name.toLowerCase())) continue
+      if (!v) continue
       // (its relative parts are written as the base cell reads them, those of an XLSX name as A1 does)
       const base = /^\$?([A-Z]+)\$?(\d+)$/.exec(rangeOnSheet(n.attrs['table:base-cell-address'] ?? '')?.range ?? '')
       if (base) v = nameFrom(v, Number(base[2]) - 1, colIndex(base[1]))
-      used.add(name.toLowerCase())
-      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(xText(v))}</definedName>`)
+      this.define(this.nameOf(raw) ?? raw, v, local)
     }
   }
 
   async convert(): Promise<Blob> {
     const { tables } = this
     const used = new Set<string>()
+    const namesIn = (n: ONode) => children(child(n, 'table:named-expressions')).flatMap((k) => k.attrs['table:name'] || [])
+    const all = [this.body, ...tables].flatMap(namesIn)
+    this.renamed = smlDefinedNames(all, definedName)
+    const inFile = new Set(all.map((n) => n.toLowerCase()))
     const tnames = tables.map((t, i) => {
       const odf = t.attrs['table:name'] ?? `Sheet${i + 1}`
       const x = sheetName(odf, used)
+      for (const n of namesIn(t)) {
+        const elsewhere = `${odf}.${n}`.toLowerCase()
+        if (!inFile.has(elsewhere)) this.renamed.set(elsewhere, `${quoteSheet(x)}!${this.nameOf(n) ?? n}`)
+      }
       this.names.set(odf, x)
       if (!this.lowerNames.has(odf.toLowerCase())) this.lowerNames.set(odf.toLowerCase(), x)
       return x
@@ -792,7 +808,8 @@ class OdsConverter {
     let active = tables.findIndex((t) => t.attrs['table:name'] === this.view.global.get('ActiveTable'))
     if (active < 0 || hidden[active]) active = Math.max(0, hidden.indexOf(false))
     for (const n of [this.body, ...tables].flatMap((k) => children(child(k, 'table:named-expressions'), 'table:named-range'))) {
-      const name = (n.attrs['table:name'] ?? '').toLowerCase()
+      const raw = n.attrs['table:name'] ?? ''
+      const name = (this.nameOf(raw) ?? raw).toLowerCase()
       this.blocks.set(name, (this.blocks.get(name) ?? true) && isBlock(excelRef(rangeList(n.attrs['table:cell-range-address'] ?? '')[0] ?? '')))
     }
     const sheets: SheetOut[] = tables.map((t, i) => this.sheet(t, tnames[i], i, i === active, hidden[i]))
@@ -811,7 +828,7 @@ class OdsConverter {
           // a place in the document: "#Sheet2.A1", "#Sheet2", "#Name"
           const t = l.target.slice(1)
           const r = rangeOnSheet(t)
-          const loc = r?.sheet !== undefined ? `${quoteSheet(this.sheetOf(r.sheet))}!${r.range}` : this.names.has(t) ? `${quoteSheet(this.sheetOf(t))}!A1` : t
+          const loc = r?.sheet === undefined && this.names.has(t) ? `${quoteSheet(this.sheetOf(t))}!A1` : (this.nameOf(t) ?? (r?.sheet !== undefined ? `${quoteSheet(this.sheetOf(r.sheet))}!${r.range}` : t))
           links += `<hyperlink ref="${l.ref}" location="${escAttr(loc)}" display="${escAttr(t)}"/>`
         } else if (l.target.length < 2080) {
           // (the folder of the file itself has no name of its own from there)
@@ -857,7 +874,7 @@ class OdsConverter {
       date1904: this.date1904,
       workbookPr: true,
       externalLinks: this.linked.write(pack),
-      definedNames: this.defined.length ? `<definedNames>${this.defined.join('')}</definedNames>` : '',
+      definedNames: this.defined.size ? `<definedNames>${[...this.defined.values()].join('')}</definedNames>` : '',
     })
   }
 }

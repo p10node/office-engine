@@ -239,6 +239,28 @@ export function smlSheetName(name: string, used: Set<string>, biff = false): str
   return out
 }
 
+/**
+ * Names of cells and formulas that Excel does not take, by what a file of another kind calls them (in lower case), with
+ * what they are called in a workbook: what `fit` makes of each, and a number where that is the name of another.
+ */
+export function smlDefinedNames(names: string[], fit: (name: string) => string): Map<string, string> {
+  const out = new Map<string, string>()
+  const used = new Set(names.map((n) => n.toLowerCase()))
+  const next = new Map<string, number>()
+  for (const name of names) {
+    const fitting = fit(name)
+    if (fitting === name || out.has(name.toLowerCase())) continue
+    const low = fitting.toLowerCase()
+    let now = fitting
+    let k = next.get(low) ?? 2
+    while (used.has(now.toLowerCase())) now = `${fitting.slice(0, 240)}_${k++}`
+    next.set(low, k)
+    used.add(now.toLowerCase())
+    out.set(name.toLowerCase(), now)
+  }
+  return out
+}
+
 /** Deduplicating builder for XLSX `xl/styles.xml` (fonts, fills, borders, numFmts, cellXfs). */
 export class StyleSheetBuilder {
   private fontIds = new Map<string, number>()

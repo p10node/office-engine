@@ -492,8 +492,12 @@
  *   in. A copy of before has nothing under merged cells, and leaves it out of its sums, shows what is hidden, and comes
  *   to #REF! for the other file, whose cells are a hidden sheet there. An `.xls` sheet that hides its empty rows shows
  *   those with a record of their own, which a copy of before hides
+ * - 166: a name of an `.ods` or `.xls` file that is a cell in a workbook (`TAX2024`) is called `_TAX2024`, in the
+ *   formulas, names and links that use it too: those of a copy of before read the cell. Iterative calculation and
+ *   precision as displayed are on where such a file has them on: a copy of before shows 0 in a circle, and computes
+ *   with all digits (each copy converts the upload itself)
  */
-export const OPS_REV = 165
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

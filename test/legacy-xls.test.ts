@@ -536,6 +536,62 @@ describe('xls: records xlwt does not write', () => {
   })
 })
 
+// (the columns of an .xls sheet end at IV: `TAX2024` is no cell of it)
+describe('xls: names that are cells in the larger sheet of a workbook', () => {
+  const own = (sheets: number) => [rec(0x01ae, u16(sheets), u16(0x0401)), rec(0x0017, u16(sheets), ...Array.from({ length: sheets }, (_, i) => cat(u16(0), u16(i), u16(i))))]
+  const name = (n: string, tokens: number[], itab = 0) => rec(0x0018, u16(0), u8(0), u8(n.length), u16(tokens.length), u16(0), u16(itab), u32(0), chars8(n), tokens)
+  const printArea = (tokens: number[]) => rec(0x0018, u16(0x20), u8(0), u8(1), u16(tokens.length), u16(0), u16(1), u32(0), [0, 6], tokens)
+  const namesOf = (wb: string) => [...wb.matchAll(/<definedName name="([^"]*)"[^>]*>([^<]*)/g)].map((m) => `${m[1]} = ${m[2]}`)
+
+  test('are called otherwise in every formula, name, print area and link', async () => {
+    const { engine, sheet } = await openXls(
+      xlsFile({
+        sheets: [
+          {
+            name: 'Order',
+            records: [
+              number(0, 0, 100), number(0, 1, 0.2),
+              formula(1, 0, cat(ptg.ref(0, 0), ptg.name(1), ptg.op(0x05)), 20),
+              formula(2, 0, cat(ptg.name(2), ptg.int(1), ptg.op(0x03)), 41),
+              formula(3, 0, cat(ptg.ref(0, 0), ptg.name(3), ptg.op(0x03)), 103),
+              hlinkPlace(4, 0, 'TAX2024'), hlinkPlace(5, 0, 'Two!JAN1'), hlinkPlace(6, 0, 'Two!A1'),
+              // (a name of the other file)
+              rec(0x01b8, u16(7), u16(7), u16(0), u16(0), STD_LINK, u32(2), u32(0x1b), hstr('There'), URL_CLSID, u32(22), cat(...[...'other.xlsx'].map((ch) => u16(ch.charCodeAt(0))), u16(0)), hstr('TAX2024')),
+            ],
+          },
+          { name: 'Two', records: [number(0, 0, 3), formula(1, 0, ptg.name(3), 3)] },
+        ],
+        extra: [
+          ...own(2),
+          name('TAX2024', ptg.area3d(0, 0, 0, 1, 1, false)),
+          name('Twice', cat([0x3a, ...u16(0), ...u16(0), ...u16(0)], ptg.name(1), ptg.op(0x05), ptg.int(2), ptg.op(0x05))),
+          name('JAN1', [0x3a, ...u16(1), ...u16(0), ...u16(0)], 2),
+          name('PRN1', ptg.area3d(0, 0, 4, 0, 2, false)),
+          printArea(ptg.name(4)),
+        ],
+      }),
+    )
+    await sheet(1)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    expect([1, 2, 3].map((r) => after.text(r, 0))).toEqual(['40', '81', '203'])
+    const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(namesOf((await zip.text('xl/workbook.xml'))!)).toEqual(['_TAX2024 = Order!$B$1:$B$1', 'Twice = Order!$A$1*_TAX2024*2', '_JAN1 = Two!$A$1', '_PRN1 = Order!$A$1:$C$5', '_xlnm.Print_Area = _PRN1'])
+    const xml = (await zip.text('xl/worksheets/sheet1.xml'))!
+    expect([...xml.matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(['A1*_TAX2024', 'Twice+1', 'A1+Two!_JAN1'])
+    expect([...xml.matchAll(/ location="([^"]*)"/g)].map((m) => m[1])).toEqual(['_TAX2024', 'Two!_JAN1', 'Two!A1', 'TAX2024'])
+  })
+
+  test('only those are, and no two become the same', async () => {
+    const list = ['IW1', 'XFD65537', 'XFE1', 'YTD2024', 'T0', 'C300', 'Rate', 'TAX1', '_TAX1']
+    const x = await xlsxParts(xlsFile({ sheets: [{ name: 'S', records: list.map((_, i) => formula(i, 0, ptg.name(i + 1), 0)) }], extra: [...own(1), ...list.map((n, i) => name(n, ptg.int(i)))] }))
+    const called = ['_IW1', '_XFD65537', 'XFE1', 'YTD2024', 'T0', '_C300', 'Rate', '_TAX1_2', '_TAX1']
+    expect(namesOf(await x.text('xl/workbook.xml'))).toEqual(called.map((n, i) => `${n} = ${i}`))
+    expect([...(await x.text('xl/worksheets/sheet1.xml')).matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(called)
+  })
+})
+
 describe('xls: other files', () => {
   test('a password-protected workbook says so', async () => {
     const file = xlsFile({ head: [rec(0x002f, u16(1), u16(1), u16(1), new Array(48).fill(0))], sheets: [{ name: 'S', records: [] }] })

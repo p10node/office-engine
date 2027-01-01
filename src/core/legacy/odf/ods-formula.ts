@@ -152,17 +152,32 @@ export function excelRef(ref: string, sheetName: (s: string) => string = (s) => 
 
 const ERRORS = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#GETTING_DATA']
 
+/** how a formula of the workbook writes a name of the file, `sheet`: one of that sheet alone; undefined where there is none */
+export type NameOf = (name: string, sheet?: string) => string | undefined
+
+// (255 characters are the most a name has in Excel. With no end to the count, each of many apostrophes would look through the whole formula)
+const MARKED = /(?:\$?'((?:[^']|''){1,255})'\.(?:\$\$)?|\$\$)(?:'((?:[^']|''){1,255})'|([A-Za-z_\\\u00a1-\uffff][\w.?\\\u00a1-\uffff]*))/y
+
+/** the name at `i`, where its sheet stands before it in quotes, or the mark of a name (OpenFormula, 5.11): `'My sheet'.rate`, `$$rate` */
+function markedName(f: string, i: number): { name: string; sheet?: string; end: number } | undefined {
+  MARKED.lastIndex = i
+  const m = MARKED.exec(f)
+  const text = (quoted: string | undefined) => quoted?.replace(/''/g, "'")
+  return m ? { name: text(m[2]) ?? m[3], sheet: text(m[1]), end: MARKED.lastIndex } : undefined
+}
+
 /**
  * An OpenFormula formula in Excel syntax (no leading "="); undefined when it isn't one we can read, or reads another
  * file in a way a workbook cannot. `sheetName` maps sheet names (some are renamed to fit Excel's rules); `block` says
- * whether a name of the workbook stands for cells of several rows and columns; `other` names the sheets of other files.
+ * whether a name of the workbook stands for cells of several rows and columns; `nameOf` maps its names; `other` names
+ * the sheets of other files.
  */
-export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false, other?: OtherSheet): string | undefined {
-  const f = translated(src, sheetName, block, other)
+export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false, nameOf: NameOf = () => undefined, other?: OtherSheet): string | undefined {
+  const f = translated(src, sheetName, block, nameOf, other)
   return f === undefined || readsClosedBook(f) ? undefined : foreignFormula(f)
 }
 
-function translated(src: string, sheetName: ((s: string) => string) | undefined, block: (name: string) => boolean, other: OtherSheet | undefined): string | undefined {
+function translated(src: string, sheetName: ((s: string) => string) | undefined, block: (name: string) => boolean, nameOf: NameOf, other: OtherSheet | undefined): string | undefined {
   let f = src.trim()
   const ns = /^([a-z][\w-]*):(?==)/i.exec(f)
   if (ns) {
@@ -186,6 +201,7 @@ function translated(src: string, sheetName: ((s: string) => string) | undefined,
     if (out.includes('\u0001', start)) out = out.slice(0, start) + infix(out.slice(start))
   }
   const n = f.length
+  let marked: ReturnType<typeof markedName>
   for (let i = 0; i < n; ) {
     const c = f[i]
     if (c === '"') {
@@ -263,17 +279,22 @@ function translated(src: string, sheetName: ((s: string) => string) | undefined,
         out += c
         i++
       }
-    } else if (/[A-Za-z_\\\u00c0-\uffff]/.test(c)) {
+    } else if ((c === "'" || c === '$') && (marked = markedName(f, i))) {
+      const name = nameOf(marked.name, marked.sheet)
+      // (none of that sheet)
+      if (!name && marked.sheet) return undefined
+      out += name ?? marked.name
+      i = marked.end
+    } else if (/[A-Za-z_\\\u00a1-\uffff]/.test(c)) {
       let j = i + 1
-      while (j < n && /[\w.\\\u00c0-\uffff]/.test(f[j])) j++
+      while (j < n && /[\w.?\\\u00a1-\uffff]/.test(f[j])) j++
       const word = f.slice(i, j)
       let k = j
       while (k < n && f[k] === ' ') k++
       const prev = out[out.length - 1]
       if (/^(AND|OR|XOR)$/i.test(word) && prev !== undefined && /[\w)"'!?%}$]/.test(prev)) out += `\u0001${word.toUpperCase()}\u0001`
       else if (f[k] === '(') out += excelFunction(word)
-      else if (/^(TRUE|FALSE)$/i.test(word)) out += word.toUpperCase()
-      else out += word
+      else out += nameOf(word) ?? (/^(TRUE|FALSE)$/i.test(word) ? word.toUpperCase() : word)
       i = j
     } else if (/[0-9.]/.test(c)) {
       const m = /^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(f.slice(i, i + 64))

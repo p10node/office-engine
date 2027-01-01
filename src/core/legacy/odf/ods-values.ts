@@ -1,4 +1,5 @@
 /** Reading OpenDocument spreadsheet cells: dates, durations, errors, text, links; Excel's names for sheets and names. */
+import { isCellName } from '../../xlsx/formula/lexer'
 import { isR1C1 } from '../../xlsx/formula/refs'
 import { descendants, textContent, type ONode } from './common'
 
@@ -45,8 +46,8 @@ export { smlSheetName as sheetName } from '../../ooxml'
 
 /** a defined name as Excel takes it */
 export function definedName(name: string): string {
-  let n = name.replace(/[^\w.\\\u00c0-\uffff]/g, '_')
-  if (!/^[A-Za-z_\\\u00c0-\uffff]/.test(n) || /^[A-Za-z]{1,3}\d+$/.test(n) || /^[RC]$/i.test(n) || /^R\d*C\d*$/i.test(n) || isR1C1(n)) n = '_' + n
+  let n = name.replace(/[^\w.\\\u00aa\u00b5\u00ba\u00c0-\uffff]/g, '_')
+  if (/^[\d.]/.test(n) || !n || /^(?:R\d*C\d*|TRUE|FALSE)$/i.test(n) || isR1C1(n) || isCellName(n)) n = '_' + n
   return n.slice(0, 255)
 }
 
