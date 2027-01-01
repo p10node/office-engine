@@ -1600,8 +1600,13 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   }
   /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
   const fromBar = (apply: () => void) => {
-    const sel = editor.input.sel() ?? editor.all()
-    if (sel) editor.input.withFormatSelection(sel, apply)
+    const { input } = editor
+    const sel = input.sel()
+    const all = sel ?? editor.all()
+    if (!all) return
+    input.withFormatSelection(all, apply)
+    // (with nothing selected it is for all of the text, which does not stay selected: the next letter would replace it)
+    if (!sel && input.lastSel === all) input.lastSel = null
   }
 
   // (the document's font and its size, which the runs of a paragraph of exact lines go by, its default tab stop, its decimal symbol, and its lines under the spaces a line ends with: read by `.de-p`)
@@ -2017,7 +2022,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     if (behind && !floatSelected(behind)) items.push({ label: str.docx.selectBehind, icon: 'image', sep: items.length > 0, run: () => editor.selectObject(behind.pa, behind.o) })
     items.push(
       { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
-      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
+      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged && !editor.input.ranged, run: () => copyCut('copy') },
       { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), disabled: !s, run: () => void paste(false) },
       { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), disabled: !s, run: () => void paste(true) },
       { label: str.common.delete, icon: 'trash', disabled: !ranged || !!s?.img, run: () => editor.deleteSelection() },

@@ -292,6 +292,9 @@ function onLine(p: HTMLElement, first: boolean, x: number): { node: Node; offset
 /** the paragraph element a DOM node is in */
 const paraOf = (n: Node | null | undefined) => (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest<HTMLElement>('[data-pa]') ?? null
 
+/** what is only shown, not edited, with a DOM node in it */
+const shutAround = (n: Node | null) => (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest('[contenteditable="false"]') ?? null
+
 /** what `el` and everything in it hold now; the call returned puts that back, with the same nodes */
 function keepDom(el: Node): () => void {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
@@ -1371,8 +1374,11 @@ const attachedInputs = new WeakMap<HTMLElement, RichInput>()
 export function focusWithSelection(element: HTMLElement) {
   const input = attachedInputs.get(element)
   const selection = input?.formatSelection()
+  // (the browser puts a caret at the start of what it gives the focus: text that is only shown stays selected)
+  const shown = selection ? null : input?.shownSelection()
   element.focus({ preventScroll: true })
   if (selection) input?.restore(selection)
+  else shown?.()
 }
 
 /** both ends of the selection are in paragraphs */
@@ -1400,9 +1406,10 @@ export class RichInput {
   root: HTMLElement | null = null
   private out = new WayOut()
   /**
-   * A press on an object of a header or footer left the text without a selection. The browser keeps a caret of its own
-   * on the page container, and one at the top of the pages shown once they are scrolled: nothing is read from it, typed
-   * at it or moved, until there is a selection in the text or a command selects (see `landed`, `restore`).
+   * A press on an object of a header or footer left the text without a selection, or one of text that is only shown (see
+   * `inShown`). The browser keeps a caret of its own on the page container, and one at the top of the pages shown once
+   * they are scrolled: nothing is read from it, typed at it or moved, until there is a selection in the text or a command
+   * selects (see `landed`, `restore`).
    */
   private left = false
   private composing: Sel | null = null
@@ -1448,8 +1455,8 @@ export class RichInput {
   }
   /** the pointer is down in the text */
   private held = false
-  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages; `para`: the paragraph three clicks were made in */
-  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean; by: MouseEvent; para?: string } | null = null
+  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages; `para`: the paragraph three clicks were made in; `shown`: it was on text that is only shown */
+  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean; by: MouseEvent; para?: string; shown?: boolean } | null = null
   /** paragraphs selected with three clicks of which a page is not shown: `lastSel` has it drawn, and they are selected on it then */
   private waits: Sel | null = null
   /** what three clicks in a paragraph selected: a click with Shift goes on from it by whole paragraphs, as long as it is the selection */
@@ -1653,6 +1660,33 @@ export class RichInput {
     return !(shut && this.root?.contains(shut)) && !!this.host.para(el.dataset.pa!)
   }
 
+  /** the selection as the browser has it now, before anything goes by it: one in the text, or of text that is only shown */
+  private follow() {
+    this.keepIn()
+    if (this.left || this.composing || !this.inShown() || this.readSel()) return
+    this.clearSelection()
+    this.left = true
+    // (nor does an edit still to be drawn put a caret back)
+    this.host.moved?.(null)
+  }
+
+  /**
+   * The selection is one of text that is only shown. It is there to be copied; the text has none meanwhile, also not the
+   * one before it. (A press within what was selected leaves the browser with none there, or with a caret of its own.)
+   */
+  private inShown(): boolean {
+    const s = this.root && selPoints(this.root)
+    // (the view was built anew under the caret: `repair` puts it back)
+    if (!s || (this.seen && !this.seen.isConnected)) return false
+    return !!this.press?.shown || [s.anchorNode, s.focusNode].some(this.onlyShown)
+  }
+
+  /** text that is only shown, as a table in a cell. (What is in a text box is for the text at the place of the box.) */
+  private onlyShown = (n: Node | null): boolean => {
+    const shut = shutAround(n)
+    return !!shut && !!this.root?.contains(shut) && !paraOf(n) && (shut.matches('.de-p') || !!shut.querySelector('.de-p'))
+  }
+
   /**
    * The caret and both ends of a selection are places in the text. The pages are one editing area with their margins,
    * headers and the gaps between them, and the browser goes there with the pointer and with the keys: what it then
@@ -1688,8 +1722,8 @@ export class RichInput {
     if (!press || !s?.anchorNode || !s.focusNode || this.activeHost()) return
     if (press.para !== undefined) return void (press.by.defaultPrevented || this.wholeParas(press.para, press.to))
     // text that is only shown can be selected to be copied
-    const shut = (s.anchorNode.nodeType === 1 ? (s.anchorNode as Element) : s.anchorNode.parentElement)?.closest('[contenteditable="false"]')
-    if (shut && root.contains(shut) && !shut.matches('.de-hf-zone')) return
+    const shut = shutAround(s.anchorNode)
+    if (press.shown || (shut && root.contains(shut) && !shut.matches('.de-hf-zone'))) return
     const [a, f] = [inText(s.anchorNode), inText(s.focusNode)]
     // (beside the text, but the browser found a place in it: in the empty part of a cell, below the last line. That one
     // counts, as for a press that is let go at once)
@@ -1912,6 +1946,20 @@ export class RichInput {
     if (!s?.anchorNode || !root.contains(s.anchorNode) || this.readSel()) return false
     this.seen = null
     return this.restore(this.lastSel, false)
+  }
+
+  /** selects again the text that is only shown that is selected now; null: there is none */
+  shownSelection(): (() => void) | null {
+    const s = this.root && this.ranged && this.inShown() && selPoints(this.root)
+    if (!s) return null
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = s
+    return () => getSel(this.root!)?.setBaseAndExtent(anchorNode!, anchorOffset, focusNode!, focusOffset)
+  }
+
+  /** whether something is selected in the pages that can be copied, text that is only shown too */
+  get ranged(): boolean {
+    const s = this.root && selPoints(this.root)
+    return !!s?.anchorNode && this.root!.contains(s.anchorNode) && (s.anchorNode !== s.focusNode || s.anchorOffset !== s.focusOffset)
   }
 
   /** current selection, falling back to the last known one (e.g. after focusing a toolbar control) */
@@ -2213,7 +2261,7 @@ export class RichInput {
   private beforeInput(e: InputEvent) {
     const t = e.inputType
     // (the browser tells of a selection a moment after it made it)
-    this.keepIn()
+    this.follow()
     if (this.gone()) {
       if (e.cancelable) e.preventDefault()
       // (Undo and Redo of the browser's menu)
@@ -2317,7 +2365,7 @@ export class RichInput {
   }
 
   private onCompStart = () => {
-    this.keepIn()
+    this.follow()
     // (with nowhere to write, the input method writes nothing; it cannot be told no)
     if (this.gone() && this.root) getSel(this.root)?.removeAllRanges()
     const now = this.live()
@@ -2427,7 +2475,7 @@ export class RichInput {
   }
 
   private keyPressed(e: KeyboardEvent) {
-    this.keepIn()
+    this.follow()
     if (!MODIFIER_KEYS.has(e.key)) this.press = null
     this.keyDown(e)
     // a key left to the browser may move the caret by itself (an arrow, a key the IME takes, Ctrl+E on a Mac): that is
@@ -2527,6 +2575,8 @@ export class RichInput {
     if (textKey || e.key === 'Tab' || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault()
     // (Alt+arrows are the browser's history, Ctrl+PageDown its next tab)
     if (!NAV.has(e.key) || e.altKey || (cmd(e) && e.key.startsWith('Page'))) return
+    // (more or less of text that is only shown is selected with Shift, as where nothing is edited)
+    if (e.shiftKey && this.inShown()) return
     e.preventDefault()
     const view = this.root!.closest('.de-scroll')
     if (!view) return
@@ -2829,8 +2879,10 @@ export class RichInput {
       if (!this.held) this.pressOver(this.press)
       return
     }
-    // (Shift+click with no caret: the browser would select from its own, at the top of the pages shown)
+    // (Shift+click with no caret: the browser would select from its own, at the top of the pages shown. In text that is
+    // only shown it selects more of that, when some of it is selected)
     if (this.gone() && e.shiftKey && !e.button) {
+      if (this.onlyShown(t) && this.inShown()) return
       e.preventDefault()
       const at = posAtPoint(this.root!, e.clientX, e.clientY)
       if (at && this.restore(caret(at))) this.host.moved?.(caret(at))
@@ -2842,7 +2894,7 @@ export class RichInput {
     // (beside the page itself, or between two: a drag from there selects nothing that a letter would replace, as before)
     const off = !e.button && !e.shiftKey && !t.closest('.de-page')
     // (in a header or footer the browser leaves the selection where it was: that says nothing of the press)
-    const press = { to: at, base, clicks: e.detail, fresh: !area, off, by: e, para }
+    const press = { to: at, base, clicks: e.detail, fresh: !area, off, by: e, para, shown: !e.shiftKey && this.onlyShown(t) }
     this.press = press
     // (after a tap the button is up already)
     if (!this.held) this.pressOver(press)
@@ -2855,8 +2907,8 @@ export class RichInput {
     })
   }
 
-  /** a long press opens the menu without a mouse press */
-  private onMenu = (e: MouseEvent) => void this.leave(e)
+  /** a long press opens the menu without a mouse press; the menu comes before the browser tells of the selection it made */
+  private onMenu = (e: MouseEvent) => void (this.leave(e) || this.follow())
 
   /**
    * A press on an object of a header or footer, which is not edited here: the text is left without a selection, also a
@@ -3023,7 +3075,7 @@ export class RichInput {
   }
 
   private onSelChange = () => {
-    this.keepIn()
+    this.follow()
     // (at once, not in the frame: moved away and back to the same ends, a select-all is not one again)
     const at = this.whole && this.readSel()
     if (at && !sameSel(at, this.whole!)) this.whole = null
