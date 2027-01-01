@@ -307,6 +307,51 @@ export interface MoveOp {
   over?: boolean | 'fixed'
   /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
   own?: LocalName
+  /** the lines of the block that were pasted nowhere, which the others close up over */
+  lost?: Lost
+}
+
+/**
+ * The rows and the columns of a block of cells cut that went nowhere (in a room: those they were to go to were deleted at
+ * the same moment), as runs of lines counted from the first of the block.
+ */
+export interface Lost {
+  rows: [number, number][]
+  cols: [number, number][]
+  /** of a block lost whole: it went neither up or down only nor to one side only */
+  bent?: true
+}
+
+/**
+ * Where the cells `g` of the block of a move are now: from its first line that is left to its last one, which is the
+ * line before that where none is. (A reference to cells that went nowhere reads what one to deleted cells does.)
+ */
+export function landing(op: Pick<MoveOp, 'r0' | 'c0' | 'dr' | 'dc' | 'lost'>, g: Block): Block {
+  const before = (runs: [number, number][] = [], n: number) => runs.reduce((k, [a, b]) => k + Math.max(0, Math.min(b + 1, n) - a), 0)
+  const { rows, cols } = op.lost ?? {}
+  return {
+    r0: g.r0 + op.dr - before(rows, g.r0 - op.r0),
+    c0: g.c0 + op.dc - before(cols, g.c0 - op.c0),
+    r1: g.r1 + op.dr - before(rows, g.r1 - op.r0 + 1),
+    c1: g.c1 + op.dc - before(cols, g.c1 - op.c0 + 1),
+  }
+}
+
+/** `landing`, null where none of the cells is left */
+export function landed(op: Pick<MoveOp, 'r0' | 'c0' | 'dr' | 'dc' | 'lost'>, g: Block): Block | null {
+  const to = landing(op, g)
+  return to.r1 < to.r0 || to.c1 < to.c0 ? null : to
+}
+
+/**
+ * Whether a move goes up or down only, or to one side only. (Lines lost across its way say that it does not: those of
+ * a block that goes straight on are deleted where it was too, and are no lines of it any more. Of a block that is lost
+ * whole they say nothing: `bent` does.)
+ */
+function straight(op: MoveOp): { down: boolean; aside: boolean } {
+  if (op.lost?.bent) return { down: false, aside: false }
+  const lost = op.lost && landed(op, op) ? op.lost : undefined
+  return { down: !!op.dr && !op.dc && !lost?.cols.length, aside: !!op.dc && !op.dr && !lost?.rows.length }
 }
 
 /** whether a name (lower case) belongs to a sheet alone; `call`: it is called as a function */
@@ -397,14 +442,17 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
     const local = sameSheet(target, home) && !(keep && a.sheet !== undefined)
     // as written: nothing of it moved, and it names its sheet as it has to
     if (!inside && !ends && !left && (a.sheet === undefined) === local) return undefined
-    const goes = (fixed: boolean, by: number) => (op.fixed && !fixed ? 0 : by)
+    // (none of the cells it reads is left: it reads what it would once they were moved and deleted there)
+    if (inside && op.lost && !landed(op, a)) return (local ? '' : `${quoteSheet(target)}!`) + '#REF!'
+    const goes = (end: boolean | undefined, fixed: boolean) => !!end && (!op.fixed || fixed)
     const by = ends ?? (inside ? ALL_ENDS : NO_ENDS)
+    const to = landing(op, a)
     const b: RefAddr = {
       ...a,
-      r0: a.r0 + (by.r0 ? goes(a.ar0, op.dr) : 0),
-      r1: a.r1 + (by.r1 ? goes(a.ar1, op.dr) : 0),
-      c0: a.c0 + (by.c0 ? goes(a.ac0, op.dc) : 0),
-      c1: a.c1 + (by.c1 ? goes(a.ac1, op.dc) : 0),
+      r0: goes(by.r0, a.ar0) ? to.r0 : a.r0,
+      r1: goes(by.r1, a.ar1) ? to.r1 : a.r1,
+      c0: goes(by.c0, a.ac0) ? to.c0 : a.c0,
+      c1: goes(by.c1, a.ac1) ? to.c1 : a.c1,
       ...left,
     }
     if (sweep && a.r1 <= MAX_ROW) [b.r0, b.c0, b.r1, b.c1] = [roundRow(b.r0), roundCol(b.c0), roundRow(b.r1), roundCol(b.c1)]
@@ -427,14 +475,15 @@ const NO_ENDS: Ends = {}
  */
 export function stretched(a: Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1' | 'kind'>, op: MoveOp): Ends | undefined {
   if (a.kind === 'cell') return undefined
+  const { down, aside } = straight(op)
   const end = (dr: number, lo: number, hi: number, from: number, to: number): 'lo' | 'hi' | undefined =>
     dr > 0 && from <= hi && to >= hi && from > lo ? 'hi' : dr < 0 && from <= lo && to >= lo && to < hi ? 'lo' : undefined
   // (whole columns have no first or last row, whole rows no first or last column)
-  if (op.dr && !op.dc && a.kind !== 'cols' && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : op.c0 <= a.c0 && op.c1 >= a.c1)) {
+  if (down && a.kind !== 'cols' && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : op.c0 <= a.c0 && op.c1 >= a.c1)) {
     const e = end(op.dr, a.r0, a.r1, op.r0, op.r1)
     return e && (e === 'hi' ? { r1: true } : { r0: true })
   }
-  if (op.dc && !op.dr && a.kind !== 'rows' && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : op.r0 <= a.r0 && op.r1 >= a.r1)) {
+  if (aside && a.kind !== 'rows' && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : op.r0 <= a.r0 && op.r1 >= a.r1)) {
     const e = end(op.dc, a.c0, a.c1, op.c0, op.c1)
     return e && (e === 'hi' ? { c1: true } : { c0: true })
   }
@@ -457,7 +506,8 @@ type Block = Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1'>
 function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefined {
   const g: Block = { r0: a.kind === 'cols' ? 0 : a.r0, r1: a.kind === 'cols' ? MAX_ROW : a.r1, c0: a.kind === 'rows' ? 0 : a.c0, c1: a.kind === 'rows' ? MAX_COL - 1 : a.c1 }
   const { dr, dc } = op
-  const to: Block = { r0: op.r0 + dr, r1: op.r1 + dr, c0: op.c0 + dc, c1: op.c1 + dc }
+  const { down, aside } = straight(op)
+  const to = landing(op, op)
   const both = (x: Block, y: Block): Block | undefined => {
     const m = { r0: Math.max(x.r0, y.r0), c0: Math.max(x.c0, y.c0), r1: Math.min(x.r1, y.r1), c1: Math.min(x.c1, y.c1) }
     return m.r0 <= m.r1 && m.c0 <= m.c1 ? m : undefined
@@ -475,14 +525,14 @@ function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefin
     return undefined
   }
   const beside: Block[] = [{ ...g, r1: took.r0 - 1 }, { ...g, r0: took.r1 + 1 }, { ...took, c0: g.c0, c1: took.c0 - 1 }, { ...took, c0: took.c1 + 1, c1: g.c1 }].filter((x) => x.r0 <= x.r1 && x.c0 <= x.c1)
-  if (beside.every((x) => within(x, to))) return { r0: took.r0 + dr, r1: took.r1 + dr, c0: took.c0 + dc, c1: took.c1 + dc }
+  if (beside.every((x) => within(x, to))) return landed(op, took)
   // (its own cells are the first of the block: what else the block holds would come to lie among them)
-  if (wide && !dc && dr > 0 && op.r0 === g.r0 && to.r1 >= g.r1) return { ...g, r0: op.r1 + 1, r1: to.r1 }
-  if (wide && !dc && dr < 0 && op.r1 === g.r1 && to.r0 <= g.r0) return { ...g, r0: to.r0, r1: op.r0 - 1 }
-  if (high && !dr && dc > 0 && op.c0 === g.c0 && to.c1 >= g.c1) return { ...g, c0: op.c1 + 1, c1: to.c1 }
-  if (high && !dr && dc < 0 && op.c1 === g.c1 && to.c0 <= g.c0) return { ...g, c0: to.c0, c1: op.c0 - 1 }
-  if (wide && !dc && op.r0 > g.r0 && op.r1 < g.r1) return dr > 0 && to.r1 > g.r1 ? { ...g, r1: to.r1 } : dr < 0 && to.r0 < g.r0 ? { ...g, r0: to.r0 } : undefined
-  if (high && !dr && op.c0 > g.c0 && op.c1 < g.c1) return dc > 0 && to.c1 > g.c1 ? { ...g, c1: to.c1 } : dc < 0 && to.c0 < g.c0 ? { ...g, c0: to.c0 } : undefined
+  if (wide && down && dr > 0 && op.r0 === g.r0 && to.r1 >= g.r1) return { ...g, r0: op.r1 + 1, r1: to.r1 }
+  if (wide && down && dr < 0 && op.r1 === g.r1 && to.r0 <= g.r0) return { ...g, r0: to.r0, r1: op.r0 - 1 }
+  if (high && aside && dc > 0 && op.c0 === g.c0 && to.c1 >= g.c1) return { ...g, c0: op.c1 + 1, c1: to.c1 }
+  if (high && aside && dc < 0 && op.c1 === g.c1 && to.c0 <= g.c0) return { ...g, c0: to.c0, c1: op.c0 - 1 }
+  if (wide && down && op.r0 > g.r0 && op.r1 < g.r1) return dr > 0 && to.r1 > g.r1 ? { ...g, r1: to.r1 } : dr < 0 && to.r0 < g.r0 ? { ...g, r0: to.r0 } : undefined
+  if (high && aside && op.c0 > g.c0 && op.c1 < g.c1) return dc > 0 && to.c1 > g.c1 ? { ...g, c1: to.c1 } : dc < 0 && to.c0 < g.c0 ? { ...g, c0: to.c0 } : undefined
   return undefined
 }
 

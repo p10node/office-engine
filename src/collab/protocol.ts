@@ -486,8 +486,12 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: cells pasted over rows or columns that somebody deletes at the same moment lose what was to go into those, and
+ *   no more (of cells cut, `from.lost` says what). A copy of before drops the whole paste where the first row or column
+ *   of it is deleted, and else pastes the cells of a deleted one over the next. The formulas of cells copied read the
+ *   cells beside where they go: a copy of before moves what they read by rows put in or deleted beside the cells copied
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

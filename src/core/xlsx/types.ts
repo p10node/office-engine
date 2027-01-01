@@ -1,5 +1,5 @@
 import type { DocComment } from '../comments'
-import type { ColumnRename, GrowOp } from './formula/transform'
+import type { ColumnRename, GrowOp, Lost } from './formula/transform'
 import type { Fill, ShownSigns } from './numfmt'
 
 export interface SheetInfo {
@@ -584,8 +584,8 @@ export type Relocation =
   | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   /** the rows of `range` in another order */
   | { kind: 'sort'; sheet: string; range: Range }
-  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to`; `over`: what was there is written over (see `MoveOp.over`), as it is by a paste and not by its Undo */
-  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number; over?: boolean }
+  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to`; `over`: what was there is written over (see `MoveOp.over`), as it is by a paste and not by its Undo; `lost`: the lines of them that went nowhere */
+  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number; over?: boolean; lost?: Lost }
   /** a sheet deleted; `order`: the names the sheets had, in the order of the tabs (3-D references of a pending cut follow them) */
   | { kind: 'drop'; sheet: string; order?: string[] }
 
@@ -871,8 +871,10 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it. `from.names`: the sheet whose own names the formulas
    * use, where that is not `from.sheet` (cells that somebody moved to another sheet after they were cut or copied).
+   * `from.lost`: the lines of the block cut that are not in `cells`, as in a room the rows or columns they were to go to
+   * were deleted at the same moment.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; names?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; names?: string; rows?: number[]; lost?: Lost }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone

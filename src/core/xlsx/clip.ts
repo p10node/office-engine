@@ -1,5 +1,6 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
-import { columnRenamer, dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, shiftFormulaBy, translateFormula, type MoveOp, type ShiftOp } from './formula'
+import { isRuns, type RowRuns } from './filtered'
+import { columnRenamer, dropSheetInFormula, landed, landing, moveRefsInFormula, renameSheetInFormula, shiftFormula, shiftFormulaBy, translateFormula, type Lost, type MoveOp, type ShiftOp } from './formula'
 import { MAX_COL, MAX_TEXT_ROWS } from './limits'
 import type { ClipCell, HeaderRename, Range, Relocation, XlsxClip, XlsxEditResult } from './types'
 
@@ -36,10 +37,13 @@ export function cutAfter(cut: CutSource, change: Relocation): CutSource | null {
       return change.axis === 'row' ? { ...cut, r0: r0 + n } : { ...cut, c0: c0 + n }
     }
     case 'move': {
-      const { range, dr, dc } = change
-      if (change.from === cut.sheet && g.r0 >= range.r0 && g.r1 <= range.r1 && g.c0 >= range.c0 && g.c1 <= range.c1) return { ...cut, sheet: change.to, r0: r0 + dr, c0: c0 + dc }
-      const to = { r0: range.r0 + dr, c0: range.c0 + dc, r1: range.r1 + dr, c1: range.c1 + dc }
-      return (change.from === cut.sheet && meets(range)) || (change.to === cut.sheet && meets(to)) ? null : cut
+      const { range, dr, dc, lost } = change
+      const move = { r0: range.r0, c0: range.c0, dr, dc, lost }
+      if (change.from === cut.sheet && g.r0 >= range.r0 && g.r1 <= range.r1 && g.c0 >= range.c0 && g.c1 <= range.c1) {
+        const to = landed(move, g)
+        return to && to.r1 - to.r0 === h - 1 && to.c1 - to.c0 === w - 1 ? { ...cut, sheet: change.to, r0: to.r0, c0: to.c0 } : null
+      }
+      return (change.from === cut.sheet && meets(range)) || (change.to === cut.sheet && meets(landing(move, range))) ? null : cut
     }
   }
 }
@@ -118,12 +122,10 @@ const mapClip = (cells: ClipCell[][], map: (f: string, keep: boolean | undefined
     return out
   })
 
-export function pendingCut(cells: ClipCell[][], sheet: string, name: string, r0: number, c0: number): PendingCut {
-  const h = cells.length
-  const w = cells.reduce((m, row) => Math.max(m, row.length), 0)
-  const block = { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }
+export function pendingCut(cells: ClipCell[][], sheet: string, name: string, r0: number, c0: number, lost?: Lost): PendingCut {
+  const block = cutFrom({ from: { r0, c0, lost }, cells })
   const among: MoveOp = { from: name, to: AMONG, ...block, dr: 0, dc: 0 }
-  return { at: { sheet, r0, c0, h, w }, block, sheet, name, cells: mapClip(cells, (f, keep) => moveRefsInFormula(f, among, name, name, keep)) }
+  return { at: { sheet, r0, c0, h: block.r1 - r0 + 1, w: block.c1 - c0 + 1 }, block, sheet, name, cells: mapClip(cells, (f, keep) => moveRefsInFormula(f, among, name, name, keep)) }
 }
 
 /**
@@ -218,15 +220,15 @@ function copyStep(copy: Copied, change: CutChange, nameOf: (path: string) => str
   }
   const [from, to] = [name(change.from), name(change.to)]
   if (from === undefined || to === undefined) return { copy }
-  const { range: g, dr, dc } = change
-  const op: MoveOp = { from, to, ...g, dr, dc }
+  const { range: g, dr, dc, lost } = change
+  const op: MoveOp = { from, to, ...g, dr, dc, lost }
   // (the place a link names, `keep`, stays one when it is written over)
   const lands = (keep?: boolean) => !!change.over && !keep
   const within = (r: number, c: number, by = 0, over = 0) => r >= g.r0 + by && r <= g.r1 + by && c >= g.c0 + over && c <= g.c1 + over
   const live = (list: number[], lost?: ReadonlySet<number>) => list.filter((_, i) => !lost?.has(i))
   const [rs, cs] = [live(rows, lines.lostRows), live(cols, lines.lostCols)]
   // all of them moved: the copy is of the cells where they are now
-  if (change.from === copy.sheet && rs.length && cs.length && rs.every((r) => cs.every((c) => within(r, c)))) {
+  if (change.from === copy.sheet && !lost && rs.length && cs.length && rs.every((r) => cs.every((c) => within(r, c)))) {
     return { copy: { sheet: change.to, name: to, ...namesOf(copy, change.to), lines: { ...lines, rows: rows.map((r) => r + dr), cols: cols.map((c) => c + dc) } }, step: { map: (f, keep) => moveRefsInFormula(f, { ...op, over: lands(keep) }, to, copy.name, keep) } }
   }
   // else those that stayed read what they read now; those moved away or written over are pasted as they were
@@ -344,16 +346,30 @@ export function* carriedCopy(copy: PendingCut, changes: readonly CopyChange[]): 
   return { ...copy, ...now, cells }
 }
 
+/** where cells were cut, as a paste of them says it */
+type CutPlace = { r0: number; c0: number; lost?: Lost }
+
+/** the lines of cells cut that a paste does not have (`from.lost`); none where a peer sent something else in their place */
+export function lostLines({ lost }: CutPlace): Lost | undefined {
+  return lost && isRuns(lost.rows, MAX_TEXT_ROWS) && isRuns(lost.cols, MAX_COL) ? lost : undefined
+}
+
+/** the block cut of which `h` rows and `w` columns are pasted: with the lines of it that are not */
+export function cutOf(from: CutPlace, h: number, w: number): Range {
+  const lost = lostLines(from)
+  const all = (n: number, runs: RowRuns = []) => runs.reduce((k, [a, b]) => (a <= k ? k + b - a + 1 : k), n)
+  return { r0: from.r0, c0: from.c0, r1: from.r0 + all(h, lost?.rows) - 1, c1: from.c0 + all(w, lost?.cols) - 1 }
+}
+
 /** the cells that a paste of cells cut takes away: from where they are, as large as the block it carries */
-export function cutFrom({ from, cells }: { from: { r0: number; c0: number }; cells: ClipCell[][] }): Range {
-  return { r0: from.r0, c0: from.c0, r1: from.r0 + cells.length - 1, c1: from.c0 + cells.reduce((m, row) => Math.max(m, row.length), 0) - 1 }
+export function cutFrom({ from, cells }: { from: CutPlace; cells: ClipCell[][] }): Range {
+  return cutOf(from, cells.length, cells.reduce((m, row) => Math.max(m, row.length), 0))
 }
 
 /** `cutFrom` with the empty rows and columns the selection ended in (`size`): a table with an empty last row lies whole in it */
-export function cutBlock(op: { from: { r0: number; c0: number }; cells: ClipCell[][]; size?: unknown }): Range {
-  const g = cutFrom(op)
-  const { h, w } = blockSize(op.cells, op.size, g.r0, g.c0, MAX_TEXT_ROWS)
-  return { r0: g.r0, c0: g.c0, r1: Math.max(g.r1, g.r0 + h - 1), c1: Math.max(g.c1, g.c0 + w - 1) }
+export function cutBlock(op: { from: CutPlace; cells: ClipCell[][]; size?: unknown }): Range {
+  const { h, w } = blockSize(op.cells, op.size, op.from.r0, op.from.c0, MAX_TEXT_ROWS)
+  return cutOf(op.from, h, w)
 }
 
 /** cells cut from the sheet at path `sheet`, named `name`, once clearing them there renamed columns of a table (its header cells were among them) */
@@ -365,9 +381,9 @@ export function clearedClip(cells: ClipCell[][], from: { sheet: string; r0: numb
 export const withCleared = (res: XlsxEditResult, cleared: XlsxEditResult | null | undefined): XlsxEditResult =>
   cleared ? { ...res, recalc: [...new Set([...(res.recalc ?? []), ...(cleared.recalc ?? []), cleared.sheet])] } : res
 
-/** the formulas of a paste for cells whose top left one is `to`, on the sheet named `here` */
-export function pasteCut(cut: PendingCut, to: { r0: number; c0: number }, here: string): ClipCell[][] {
-  const back: MoveOp = { from: AMONG, to: here, ...cut.block, dr: to.r0 - cut.block.r0, dc: to.c0 - cut.block.c0 }
+/** the formulas of a paste for cells whose top left one is `to`, on the sheet named `here` (`lost`: the lines of the block that are not pasted) */
+export function pasteCut(cut: PendingCut, to: { r0: number; c0: number }, here: string, lost?: Lost): ClipCell[][] {
+  const back: MoveOp = { from: AMONG, to: here, ...cut.block, dr: to.r0 - cut.block.r0, dc: to.c0 - cut.block.c0, lost }
   return mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, back, here, cut.name, keep))
 }
 
@@ -408,8 +424,8 @@ export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: stri
     const [from, to] = [name(change.from), name(change.to)]
     // (the emptied cells went along to another sheet: what they read is read from there)
     if (next.at && cut.at && next.at.sheet !== cut.at.sheet) Object.assign(next, { sheet: change.to, name: to ?? cut.name, ...namesOf(cut, change.to) })
-    const { range, dr, dc } = change
-    if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, { from, to, ...range, dr, dc, over: !!change.over && !keep }, next.name, cut.name, keep))
+    const { range, dr, dc, lost } = change
+    if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, { from, to, ...range, dr, dc, lost, over: !!change.over && !keep }, next.name, cut.name, keep))
   }
   return next
 }

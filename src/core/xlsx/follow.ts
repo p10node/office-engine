@@ -25,8 +25,8 @@ import { refsBack, sharedEnds } from './formula'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode, xText } from '../raw'
-import { columnRenamer, dropSheetInFormula, growRanges, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, translateRule, type ColumnRename, type GrowOp, type MoveOp } from './formula'
-import { runsOf } from './filtered'
+import { columnRenamer, dropSheetInFormula, growRanges, landed, landing, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, translateRule, type ColumnRename, type GrowOp, type MoveOp } from './formula'
+import { rowsLeft, runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -429,6 +429,16 @@ function renewed(old: string, seed: string): string {
   return `{${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}}`
 }
 
+/** of the cells `g` of the block of a move, those from the first line on that went somewhere: what is written for the first of them is for one that is there */
+function leftOf(m: MoveOp, g: Range): Range[] {
+  if (!m.lost) return [g]
+  const from = (runs: [number, number][], i: number) => (runs.find(([a, b]) => i >= a && i <= b)?.[1] ?? i - 1) + 1
+  return landed(m, g) ? [{ ...g, r0: m.r0 + from(m.lost.rows, g.r0 - m.r0), c0: m.c0 + from(m.lost.cols, g.c0 - m.c0) }] : []
+}
+
+/** of the cells `g` of the block of a move, the rows that went somewhere, run by run */
+export const rowsPut = (m: MoveOp, g: Range): Range[] => rowsLeft(g, (m.lost?.rows ?? []).map(([a, b]) => [m.r0 + a, m.r0 + b]))
+
 export function rewriteFor(t: Transform): Rewrite {
   const same: Rewrite = {
     formula: (text) => text,
@@ -471,8 +481,8 @@ export function rewriteFor(t: Transform): Rewrite {
     case 'move': {
       const m = t.move
       const from: Range = { r0: m.r0, c0: m.c0, r1: m.r1, c1: m.c1 }
-      const to: Range = { r0: m.r0 + m.dr, c0: m.c0 + m.dc, r1: m.r1 + m.dr, c1: m.c1 + m.dc }
-      const carried = (g: Range): Range => ({ r0: g.r0 + m.dr, c0: g.c0 + m.dc, r1: g.r1 + m.dr, c1: g.c1 + m.dc })
+      const to: Range = landing(m, from)
+      const carried = (g: Range): Range => landing(m, g)
       same.formula = (text, home) => moveRefsInFormula(text, m, home, home, true)
       // (the relative parts of a defined name say how far from the cell that uses it: cells moved change none of them)
       same.name = (text) => moveRefsInFormula(text, m, '', '', true, undefined, (a) => a.ar0 && a.ac0 && a.ar1 && a.ac1)
@@ -488,7 +498,7 @@ export function rewriteFor(t: Transform): Rewrite {
         const stays = [as(home, areas, (f) => (rule ? moveRefsInFormula(f, m, home, home, true, rule.sweep) : same.formula(f, home)))]
         if (kind === 'block' || !list) return stays
         const here = sameName(home, m.from) && (leaves || sameName(m.from, m.to))
-        const there = sameName(home, m.to)
+        const there = sameName(home, m.to) && !!landed(m, from)
         if (!(here && list.some((g) => meets(g, from))) && !(there && list.some((g) => meets(g, to)))) return stays
         // the cells cut take what is on them along; what was on the cells pasted over is gone with them
         const left = list.flatMap((g) => {
@@ -496,7 +506,7 @@ export function rewriteFor(t: Transform): Rewrite {
           if (there) out = out.flatMap((x) => outside(x, to))
           return out
         })
-        const taken = here ? list.filter((g) => meets(g, from)).map((g) => ({ r0: Math.max(g.r0, from.r0), c0: Math.max(g.c0, from.c0), r1: Math.min(g.r1, from.r1), c1: Math.min(g.c1, from.c1) })) : []
+        const taken = here ? list.filter((g) => meets(g, from)).flatMap((g) => leftOf(m, { r0: Math.max(g.r0, from.r0), c0: Math.max(g.c0, from.c0), r1: Math.min(g.r1, from.r1), c1: Math.min(g.c1, from.c1) })) : []
         // each piece on its own: its formulas written for the corner of its cells, and judged over them (where they were)
         const piece = (cells: Range[], sheet: string, after: Range[]): Piece => {
           const first = originOf(cells)
@@ -520,10 +530,11 @@ export function rewriteFor(t: Transform): Rewrite {
       same.source = (on, ref) => {
         const g = areasOf(ref)
         if (!sameName(on, m.from) || g?.length !== 1) return { sheet: on, ref }
-        if (g[0].r0 >= from.r0 && g[0].r1 <= from.r1 && g[0].c0 >= from.c0 && g[0].c1 <= from.c1) return { sheet: m.to, ref: areaText(carried(g[0])) }
+        const at = carried(g[0])
+        if (g[0].r0 >= from.r0 && g[0].r1 <= from.r1 && g[0].c0 >= from.c0 && g[0].c1 <= from.c1) return landed(m, g[0]) ? { sheet: m.to, ref: areaText(at) } : { sheet: on, ref }
         const ends = sameName(m.from, m.to) ? stretched({ ...g[0], kind: 'area' }, m) : undefined
         const { r0, c0, r1, c1 } = g[0]
-        return { sheet: on, ref: ends ? areaText({ r0: r0 + (ends.r0 ? m.dr : 0), c0: c0 + (ends.c0 ? m.dc : 0), r1: r1 + (ends.r1 ? m.dr : 0), c1: c1 + (ends.c1 ? m.dc : 0) }) : ref }
+        return { sheet: on, ref: ends ? areaText({ r0: ends.r0 ? at.r0 : r0, c0: ends.c0 ? at.c0 : c0, r1: ends.r1 ? at.r1 : r1, c1: ends.c1 ? at.c1 : c1 }) : ref }
       }
       return same
     }
@@ -2103,19 +2114,25 @@ export function placedTable(xml: string, at: Range, from: string, to: string): s
 /** a table that a cut takes along, cells and all: what it says of its cells says where they are now */
 function movedTable(xml: string, m: MoveOp): string {
   const nodes = parseRaw(xml)
+  const table = rootEl(nodes)!
+  const areaOf = (n: RNode) => areasOf((getAttr(n, 'ref') ?? '').replace(/\$/g, ''))?.[0]
+  // (the formula of a column is written for its first row of data: where that row went nowhere, for the first one left)
+  const [all, head] = [areaOf(table), getAttr(table, 'headerRowCount') !== '0' ? 1 : 0]
+  const first = all && { ...all, r0: all.r0 + head }
+  const skip = first ? (leftOf(m, first)[0]?.r0 ?? first.r0) - first.r0 : 0
   const walk = (n: RNode) => {
-    const ref = getAttr(n, 'ref')
-    const g = ref === undefined ? undefined : areasOf(ref.replace(/\$/g, ''))?.[0]
-    if (g) setAttr(n, 'ref', `${colName(g.c0 + m.dc)}${g.r0 + m.dr + 1}:${colName(g.c1 + m.dc)}${g.r1 + m.dr + 1}`)
+    const g = areaOf(n)
+    const to = g && landing(m, g)
+    if (to) setAttr(n, 'ref', `${colName(to.c0)}${to.r0 + 1}:${colName(to.c1)}${to.r1 + 1}`)
     const kind = local(n.q)
     if (kind === 'calculatedColumnFormula' || kind === 'totalsRowFormula') {
       const was = decodeX(textContent(n))
       // (a cell that the table lands on is gone for the row that read it, not for the others: see `besideMove`)
-      const now = moveRefsInFormula(was, kind === 'calculatedColumnFormula' && m.over ? { ...m, over: 'fixed' } : m, m.to, m.from)
+      const now = moveRefsInFormula(kind === 'calculatedColumnFormula' ? translateFormula(was, skip, 0) : was, kind === 'calculatedColumnFormula' && m.over ? { ...m, over: 'fixed' } : m, m.to, m.from)
       if (now !== was) n.c = [escText(xText(now))]
     } else for (const k of n.c) if (isNode(k)) walk(k)
   }
-  walk(rootEl(nodes)!)
+  walk(table)
   return serialize(nodes)
 }
 

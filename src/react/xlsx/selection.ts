@@ -5,6 +5,7 @@
  */
 import { joinRuns, overlaps, within, without } from '../../core/xlsx/areas'
 import { parseRefText } from '../../core/xlsx/formula/lexer'
+import { landed } from '../../core/xlsx/formula/transform'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import type { Range, XlsxEditResult } from '../../core/xlsx/types'
 
@@ -199,7 +200,8 @@ export function heldAfter(list: Range[], res: Pick<XlsxEditResult, 'relocated' |
       if (!overlaps(g, x.range)) return [g]
       const t = { r0: Math.max(g.r0, x.range.r0), c0: Math.max(g.c0, x.range.c0), r1: Math.min(g.r1, x.range.r1), c1: Math.min(g.c1, x.range.c1) }
       // (cells moved to another sheet are not the ones of this one)
-      return [...without(g, x.range), ...(x.to === path ? [{ r0: t.r0 + x.dr, r1: t.r1 + x.dr, c0: t.c0 + x.dc, c1: t.c1 + x.dc }] : [])]
+      const to = x.to === path ? landed({ ...x.range, dr: x.dr, dc: x.dc, lost: x.lost }, t) : null
+      return [...without(g, x.range), ...(to ? [to] : [])]
     })
   }
   return out.length ? out : undefined

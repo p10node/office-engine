@@ -200,8 +200,8 @@ describe('in a room', () => {
     const cut = (await a.client.call('xlsx.copy', 0, range('D1', 'D3'), true)) as XlsxClip
     await Promise.all([a.client.call('xlsx.sheetOp', 0, pasteOf(cut, 'H1', { moved: true, clears: true }) as never), b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 1 } as never)])
     expect((await alike(all)).sort()).toEqual(['C2:C4 A2:A4*2', 'C6:D6 $A$2:$B$2+1', 'E2:E4 C2:C4*2', 'H2:H4 B2:B4*2'])
-    // a row put in, or deleted, among the cells she pastes one onto; what it gives there is nobody's typing, so all of it is taken back
-    for (const [place, op, at] of [['M10', 'insertRows', 'M10:M12 K10:K12*2'], ['N10', 'deleteRows', 'N10:N12 L10:L12*2']]) {
+    // a row put in, or deleted (the one cell goes with it), among the cells she pastes one onto; what it gives there is nobody's typing, so all of it is taken back
+    for (const [place, op, at] of [['M10', 'insertRows', 'M10:M12 K10:K12*2'], ['N10', 'deleteRows', 'N10:N11 L10:L11*2']]) {
       const before = await alike(all)
       const more = (await a.client.call('xlsx.copy', 0, range('C2', 'C4'))) as XlsxClip
       await Promise.all([a.client.call('xlsx.sheetOp', 0, pasteOf(more, place) as never), b.client.call('xlsx.sheetOp', 0, { op, at: 10, n: 1 } as never)])
