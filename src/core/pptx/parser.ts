@@ -2258,6 +2258,8 @@ class SlideRenderer {
       anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert, paras: out, empty: empty || undefined,
       ...(empty && ph ? { ph: ph.type === 'title' || ph.type === 'ctrTitle' ? 'title' as const : ph.type === 'subTitle' ? 'subtitle' as const : 'text' as const } : {}),
       ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
+      // (a cell's text does not say it)
+      ...(!cell && /^(1|true)$/.test(bodyAttrs.spcFirstLastPara ?? '') ? { edgeSpace: true } : {}),
       ...(rot ? { rot } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),

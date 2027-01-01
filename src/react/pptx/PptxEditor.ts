@@ -2,7 +2,7 @@ import { cssFont } from '../../core/fonts'
 import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, paraSpace, scalePara, type Framed } from '../../core/pptx/textframe'
 import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
@@ -1323,8 +1323,8 @@ export class PptxEditor implements RichHost<EPara> {
       copy.querySelectorAll<HTMLElement>('[data-pa]').forEach((el, i) => {
         const p = paras[i]
         if (!p) return
-        const above = spaceAbove(p, i)
-        Object.assign(el.style, { [columned ? 'marginBlockStart' : 'paddingBlockStart']: above ? `${above}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        const [above, below] = paraSpace(p, i, { ...body, paras }, columned)
+        Object.assign(el.style, { [columned ? 'marginBlockStart' : 'paddingBlockStart']: above ? `${above}px` : '', paddingBlockEnd: below ? `${below}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean

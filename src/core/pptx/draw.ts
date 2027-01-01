@@ -21,7 +21,7 @@ import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from '.
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { frameOfText, heightFor, spaceAbove, spaceBelow, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -523,10 +523,7 @@ class SlideDrawer {
         // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
         if (cell.hidden || !t || VERTICAL.has(t.vert ?? '')) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
-        const paras = await this.paras(t)
-        // (the space after the last paragraph of a cell takes no room)
-        if (paras.length) paras[paras.length - 1].after = 0
-        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, await this.paras(t), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
       }
     }
     const heights = rowHeights(rows, (ri, ci) => {
@@ -645,11 +642,11 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
+    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i, t))
     return out
   }
 
-  private async para(p: TextBody['paras'][number], i: number): Promise<ParaSpec> {
+  private async para(p: TextBody['paras'][number], i: number, t: TextBody): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
     const style = (r: Omit<TRun, 'text'>): RunStyle => ({
       // (a symbol font after the text's own: for the pictures that have no Unicode character)
@@ -727,8 +724,8 @@ class SlideDrawer {
       ...(p.marR ? { marR: p.marR } : {}),
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
-      before: spaceAbove(p, i),
-      after: p.spcAft,
+      before: spaceAbove(p, i, t),
+      after: spaceBelow(p, i, t),
       ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
     }

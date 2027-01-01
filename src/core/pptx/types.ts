@@ -255,6 +255,8 @@ export interface TextBody {
   /** the text is turned by this many degrees about the box's centre, on top of what the shape is turned by */
   rot?: number
   paras: TPara[]
+  /** the space before its first paragraph and after its last one takes room (`spcFirstLastPara`) */
+  edgeSpace?: boolean
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean
   /** a placeholder of the slide's layout, and what it asks for while it is empty; absent on a shape drawn by hand */

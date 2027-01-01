@@ -4,7 +4,7 @@
  * box of a shape that grows to its text on the rectangle, so the size is solved for, not worked out in one step.
  */
 import { textMargins, type Adj, type GeomDef } from './geometry'
-import type { Bullet, TPara, TRun } from './types'
+import type { Bullet, TextBody, TPara, TRun } from './types'
 
 /** how far in from the box's left, top, right and bottom the text stands, before its own insets (px) */
 export type Margins = [number, number, number, number]
@@ -85,10 +85,23 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
 }
 
 /**
- * The space above paragraph `i` of a text (px): none above the first one, whatever it says. PowerPoint leaves that out
- * (a box it made as high as its text is saved without it), in a shape and in a table cell.
+ * The space above paragraph `i` of the text `t` (px): none above the first one, whatever it says, unless the text says
+ * it counts (`edgeSpace`). PowerPoint leaves it out otherwise (a box it made as high as its text is saved without it),
+ * in a shape and in a table cell.
  */
-export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number, t: Pick<TextBody, 'edgeSpace'>): number => (i || t.edgeSpace ? p.spcBef : 0)
+
+/** the same below paragraph `i` of `t`, the last one */
+export const spaceBelow = (p: Pick<TPara, 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>): number => (i < t.paras.length - 1 || t.edgeSpace ? p.spcAft : 0)
+
+/**
+ * Both, as a browser is told them. In columns (`cols`) all the space between two paragraphs is above the second, as a
+ * margin, which is left out at the top of a column: what is below the last paragraph of a column would have to fit in it.
+ */
+export function paraSpace(p: Pick<TPara, 'spcBef' | 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>, cols: boolean): [above: number, below: number] {
+  const [above, below] = [spaceAbove(p, i, t), spaceBelow(p, i, t)]
+  return cols ? [above + (i ? t.paras[i - 1].spcAft : 0), i < t.paras.length - 1 ? 0 : below] : [above, below]
+}
 
 /**
  * What a list's mark takes from `r`, the first text of its paragraph (or a line break before that): PowerPoint strikes any
