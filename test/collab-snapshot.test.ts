@@ -60,8 +60,8 @@ async function snapshot(hub: CollabHub, store: RoomStore) {
   return snap.seq
 }
 
-/** random cell edits / formatting / row structure by `who` */
-function edits(who: Peer[], n: number, rand: () => number, tag: string) {
+/** random cell edits / formatting / row structure by `who`, and Undo (`undo`) */
+function edits(who: Peer[], n: number, rand: () => number, tag: string, undo = true) {
   const ops: Promise<unknown>[] = []
   for (let i = 0; i < n; i++) {
     const p = who[Math.floor(rand() * who.length)]
@@ -71,7 +71,7 @@ function edits(who: Peer[], n: number, rand: () => number, tag: string) {
     let call: Promise<unknown>
     if (x < 0.6) call = p.client.call('xlsx.set', 0, [{ r, c, input: rand() < 0.3 ? `=A${r + 2}&"!"` : `${tag}${i}` }])
     else if (x < 0.8) call = p.client.call('xlsx.format', 0, { r0: r, c0: c, r1: r, c1: c + 1 }, { b: rand() < 0.5 })
-    else if (x < 0.9) call = p.client.call('xlsx.sheetOp', 0, { op: rand() < 0.6 ? 'insertRows' : 'deleteRows', at: r, n: 1 })
+    else if (x < 0.9 || !undo) call = p.client.call('xlsx.sheetOp', 0, { op: rand() < 0.6 ? 'insertRows' : 'deleteRows', at: r, n: 1 })
     else call = p.client.call('xlsx.undo')
     ops.push(call.catch(() => {}))
   }
@@ -99,8 +99,9 @@ describe('collab snapshots', () => {
 
     // Ann goes offline and keeps editing: her batch will be based on a state older than the snapshot
     a.transport.drop()
-    // structural ops wait for the hub's order: they resolve after reconnecting
-    const offline = edits([a], 6, rand, 'off')
+    // structural ops wait for the hub's order: they resolve after reconnecting. (No Undo: with one, all of it is sent
+    // only once she has what she missed)
+    const offline = edits([a], 6, rand, 'off', false)
     await sleep(20)
     await edits([b], 10, rand, 'b')
     await settle([b])

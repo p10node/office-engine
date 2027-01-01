@@ -94,6 +94,12 @@ export interface Adapter<Op> {
   /** exactly undoes a pending local op (given its `undo` token) */
   revert(undo: unknown): Promise<void> | void
   /**
+   * `op`, a local one that nobody has yet, is about to be taken back and made again after what others did: as it is to be
+   * made then, for one that says what this copy held when it was made (what an Undo puts back) and has to say what it
+   * holds by then. Not asked of one that was sent: the others apply that as it is.
+   */
+  anew?(op: Op): Op
+  /**
    * These local ops (their `undo` tokens) were sequenced by the hub: they are in the room's history and are never
    * reverted. What the adapter keeps only to revert them exactly may go (what an op marked to be saved becomes the
    * document's for good).
@@ -151,6 +157,9 @@ export interface Adapter<Op> {
 
 export type CollabStatus = 'connecting' | 'syncing' | 'live' | 'offline' | 'error'
 
+/** whether `ops`, one action, can be done as things are (see `CollabSession.submitAll`); `before`: what was made here before them that the room does not have yet */
+export type Check<Op> = (ops: Op[], before: Op[]) => Promise<boolean>
+
 export interface Item<Op> {
   op: Op | null
   applied: boolean
@@ -171,6 +180,8 @@ export interface Item<Op> {
   place?: number
   /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
   tied?: true
+  /** of the first op of an action: asked again each time that is made again (see `submitAll`) */
+  check?: Check<Op>
 }
 
 /** changes of a page before that could not be put back into the document (see `CollabSession.unsent`) */
@@ -410,6 +421,8 @@ export class CollabSession<Op = unknown> {
   private toldStuck = false
   /** a `takeUp` is queued */
   private taking = false
+  /** an op of ours was said anew (see `renew`) since the last batch was sent */
+  private renewed = false
   /** `link` of the last welcome: an error before one is about joining, not about what is pending */
   private welcomed = 0
 
@@ -550,7 +563,7 @@ export class CollabSession<Op = unknown> {
    */
   handoff(): SessionState<Op> {
     if (this.held) return this.held
-    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch, root: it.root, place: it.place })
+    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), ...(it.check ? { check: it.check } : {}), batch: it.batch, root: it.root, place: it.place })
     return {
       room: this.opts.room,
       user: this.opts.user,
@@ -647,14 +660,15 @@ export class CollabSession<Op = unknown> {
    * hub is alone. With a hub that takes no parts they may go in more than one batch: see `together`.)
    *
    * `check` is asked when their turn comes, with nothing applied between its answer and them: false, none is made (null).
+   * `again`: also each time they are made again after what others did, with nobody having them yet, as they are by then.
    */
   submitAll(ops: Op[]): Promise<unknown[]>
-  submitAll(ops: Op[], check: (() => Promise<boolean>) | undefined): Promise<unknown[] | null>
-  submitAll(ops: Op[], check?: () => Promise<boolean>): Promise<unknown[] | null> {
-    return new Promise((resolve, reject) => this.ask(ops, resolve, reject, check))
+  submitAll(ops: Op[], check: Check<Op> | undefined, again?: boolean): Promise<unknown[] | null>
+  submitAll(ops: Op[], check?: Check<Op>, again = false): Promise<unknown[] | null> {
+    return new Promise((resolve, reject) => this.ask(ops, resolve, reject, check, again))
   }
 
-  private ask(ops: Op[], resolve: (r: unknown[] | null) => void, reject: (e: Error) => void, check?: () => Promise<boolean>) {
+  private ask(ops: Op[], resolve: (r: unknown[] | null) => void, reject: (e: Error) => void, check?: Check<Op>, again = false) {
     // made once: by its own task, or before that by a `prepare` that waits for it (see there)
     const make = async () => {
       if (!this.asked.delete(make)) return
@@ -670,7 +684,7 @@ export class CollabSession<Op = unknown> {
       if (!this.fits(ops)) return refuse()
       if (check) {
         try {
-          if (!(await check())) return resolve(null)
+          if (!(await check(ops, this.mine().map((it) => it.op).filter(notNull)))) return resolve(null)
         } catch (e) {
           return reject(e as Error)
         }
@@ -718,6 +732,7 @@ export class CollabSession<Op = unknown> {
           return reject(e as Error)
         }
         for (const it of made.slice(0, -1)) it.tied = true
+        if (again) made[0].check = check
         this.buffer.push(...made)
         // (not written yet, and whoever asked goes on now)
         this.keeping?.keeper.touch()
@@ -1691,6 +1706,39 @@ export class CollabSession<Op = unknown> {
     this.next = next
   }
 
+  /**
+   * What our own ops say of this copy is to be said anew, as they are about to be made again (see `Adapter.anew`): of those
+   * nobody has yet, those after `sent`. One a page before may have sent stays as it is, and so does the rest of an action
+   * begun in `sent`. Whether there is one.
+   */
+  private renew(sent: Item<Op>[] = []): boolean {
+    let some = false
+    let begun = !!sent.at(-1)?.tied
+    for (const it of [...this.buffer, ...this.later()]) {
+      if (it.op !== null && !it.taken && !begun) {
+        const op = this.adapter.anew?.(it.op) ?? it.op
+        if (op !== it.op) some = this.renewed = true
+        it.op = op
+      }
+      begun &&= !!it.tied
+    }
+    return some
+  }
+
+  /** the action that starts with `items[at]`, where one does that nobody has yet, is about to be made again: left out as a whole when it cannot be done by now */
+  private async recheck(items: Item<Op>[], at: number) {
+    const { check, taken } = items[at]
+    if (!check || taken || this.inflight?.items.includes(items[at])) return
+    const all = items.slice(at, items.findIndex((it, i) => i >= at && !it.tied) + 1)
+    const ops = all.map((it) => it.op).filter(notNull)
+    try {
+      if (ops.length === all.length && (await check(ops, items.slice(0, at).map((it) => it.op).filter(notNull)))) return
+    } catch (e) {
+      console.error('[office-engine collab] replay failed', e)
+    }
+    for (const it of all) it.op = null
+  }
+
   private async merge(ops: Op[]) {
     const pending = this.mine()
     if (!pending.length) {
@@ -1705,6 +1753,7 @@ export class CollabSession<Op = unknown> {
       for (const op of ops) await this.applyRemote(op)
       return
     }
+    const renewed = this.renew(this.inflight?.items)
     const here: Op[] = []
     const next = this.over(
       pending.map((it) => it.op),
@@ -1717,7 +1766,7 @@ export class CollabSession<Op = unknown> {
     if (!this.adapter.amends) this.adapter.follow?.(here)
     const met = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
     // (waited for only where the document has to be asked: nothing else runs in between where it has not)
-    const rebase = (typeof met === 'boolean' ? met : await met) || (!!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o)))
+    const rebase = (typeof met === 'boolean' ? met : await met) || renewed || (!!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o)))
     if (this.adapter.amends) this.adapter.follow?.(rebase ? [] : here)
     if (rebase) await this.revertAll(pending)
     for (const op of ops) await this.applyRemote(op)
@@ -1729,7 +1778,8 @@ export class CollabSession<Op = unknown> {
       this.over(made, ops, true, amended).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
       this.adapter.follow?.(amended)
     }
-    for (const it of pending) {
+    for (const [i, it] of pending.entries()) {
+      await this.recheck(pending, i)
       if (!it.op || (this.adapter.pessimistic?.(it.op) && !it.applied && it.done)) continue
       await this.replay(it, 'replay')
     }
@@ -1767,6 +1817,7 @@ export class CollabSession<Op = unknown> {
       while (this.adapter.unready?.(waited)) await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
       const rest = [...this.buffer, ...this.later()]
+      this.renew(items)
       if (this.adapter.amends) this.adapter.follow?.([])
       await this.revertAll([...items.slice(hole), ...rest])
       const past: Op[] = []
@@ -1784,7 +1835,8 @@ export class CollabSession<Op = unknown> {
       const amended: Op[] = []
       this.over(rest.map((it) => it.op), past, true, amended).forEach((op, i) => (rest[i].op = op))
       if (this.adapter.amends) this.adapter.follow?.(amended)
-      for (const it of rest) {
+      for (const [i, it] of rest.entries()) {
+        await this.recheck(rest, i)
         // (one taken up has no caller to show what it did: applied as a replay, which the view is told of)
         if (it.op && this.adapter.pessimistic?.(it.op) && it.done) this.adapter.stillWaits?.(it.op)
         else await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
@@ -1838,7 +1890,15 @@ export class CollabSession<Op = unknown> {
   }
 
   private get sendable(): boolean {
-    return !this.inflight && !!this.buffer.length && this.online && this.joined && !this.closed && this.status !== 'error'
+    return !this.inflight && !!this.buffer.length && this.online && this.joined && !this.closed && this.status !== 'error' && !this.awaits()
+  }
+
+  /**
+   * Whether what is to be sent has to wait for the batches missed while away: what of it says what this copy held (an
+   * Undo) is said anew with each of them (see `renew`), and no more once it is on its way.
+   */
+  private awaits(): boolean {
+    return this.behind && this.buffer.some((it) => it.op !== null && !it.taken && !!this.adapter.anew && this.adapter.anew(it.op) !== it.op)
   }
 
   /** (called in the queue: nothing is applied while it waits for `due`) */
@@ -1867,8 +1927,18 @@ export class CollabSession<Op = unknown> {
     const id = this.named(items, this.buffer[0])
     this.inflight = { id, base: this.rev, items }
     // (a part of a batch goes once the record names it so, or the store does not answer: an editor from before parts of
-    // batches would take the whole it finds there for not sent)
-    if (this.keeping && pieceOf(id).root !== id) await this.keeping.keeper.keep(this.record())
+    // batches would take the whole it finds there for not sent. So does one with what was said anew: a page that takes
+    // the batch up from a record that says it as it was would go on with that, when the room has it as sent)
+    const link = this.link
+    if (this.keeping && (this.renewed || pieceOf(id).root !== id)) await this.keeping.keeper.keep(this.record())
+    // (the line was lost while that was written: nobody has the batch, and it waits like the rest for what is missed from
+    // here on, to say its Undo anew with that)
+    if (this.renewed && (!this.online || link !== this.link)) {
+      this.buffer.unshift(...items)
+      this.inflight = null
+      return
+    }
+    this.renewed = false
     this.send()
   }
 }

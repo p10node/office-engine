@@ -13,7 +13,7 @@ import type { Methods } from '../core/worker/protocol'
 import { DocxCollab, type DocxPresence } from './docx'
 import { setPeers, type PeerView } from './hosts'
 import { needsRev, type PeerInfo, type UserInfo } from './protocol'
-import { CollabSession, type Adapter, type CollabStatus, type SessionEvents, type SessionState, type Unsent } from './session'
+import { CollabSession, type Adapter, type Check, type CollabStatus, type SessionEvents, type SessionState, type Unsent } from './session'
 import { WebSocketTransport, type Transport } from './transport'
 import { XlsxCollab } from './xlsx'
 import { PptxCollab } from './pptx'
@@ -69,7 +69,7 @@ interface AnyAdapter extends Adapter<unknown> {
   captures(method: keyof Methods): boolean
   intercept(method: keyof Methods, args: unknown[]): Promise<unknown> | undefined
   submit?: (op: never) => Promise<unknown>
-  submitAll?: (ops: never[], check?: () => Promise<boolean>) => Promise<unknown[] | null>
+  submitAll?: (ops: never[], check?: Check<unknown>, again?: boolean) => Promise<unknown[] | null>
   push?: (op: never, undo: never) => void
   nextId?: () => string
   onPresence?: (p: never) => void
@@ -195,7 +195,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const session: CollabSession<unknown> = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
   prior?.session.followedBy(session)
   adapter.submit = (op) => session.submit(op)
-  adapter.submitAll = (ops, check) => session.submitAll(ops, check)
+  adapter.submitAll = (ops, check, again) => session.submitAll(ops, check, again)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)

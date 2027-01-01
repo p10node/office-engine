@@ -286,6 +286,16 @@ export class PptxCollab implements Adapter<POp> {
     return op.t === 'slides'
   }
 
+  /**
+   * an Undo puts back what this copy recorded of the step it takes back: what it has recorded when it is made again (also
+   * where that was nothing: the shape another deleted may be back)
+   */
+  anew(op: POp): POp {
+    if (op.t !== 'revert' || !op.follows || op.rec === undefined) return op
+    const { rec: _, ...asked } = op
+    return asked
+  }
+
   knows(op: POp): boolean {
     // (a document has operations of the same two names, which say no slide)
     if (op.t === 'text' || op.t === 'image') return 'slide' in op
@@ -304,7 +314,7 @@ export class PptxCollab implements Adapter<POp> {
   async apply(op: POp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
     // (a revert that follows structural changes always says what it takes back: one from the room without it is no
     // editor's, and each copy's own record would not be every copy's)
-    if (kind !== 'local' && op.t === 'revert' && op.follows && op.rec === undefined) op.rec = null
+    if (kind === 'remote' && op.t === 'revert' && op.follows && op.rec === undefined) op.rec = null
     if (op.t === 'comment') {
       // a thread on a slide that is gone (a slide's deletion takes its comments): not brought back, the same on every
       // replica whichever of the two it applied first (a reply to a thread that is gone: see `CommentStore.whole`)
@@ -312,7 +322,11 @@ export class PptxCollab implements Adapter<POp> {
       if (c?.at && 'slide' in c.at && !this.slides.some((s) => s.path === (c.at as { slide: string }).slide)) return {}
       return applyComment(this.client, op)
     }
-    const { res, rec, carried } = await this.client.direct('collab.pptx.apply', op)
+    const { res, rec, carried } = await this.client.direct('collab.pptx.apply', op).catch((e) => {
+      // (it goes to the room as it is, and is nothing there: no copy may make something of it later)
+      if (op.t === 'revert') op.rec ??= null
+      throw e
+    })
     // What goes to the room is what the operation did here, as content: the paragraphs a text edit wrote (its
     // references mean something in this copy only), what an operation taken back had changed (the others may hold no
     // record of it)
@@ -325,7 +339,7 @@ export class PptxCollab implements Adapter<POp> {
       delete op.paras
       delete op.base
     }
-    if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
+    if (op.t === 'revert' && op.follows && op.rec === undefined) op.rec = carried?.rec ?? null
     if (kind === 'remote') {
       if (op.t === 'text' && op.xml?.length) this.others.set(textKey(op.slide, op.sid, op.cell), ++this.clock)
       if (op.t === 'revert' && op.rec) {
