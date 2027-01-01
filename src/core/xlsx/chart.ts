@@ -396,6 +396,8 @@ export interface RangeValues {
   hidden: boolean[]
   /** the columns of a reference of one area: the shape of a category range of several levels, and of the values */
   cols?: number
+  /** of a reference of several areas: the columns and the cells of each, in turn */
+  areas?: [cols: number, cells: number][]
   /** what the cells say that hold neither a number nor a text (TRUE, #N/A), by index */
   words?: Record<number, string>
 }
@@ -1058,6 +1060,8 @@ interface SeriesCtx {
   ctx: ColorCtx
   read: Sources
   plotVisOnly: boolean
+  /** the chart's categories are the cells of one row or column */
+  oneLevel: () => Promise<boolean>
   /** a PivotChart: what its series are in its PivotTable */
   pivot?: PivotReader
   date1904: boolean
@@ -1220,7 +1224,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
   const ranged = extension(ser, 'datalabelsRange')
   // (texts there is no room for are none: a field of the label's text would say its kind)
-  const labelRange = ranged && ((await spare(read, (from) => rangeTexts(ranged, from, plotVisOnly, date1904))) ?? [])
+  const labelRange = ranged && ((await spare(read, (from) => rangeTexts(ranged, from, sc, !!valSrc?.cols && valSrc.cols === valSrc.values.length))) ?? [])
   const trends = trendsOf(ser, ctx, style.text, line?.color ?? fill ?? color)
   const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
   const explosion = num(val(kid(ser, 'explosion')))
@@ -1258,17 +1262,51 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   return out
 }
 
+/** whether the categories of a chart (of its first series that has any) are the cells of one row or column: not several levels, texts of its own or none */
+async function oneLevel(plot: XEl, read: RangeReader): Promise<boolean> {
+  const cat = plot.c.flatMap((g) => kids(g, 'ser')).map((ser) => kid(ser, 'cat') ?? kid(ser, 'xVal')).find(Boolean)
+  const ref = refOf(cat)
+  const f = textOf(kid(ref, 'f'))
+  if (!f) return false
+  const got = await read(f).catch(() => null)
+  return got ? !got.cols || got.cols === 1 || got.cols === got.values.length : kids(kid(ref, 'multiLvlStrCache'), 'lvl').length < 2
+}
+
 /**
  * The texts of a series' points from the range of cells its labels name (`el`), as the cells show them. The points
  * shown take them in turn: the hidden cells of the range are left out where the chart shows visible cells only, not
- * those beside hidden points.
+ * those beside hidden points; points past its end have none. An area of one row or one column is taken whole. Of a
+ * larger one a point has a row, or a column where the values of the series are in a row (`across`): what the first
+ * column (row) that is shown has there, or, in a chart whose categories are not one row or column of cells, the texts
+ * of all of them, an empty cell before another standing for the text above it, as in categories of several levels.
  */
-async function rangeTexts(el: XEl, src: Sources, plotVisOnly: boolean, date1904: boolean): Promise<string[] | undefined> {
+async function rangeTexts(el: XEl, src: Sources, { plotVisOnly, date1904, oneLevel }: SeriesCtx, across: boolean): Promise<string[] | undefined> {
   const f = textOf(kid(el, 'f'))
   const got = f ? await src.read(f).catch(() => null) : null
   if (!got) return cacheOf(kid(el, 'dlblRangeCache'), src)?.values.map((v) => v ?? '')
   take(src, got.values.length)
-  return got.values.map((_, k) => cellText(got, k, date1904)).filter((_, k) => !(plotVisOnly && got.hidden[k]))
+  const out: string[] = []
+  const seen = (k: number) => !(plotVisOnly && got.hidden[k])
+  let from = 0
+  for (const [cols, cells] of got.areas ?? [[got.cols ?? 1, got.values.length]]) {
+    const rows = cells / cols
+    const whole = cols === 1 || rows === 1
+    const [points, lines] = whole ? [cells, 1] : across ? [cols, rows] : [rows, cols]
+    const start = from
+    const at = (point: number, line: number) => start + (across && !whole ? line * cols + point : point * lines + line)
+    from += cells
+    const shown = Array.from({ length: lines }, (_, line) => line).filter((line) => Array.from({ length: points }, (_, k) => k).some((k) => seen(at(k, line))))
+    const some = whole || (await oneLevel()) ? shown.slice(0, 1) : shown
+    const above: string[] = []
+    for (let k = 0; k < points; k++) {
+      if (!some.some((line) => seen(at(k, line)))) continue
+      const texts = some.map((line) => cellText(got, at(k, line), date1904))
+      const last = texts.map(Boolean).lastIndexOf(true)
+      for (let i = 0; i < texts.length; i++) texts[i] ? (above[i] = texts[i]) : i < last && (texts[i] = above[i] ?? '')
+      out.push(texts.filter(Boolean).join(' '))
+    }
+  }
+  return out
 }
 
 /** the most trend lines read of one series */
@@ -1491,6 +1529,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former
   const listedAt = new Map<number, number>()
   const unseen = new Set<ChartSeries>()
+  let level: Promise<boolean> | undefined
   const count = plot.c.reduce((a, g) => a + (GROUPS[g.n] ? kids(g, 'ser').length : 0), 0)
   if (count > MAX_SERIES) return null
   for (const g of plot.c) {
@@ -1506,7 +1545,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, unseen, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, oneLevel: () => (level ??= oneLevel(plot, src.read)), pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, unseen, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex

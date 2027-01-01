@@ -288,6 +288,7 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
         }
       }
       if (refs.length === 1) out.cols = c1 - c0 + 1
+      else (out.areas ??= []).push([c1 - c0 + 1, (r1 - r0 + 1) * (c1 - c0 + 1)])
     }
     return out
   }
