@@ -90,3 +90,15 @@ test('as before: every series with names of its own keeps them, and without any 
   expect(cats(none)).toEqual([['1,2,3', '1,2,3']])
   expect(texts(none).filter((t) => /^[123]$/.test(t)).length).toBeGreaterThanOrEqual(3)
 })
+
+test('extra category names past the longest series are not drawn over the edge (#1930)', async () => {
+  for (const kind of ['barChart', 'lineChart', 'areaChart']) {
+    const m = await modelOf(await open(group(kind, [1, 2], ser(0, 'B', A)) + axes(1, 2)))
+    m.groups[0].series[0].cats = ['Jan', 'Feb', 'Mar', 'Apr', 'May']
+    const drawn = texts(m)
+    expect(drawn).toContain('Jan')
+    expect(drawn).toContain('Mar')
+    expect(drawn).not.toContain('Apr')
+    expect(drawn).not.toContain('May')
+  }
+})
