@@ -4,8 +4,10 @@ import { destination } from '../../core/markdown/escape'
 import { titleIn } from '../../core/markdown/titles'
 import { isPageRun } from '../../core/docx/page-values'
 import { shownBlocks } from '../../core/docx/hidden'
+import { own } from '../../core/dict'
 import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
+import { slantedBy } from '../../core/docx/marks'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { plainLine } from '../../core/docx/border-lines'
@@ -366,6 +368,8 @@ function codeSpan(text: string): string {
 /** what the paragraphs of a document are written as Markdown with */
 interface MdCtx {
   images?: Pictures
+  /** see `DocxMeta.marks` */
+  marks?: Record<string, string>
   cited?: Cited
   places?: Places
 }
@@ -430,7 +434,19 @@ class Places {
 /** what a paragraph is made of, as far as Markdown tells looks apart */
 type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx): Seg[] {
+/** which text of a heading is in italics by its style (Word's *Heading 4*): they are its look, not emphasis */
+function slanted(p: Paragraph, { marks }: MdCtx): (s: RunStyle) => boolean {
+  // (not said what the styles have: of the style where all of it is)
+  if (!marks) {
+    const all = !p.runs.some((r) => (r.t === 'text' || r.t === 'field' || r.t === 'ref') && !!(r.t === 'field' ? r.result : r.text)?.trim() && !wholeLook(r.s).i)
+    return () => all
+  }
+  const styled = own(marks, p.sid) ?? own(marks, '') ?? ''
+  return (s) => slantedBy(styled, !!(s.rtl || s.cs))
+}
+
+/** `slanted`: the text whose italics are not written, see there */
+function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx, slanted?: (s: RunStyle) => boolean): Seg[] {
   const out: Seg[] = []
   /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
   let mark: string | undefined
@@ -467,7 +483,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], { images, c
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
     const look = wholeLook(r.s)
-    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
+    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !slanted?.(r.s), s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
@@ -602,8 +618,8 @@ function mdSegs(segs: Seg[], before = ''): string {
   return out.toString()
 }
 
-/** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx) => mdSegs(segments(runs, heading, maths, ctx))
+/** `heading`: bold is the heading's own look, not emphasis (`slanted`: so are its italics); `images`: pictures written as ![alt](data:…) */
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx, slanted?: (s: RunStyle) => boolean) => mdSegs(segments(runs, heading, maths, ctx, slanted))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -684,9 +700,9 @@ const headingOf = (p: Paragraph) => {
  *
  * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
  */
-export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around, marks }: { saved?: boolean; around?: Around; marks?: DocxMeta['marks'] } = {}): string {
   blocks = shownBlocks(blocks)
-  const ctx: MdCtx = { images, ...(saved ? {} : { places: new Places(blocks) }) }
+  const ctx: MdCtx = { images, marks, ...(saved ? {} : { places: new Places(blocks) }) }
   if (!around) return markdown(blocks, ctx, saved)
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
   const body = markdown(blocks, { ...ctx, cited }, saved)
@@ -732,7 +748,7 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx))
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx, level ? slanted(b, ctx) : undefined))
     const list = levels.item(b, !level)
     // a numbered heading stays a heading, its number in front as text
     if (list) {

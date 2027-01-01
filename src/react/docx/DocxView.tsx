@@ -1732,7 +1732,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         if (lost.length) setToast(str.docx.htmlLost(lost.slice(0, 3).join('; ') + (lost.length > 3 ? '; +' + (lost.length - 3) : '')))
         return text
       }
-      if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
+      if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around, marks: editor.marks })
       const props = await client.call('props')
       return docxToHtml(blocks, { title: props.title ?? (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang: lang ?? props.lang, back: meta?.back, asStored: photoTurn(client.info) === 'none' })
     },
