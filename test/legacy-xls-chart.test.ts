@@ -464,6 +464,42 @@ describe('xls: charts', () => {
     expect(d.model?.groups[0].series[0].values).toEqual([20, 30, 40])
   })
 
+  test('a chart sheet keeps its tab color, zoom and page, and is printed on one page', async () => {
+    const setup = (paper: number, flags: number) => rec(0x00a1, u16(paper), u16(100), u16(1), u16(0), u16(0), u16(flags), u16(600), u16(600), f64(0.3), f64(0.4), u16(1))
+    const plot = (name: string, ...page: Bytes[]) => ({
+      name,
+      type: 2,
+      // (the values the chart keeps are records of cells, and WINDOW2 names a first row)
+      records: [...page, nest(rec(0x1002, new Array(16).fill(0)), series(EAST), axes(0, catAxis(), valAxis(), group(bar()))), number(4, 1, 99), rec(0x023e, u16(4), u16(1), u16(0), u32(0))],
+    })
+    const looks = [
+      rec(0x0862, u16(0x0862), u16(0), u32(0), u32(0), u32(20), u32(10)),
+      rec(0x0014, str16('&CSales')),
+      rec(0x0026, f64(0.5)),
+      rec(0x0012, u16(1)),
+      rec(0x00a0, u16(3), u16(4)),
+    ]
+    const sheets = [{ name: 'Data 1', records: CELLS }, plot('Look', ...looks, setup(9, 0)), plot('Upright', setup(9, 2)), plot('Unsaid', setup(0, 4)), plot('Unturned', setup(9, 0x40)), plot('None')]
+    const engine = new Engine(() => {})
+    await engine.open(new Blob([xlsFile({ extra: LINKS, sheets })]), { name: 'book.xls' })
+    const z = await unzipBlob((await engine.call('save', [])) as Blob)
+    expect(packageProblems(z)).toEqual([])
+    const xml = [2, 3, 4, 5, 6].map((k) => new TextDecoder().decode(z[`xl/worksheets/sheet${k}.xml`]))
+    expect(xml[0]).toContain('<sheetPr><tabColor rgb="FFFF0000"/><pageSetUpPr fitToPage="1"/></sheetPr>')
+    expect(xml[0]).toContain('<sheetView showGridLines="0" zoomScale="75" zoomScaleNormal="75" workbookViewId="0"/>')
+    expect(xml[0]).toContain('<pageMargins left="0.5" right="0.75" top="1" bottom="1" header="0.3" footer="0.4"/><pageSetup paperSize="9" orientation="landscape"/><headerFooter><oddHeader>&amp;CSales</oddHeader></headerFooter>')
+    expect(xml[0]).not.toContain('<sheetProtection')
+    const pages = xml.map((x) => /<pageSetup [^>]*>/.exec(x)?.[0])
+    expect(pages.slice(1)).toEqual(['<pageSetup paperSize="9" orientation="portrait"/>', '<pageSetup orientation="landscape"/>', '<pageSetup orientation="landscape" paperSize="9"/>', '<pageSetup orientation="landscape"/>'])
+    for (const x of xml) {
+      expect(x).toContain('<pageSetUpPr fitToPage="1"/>')
+      expect(x).toContain('<sheetData></sheetData>')
+    }
+    // a page each
+    const pdf = new TextDecoder('latin1').decode(await ((await engine.call('pdf', [])) as Blob).arrayBuffer())
+    expect(pdf.match(/\/Type\s*\/Page\b/g)).toHaveLength(6)
+  })
+
   test('a workbook with chart sheets is saved whole, also after its sheets changed (#1547)', async () => {
     const plot = (name: string, state = 0) => ({ name, state, type: 2, records: [cat(nest(rec(0x1002, new Array(16).fill(0)), series(EAST), axes(0, catAxis(), valAxis(), group(bar()))))] })
     // first, between the other sheets, hidden and last; a macro sheet, and a module, which has no cells
@@ -482,7 +518,7 @@ describe('xls: charts', () => {
     const opened = sheetsOf(await saved())
     expect(opened).toHaveLength(6)
     for (const xml of opened) expect(xml).toMatch(/^<\?xml [^>]*>\s*<worksheet [^>]*>.*<\/worksheet>$/s)
-    expect(opened.filter((xml) => xml.includes('<sheetData/><drawing r:id="rId1"/></worksheet>'))).toHaveLength(3)
+    expect(opened.filter((xml) => xml.endsWith('<drawing r:id="rId1"/></worksheet>'))).toHaveLength(3)
     // what is typed beside the chart is saved, and so is a copy of the sheet with it
     const typed = await saved(['xlsx.set', 0, [{ r: 40, c: 1, input: 'typed' }]], ['xlsx.bookOp', { op: 'duplicate', index: 0 }])
     expect(sheetsOf(typed).filter((xml) => /<c r="B41"/.test(xml) && xml.includes('<drawing '))).toHaveLength(2)

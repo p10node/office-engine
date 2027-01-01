@@ -19,7 +19,7 @@ import { chartSheetSize, chartXml, emptyChartXml, type ChartEnv } from './chart'
 import { chartSheetDrawingXml, drawingXml, type Anchor } from './drawing'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
 import { readSheet, type Note, type SheetEnv } from './sheet'
-import { sheetXml, xstr, type SheetOut } from './sheet-xml'
+import { chartSheetXml, sheetXml, xstr, type SheetOut } from './sheet-xml'
 import { BlobSource } from '../../source'
 import { ZipArchive } from '../../zip'
 import { packedTheme } from '../theme'
@@ -396,10 +396,10 @@ class XlsBook {
     const drawings = new Map<number, { xml: string; charts: string[] }>()
     const outs: SheetOut[] = this.sheets.map((s, k) => {
       const at = starts[k]
-      // a chart sheet: a sheet with its chart alone, at its size
+      // a chart sheet: a sheet with its chart alone, at its size, and its page
       if (s.type === 2 && at >= 0) {
         drawings.set(k, { xml: chartSheetDrawingXml(chartSheetSize(this.data, at)), charts: [chartOrBox(at, k)] })
-        return { xml: [XML_HEAD, `<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
+        return chartSheetXml(env, this.data, at, k)
       }
       if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
       const model = readSheet(env, this.data, at)
