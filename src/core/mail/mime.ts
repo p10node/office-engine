@@ -340,6 +340,9 @@ export function fileName(name: string): string {
   return cleanName(name).replace(/[\\/]+/g, '_').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/ {2,}/g, ' ').trim()
 }
 
+/** the parts of a multipart; none when it names no boundary */
+const partsOf = (e: Entity, params: Record<string, string>): Entity[] => (params.boundary ? splitMultipart(e.body, params.boundary).map(parseEntity) : [])
+
 /** a part's body bytes, its transfer encoding undone */
 export function partBytes(e: Entity): Uint8Array {
   const how = (header(e, 'content-transfer-encoding') ?? '').trim().toLowerCase()
@@ -485,12 +488,43 @@ function textOf(e: Entity, ct: { value: string; params: Record<string, string> }
 
 const CALENDAR = /^(?:text\/calendar|application\/ics)$/
 
+/** what a part says of itself: its type with the parameters, its file name, whether it is attached, not read with the text (RFC 2183), and whether nothing but the name says so */
+function partOf(e: Entity) {
+  const ct = parseParams(header(e, 'content-type') ?? 'text/plain')
+  const disp = parseParams(header(e, 'content-disposition'))
+  const name = disp.params.filename ?? ct.params.name ?? ''
+  // (a type that is not one, "text" with no subtype: plain text as RFC 2045 says, or a file of unknown type when it has a name)
+  const type = !ct.value ? 'text/plain' : ct.value.includes('/') ? ct.value : name ? 'application/octet-stream' : 'text/plain'
+  return { ct, type, name, attached: disp.value === 'attachment' || (!!name && disp.value !== 'inline'), byName: !!name && !disp.value }
+}
+
+const isShown = (type: string) => type === 'text/html' || type === 'text/enriched' || SHOWN_TEXT.test(type)
+
+/**
+ * Whether a part of a `multipart/alternative` is no form of the text but a file ("separate from the main body of the
+ * mail message", RFC 2183, 2.2): a program with one multipart for everything puts the invoice there, or the pictures
+ * the HTML shows. A text without a name is a form of it also when it cannot be shown (`text/x-amp-html`); a Content-ID
+ * makes no file of it, Exchange gives every part one.
+ */
+function isFile(e: Entity): boolean {
+  const { type, name, attached } = partOf(e)
+  if (type.startsWith('multipart/')) return false
+  return attached || CALENDAR.test(type) || !(isShown(type) || (type.startsWith('text/') && !name))
+}
+
+/** the text a part is or has in it: 2, one that no name makes a file; 1, none but with a name, which can be files; 0, none */
+function textIn(e: Entity, depth: number): number {
+  const { ct, type, attached, byName } = partOf(e)
+  if (!type.startsWith('multipart/')) return !isShown(type) ? 0 : !attached ? 2 : byName ? 1 : 0
+  return depth < MAX_DEPTH ? partsOf(e, ct.params).reduce((most, p) => Math.max(most, textIn(p, depth + 1)), 0) : 0
+}
+
 /** a calendar file, by its type or name */
 export const isCalendar = (type: string, name: string) => /^(?:text\/(?:x-v)?calendar|application\/ics)\b/i.test(type) || /\.ics$/i.test(name)
 
 class Reader {
   readonly msg: MailMessage
-  /** the calendar forms of a `multipart/alternative`, kept beside the form shown */
+  /** the files among the parts of a `multipart/alternative`, kept beside the form shown */
   private alternatives = new Set<MailAttachment>()
 
   constructor(top: Entity, private depth: number) {
@@ -512,18 +546,21 @@ class Reader {
     this.dropCopies()
   }
 
-  /** a calendar kept from the alternatives that the message attaches as well (the same bytes) is listed once */
+  /** a file kept from the alternatives that the message has a second time (the same bytes and the same name, a calendar under any) is listed once */
   private dropCopies() {
     if (!this.alternatives.size) return
+    // (a picture the HTML shows by its Content-ID is not one that is only attached)
+    const about = (a: MailAttachment) => JSON.stringify([a.data!.length, ...(isCalendar(a.type, a.name) ? [] : [a.name, a.cid, a.location])])
+    const kept = new Set([...this.alternatives].map(about))
     const attached = new Map<string, MailAttachment>()
-    for (const a of this.msg.attachments) if (!this.alternatives.has(a) && isCalendar(a.type, a.name) && a.data) attached.set(binary(a.data), a)
+    for (const a of this.msg.attachments) if (!this.alternatives.has(a) && kept.has(about(a))) attached.set(about(a) + binary(a.data!), a)
     this.msg.attachments = this.msg.attachments.filter((a) => {
       if (!this.alternatives.has(a)) return true
-      const bytes = binary(a.data!)
-      const same = attached.get(bytes)
-      if (!same) return !!attached.set(bytes, a)
+      const key = about(a) + binary(a.data!)
+      const same = attached.get(key)
+      if (!same) return !!attached.set(key, a)
       // (the one that stays is the invitation then)
-      same.invitation = true
+      if (a.invitation) same.invitation = true
       return false
     })
   }
@@ -532,13 +569,19 @@ class Reader {
     return this.msg.body
   }
 
+  /**
+   * Whether a part is read as the text of the message. The first text is it also when it has a name: with no disposition
+   * the program decides (RFC 2183, 2), and Outlook takes the first one that is no "attachment" ([MS-OXCMAIL]
+   * 2.2.3.3.2). A later one with a name is a file.
+   */
+  private isText({ type, attached, byName }: ReturnType<typeof partOf>): boolean {
+    return isShown(type) && (!attached || (byName && !this.body.length))
+  }
+
   /** a part: shown (body), or attached */
   private entity(e: Entity, depth: number): void {
-    const ct = parseParams(header(e, 'content-type') ?? 'text/plain')
-    const disp = parseParams(header(e, 'content-disposition'))
-    const name = disp.params.filename ?? ct.params.name ?? ''
-    // (a type that is not one, "text" with no subtype: plain text as RFC 2045 says, or a file of unknown type when it has a name)
-    const type = !ct.value ? 'text/plain' : ct.value.includes('/') ? ct.value : name ? 'application/octet-stream' : 'text/plain'
+    const part = partOf(e)
+    const { ct, type, name } = part
     if (depth > MAX_DEPTH) return
     if (type === 'multipart/encrypted') this.msg.encrypted = true
     if (PKCS7.test(type)) {
@@ -549,17 +592,17 @@ class Reader {
       if (kind !== 'signed-data' && kind !== 'certs-only') this.msg.encrypted = true
     }
     if (type.startsWith('multipart/')) return this.multipart(e, type, ct.params, depth)
-    const attached = disp.value === 'attachment' || (!!name && disp.value !== 'inline')
-    if (!attached && (type === 'text/html' || type === 'text/enriched' || SHOWN_TEXT.test(type) || (type === 'text/plain' && !name))) {
+    if (this.isText(part)) {
       if (type === 'text/html') this.body.push({ html: textOf(e, ct) })
       else this.body.push({ text: textOf(e, ct) })
-      return
+      // (one with a name can be a file that was sent without a text, a table of figures or a log: it is listed too, to be saved)
+      if (!part.attached) return
     }
     if (SIGNATURE.test(type)) return
     this.attach(e, type, name, depth)
   }
 
-  private attach(e: Entity, type: string, name: string, depth: number) {
+  private attach(e: Entity, type: string, name: string, depth: number): MailAttachment {
     const data = partBytes(e)
     const cid = header(e, 'content-id')?.trim().replace(/^<|>$/g, '')
     const location = header(e, 'content-location')?.trim()
@@ -573,32 +616,37 @@ class Reader {
     // (an invitation's calendar mostly has no name: the one mail programs give it)
     if (!a.name) a.name = CALENDAR.test(type) ? 'invite.ics' : defaultName(type, this.msg.attachments.length + 1)
     this.msg.attachments.push(a)
+    return a
   }
 
   private multipart(e: Entity, type: string, params: Record<string, string>, depth: number): void {
-    const parts = params.boundary ? splitMultipart(e.body, params.boundary).map(parseEntity) : []
+    const parts = partsOf(e, params)
     if (!parts.length) return
     if (type === 'multipart/alternative') {
       // the richest form that can be shown: the last one (RFC 2046) among HTML, related HTML, plain text
       const score = (p: Entity) => {
-        const t = parseParams(header(p, 'content-type') ?? 'text/plain').value || 'text/plain'
-        return t === 'text/html' ? 3 : t === 'multipart/related' || t === 'multipart/mixed' ? 2 : t === 'text/plain' ? 1 : 0
+        const t = partOf(p).type
+        // (a text with a name after one without, also where it stands among the files of a form that holds nothing else)
+        return (t === 'text/html' ? 3 : t === 'multipart/related' || t === 'multipart/mixed' ? 2 : t === 'text/plain' ? 1 : isShown(t) || t.startsWith('multipart/') ? 0 : -1) - (textIn(p, depth + 1) === 1 ? 9 : 0)
       }
-      let best = parts[0]
-      for (const p of parts) if (score(p) >= score(best)) best = p
-      const had = this.msg.attachments.length
-      this.entity(best, depth + 1)
-      // (a calendar with no other form of the text is the invitation all the same)
-      if (CALENDAR.test(parseParams(header(best, 'content-type')).value)) for (const a of this.msg.attachments.slice(had)) a.invitation = true
-      // (the calendar of an invitation is not another form of the text: it says when, and is the file a calendar takes)
-      for (const p of parts) {
-        if (p === best || !CALENDAR.test(parseParams(header(p, 'content-type')).value)) continue
+      const forms = parts
+        // (the message itself can be in an S/MIME part, or every form of it has a name: read when there is no other form)
+        .filter((p) => !isFile(p) || PKCS7.test(partOf(p).type) || this.isText(partOf(p)))
+        .map((part) => ({ part, score: score(part) }))
+        .sort((a, b) => a.score - b.score)
+      const rest = new Set(parts)
+      const had = this.body.length
+      // (one that holds nothing but files leaves the text to the next)
+      while (forms.length && this.body.length === had) {
+        const best = forms.pop()!.part
+        rest.delete(best)
+        this.entity(best, depth + 1)
+      }
+      for (const p of rest) {
         const before = this.msg.attachments.length
-        this.related(p, depth + 1)
-        for (const a of this.msg.attachments.slice(before)) {
-          a.invitation = true
-          this.alternatives.add(a)
-        }
+        this.files(p, depth + 1)
+        // (the calendar of an invitation is not another form of the text: it says when, and is the file a calendar takes)
+        if (CALENDAR.test(partOf(p).type)) for (const a of this.msg.attachments.slice(before)) a.invitation = true
       }
       return
     }
@@ -619,6 +667,14 @@ class Reader {
     if (type === 'multipart/signed') return this.entity(parts[0], depth + 1)
     // mixed, digest, report…: the parts in order; the first shown one is the body, more text goes on after it
     for (const p of parts) this.entity(p, depth + 1)
+  }
+
+  /** a part of a `multipart/alternative` other than the form shown: a file is attached, another form of the text is left out, but for the files in it */
+  private files(e: Entity, depth: number): void {
+    const { ct, type, name } = partOf(e)
+    if (depth > MAX_DEPTH || SIGNATURE.test(type)) return
+    if (type.startsWith('multipart/')) for (const p of partsOf(e, ct.params)) this.files(p, depth + 1)
+    else if (isFile(e)) this.alternatives.add(this.attach(e, type, name, depth))
   }
 
   /** a resource of an HTML body (a picture): attached, the body shows it by its Content-ID or location */

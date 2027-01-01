@@ -349,6 +349,162 @@ describe('mail: Internet message structure', () => {
     expect(marked.attachments[0].name).toBe('invoicefdp.exe')
   })
 
+  describe('a file beside the text in one multipart/alternative', () => {
+    /** a part: its headers, then its text */
+    const part = (type: string, text: string, ...headers: string[]) => [`Content-Type: ${type}`, ...headers, '', text].join('\r\n')
+    const multi = (kind: string, boundary: string, ...parts: string[]) => part(`multipart/${kind}; boundary=${boundary}`, [...parts.flatMap((p) => [`--${boundary}`, p]), `--${boundary}--`].join('\r\n'))
+    const plain = part('text/plain; charset=utf-8', 'Your invoice is attached.')
+    const html = part('text/html; charset=utf-8', '<p>Your invoice is attached.</p>')
+    const pdf = part('application/pdf; name="invoice.pdf"', '%PDF-1.4', 'Content-Disposition: attachment; filename="invoice.pdf"')
+    const mail = (...parts: string[]) => latin1(`Subject: Invoice\r\n${multi('alternative', 'a', ...parts)}`)
+    /** what is shown, and the files listed with what they hold */
+    const read = (bytes: Uint8Array, by = readEml) => {
+      const m = by(bytes)
+      return { body: m.body.map((b) => ('html' in b ? b.html : 'text' in b ? b.text : '')), files: m.attachments.map((a) => `${a.name}: ${binary(a.data!)}`) }
+    }
+    const HTML = ['<p>Your invoice is attached.</p>']
+    const PLAIN = ['Your invoice is attached.']
+    const PDF = 'invoice.pdf: %PDF-1.4'
+
+    test('is listed and saved as it was sent, wherever it stands', async () => {
+      expect(read(mail(plain, html, pdf))).toEqual({ body: HTML, files: [PDF] })
+      expect(read(mail(plain, pdf, html))).toEqual({ body: HTML, files: [PDF] })
+      expect(read(mail(plain, pdf))).toEqual({ body: PLAIN, files: [PDF] })
+      // told by its type too, with no word on it; shown in the line or not
+      expect(read(mail(plain, html, part('application/pdf', '%PDF-1.4')))).toEqual({ body: HTML, files: ['attachment-1.pdf: %PDF-1.4'] })
+      expect(read(mail(plain, html, part('application/pdf', '%PDF-1.4', 'Content-Disposition: inline; filename="invoice.pdf"')))).toEqual({ body: HTML, files: [PDF] })
+      const { engine, info, blocks } = await open(mail(plain, html, pdf), 'a.eml')
+      expect((info as any).mail.attachments).toEqual([{ name: 'invoice.pdf', type: 'application/pdf', size: 8 }])
+      expect(await ((await engine.call('mail.attachment', [0])) as Blob).text()).toBe('%PDF-1.4')
+      expect(allText(blocks)).toContain('Attachments | invoice.pdf  8 B')
+    })
+
+    test('a picture the HTML shows from there is drawn, and not listed', async () => {
+      const logo = part('image/png; name="logo.png"', b64(png(4, 4)), 'Content-ID: <logo>', 'Content-Transfer-Encoding: base64')
+      const { info, blocks } = await open(mail(plain, part('text/html', '<p>Hello <img src="cid:logo" alt="our logo"> Ann</p>'), logo), 'a.eml')
+      expect(allText(blocks)).toContain('Hello <img> Ann')
+      expect((info as any).mail.attachments).toEqual([])
+      // one that is not shown is a file as any other
+      expect(readEml(mail(plain, logo)).attachments.map((a) => a.name)).toEqual(['logo.png'])
+    })
+
+    test('a text that is attached is a file, and never the text of the message', () => {
+      const report = part('text/html; name="report.html"', '<p>42</p>', 'Content-Disposition: attachment; filename="report.html"')
+      const log = part('text/plain', 'one', 'Content-Disposition: attachment; filename="log.txt"')
+      expect(read(mail(plain, html, report, log))).toEqual({ body: HTML, files: ['report.html: <p>42</p>', 'log.txt: one'] })
+      expect(read(mail(plain, report))).toEqual({ body: PLAIN, files: ['report.html: <p>42</p>'] })
+      expect(read(mail(plain, part('text/csv; name="q3.csv"', 'a,b'), part('text/csv', 'c,d', 'Content-Disposition: inline; filename="q4.csv"')))).toEqual({ body: PLAIN, files: ['q3.csv: a,b', 'q4.csv: c,d'] })
+    })
+
+    test('the forms of the text that are not shown are no files, whatever their headers say of them', () => {
+      // (Exchange gives every part a Content-ID, other programs a name to the text in the line)
+      const own = ['Content-ID: <1@x.org>', 'Content-Description: text', 'Content-Disposition: inline; filename="Part.001"']
+      const named = part('text/plain; name="Part.001"', 'Your invoice is attached.', ...own)
+      expect(read(mail(named, part('text/html; name="Part.002"', HTML[0], ...own)))).toEqual({ body: HTML, files: [] })
+      expect(read(mail(plain, part('text/x-amp-html', '<html amp4email></html>'), part('text/html', '<p>First</p>'), html))).toEqual({ body: HTML, files: [] })
+      expect(read(mail(plain, multi('related', 'r', html)))).toEqual({ body: HTML, files: [] })
+      expect(read(mail(multi('alternative', 'i', plain, html), pdf))).toEqual({ body: HTML, files: [PDF] })
+    })
+
+    test('the files of a form that is not shown are kept, its text is not; a form of files alone leaves the text to the next', () => {
+      expect(read(mail(multi('mixed', 'm', plain, pdf, plain), html))).toEqual({ body: HTML, files: [PDF] })
+      expect(read(mail(plain, html, multi('mixed', 'm', pdf)))).toEqual({ body: HTML, files: [PDF] })
+      expect(read(mail(plain, multi('mixed', 'm', pdf)))).toEqual({ body: PLAIN, files: [PDF] })
+      expect(read(mail(plain, multi('mixed', 'm', html, pdf)))).toEqual({ body: HTML, files: [PDF] })
+      // (each form with its own copy of the file: once)
+      expect(read(mail(multi('mixed', 'm', plain, pdf), multi('mixed', 'n', html, pdf)))).toEqual({ body: HTML, files: [PDF] })
+      expect(read(latin1(multi('mixed', 'm', multi('alternative', 'a', plain, html, pdf), pdf, pdf.replace('1.4', '1.7'))))).toEqual({ body: HTML, files: [PDF, 'invoice.pdf: %PDF-1.7'] })
+    })
+
+    test('in a signed message, in one from Apple Mail and in an Outlook item that carries the message it was signed as', () => {
+      const all = multi('alternative', 'a', plain, html, pdf)
+      const signature = part('application/pkcs7-signature; name=smime.p7s', 'MIAG')
+      const whole = { body: HTML, files: [PDF] }
+      expect(read(latin1(multi('signed', 's', all, signature)))).toEqual(whole)
+      const eml = `Subject: x\n${all}`
+      expect(read(latin1(`${eml.length}\n${eml}<plist/>`), readEmlx)).toEqual(whole)
+      const p7m = { name: 'smime.p7m', mime: 'application/pkcs7-mime', data: signedData(latin1(all)) }
+      expect(read(msgFile({ subject: 'x', messageClass: 'IPM.Note.SMIME', attachments: [p7m] }), readMsg)).toEqual(whole)
+      // (a signature is no file)
+      expect(read(mail(plain, html, signature))).toEqual({ body: HTML, files: [] })
+      // (the message in the one part there is)
+      const smime = part('application/pkcs7-mime; name=smime.p7m', b64(signedData(latin1(all))), 'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename=smime.p7m')
+      expect(read(mail(smime))).toEqual(whole)
+      expect(read(mail(plain, smime)).body).toEqual(PLAIN)
+    })
+  })
+
+  describe('a text with a name, and no word on whether it is attached', () => {
+    const multi = (kind: string, ...parts: string[][]) => [`Content-Type: multipart/${kind}; boundary=${kind}`, '', ...parts.flatMap((p) => [`--${kind}`, ...p]), `--${kind}--`]
+    const text = (type: string, body: string, ...headers: string[]) => [`Content-Type: text/${type}`, ...headers, '', body]
+    const html = text('html; charset=utf-8; name="mail.html"', '<p>Hello</p>')
+    const plain = text('plain; charset=utf-8; name="mail.txt"', 'Hello')
+    const pdf = ['Content-Type: application/pdf; name="invoice.pdf"', '', '%PDF-1.4']
+    const read = (lines: string[], by = readEml) => {
+      const m = by(latin1(['Subject: x', ...lines].join('\r\n')))
+      return { body: m.body, files: m.attachments.map((a) => a.name) }
+    }
+
+    test('is the message where it is its only part, as in Outlook', async () => {
+      expect(read(html)).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html'] })
+      expect(read(plain)).toEqual({ body: [{ text: 'Hello' }], files: ['mail.txt'] })
+      expect(read(text('enriched; name="mail.etf"', '<bold>Hello</bold>'))).toEqual({ body: [{ text: 'Hello' }], files: ['mail.etf'] })
+      expect(read(multi('mixed', html))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html'] })
+      const { blocks } = await open(latin1(['Subject: x', ...html].join('\r\n')), 'a.eml')
+      expect(allText(blocks)).toContain('Hello')
+    })
+
+    test('is listed all the same: a file that was sent without a text can be saved', async () => {
+      const csv = text('plain; name="sales.csv"', 'month,sales\r\nJanuary,10')
+      const { engine, blocks, info } = await open(latin1(['Subject: x', ...csv].join('\r\n')), 'a.eml')
+      expect(allText(blocks)).toContain('January,10')
+      expect((info as any).mail.attachments).toEqual([{ name: 'sales.csv', type: 'text/plain', size: 23 }])
+      expect(await ((await engine.call('mail.attachment', [0])) as Blob).text()).toBe('month,sales\r\nJanuary,10')
+      expect(read(multi('mixed', csv, text('plain', 'See the table.')))).toEqual({ body: [{ text: 'month,sales\r\nJanuary,10' }, { text: 'See the table.' }], files: ['sales.csv'] })
+    })
+
+    test('is the message where it is the first text, with files and a footer after it', () => {
+      expect(read(multi('mixed', html, pdf))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html', 'invoice.pdf'] })
+      expect(read(multi('mixed', pdf, plain))).toEqual({ body: [{ text: 'Hello' }], files: ['invoice.pdf', 'mail.txt'] })
+      expect(read(multi('mixed', html, text('plain', 'To leave the list, write to us.')))).toEqual({ body: [{ html: '<p>Hello</p>' }, { text: 'To leave the list, write to us.' }], files: ['mail.html'] })
+      expect(read(multi('related', html, ['Content-Type: image/png; name="logo.png"', 'Content-ID: <logo>', '', 'x']))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html', 'logo.png'] })
+    })
+
+    test('is the message where every form of it has a name: the richest one; both are listed', () => {
+      expect(read(multi('alternative', plain, html))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html', 'mail.txt'] })
+      expect(read(multi('alternative', html, plain))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html', 'mail.txt'] })
+      expect(read(multi('alternative', plain, pdf))).toEqual({ body: [{ text: 'Hello' }], files: ['mail.txt', 'invoice.pdf'] })
+      expect(read(multi('mixed', multi('alternative', plain, multi('related', html, pdf)), pdf)).body).toEqual([{ html: '<p>Hello</p>' }])
+    })
+
+    test('is a file beside a text without one in a multipart/alternative, also in a form that holds nothing but files', () => {
+      const note = text('plain', 'See the notes.')
+      const notes = text('plain; name="notes.txt"', 'One, two')
+      const whole = { body: [{ text: 'See the notes.' }], files: ['invoice.pdf', 'notes.txt'] }
+      expect(read(multi('alternative', note, multi('mixed', pdf, notes)))).toEqual(whole)
+      expect(read(multi('alternative', multi('mixed', pdf, notes), note))).toEqual(whole)
+      expect(read(multi('alternative', multi('mixed', note, pdf), html))).toEqual({ body: [{ text: 'See the notes.' }], files: ['invoice.pdf', 'mail.html'] })
+    })
+
+    test('in a signed message, an attached one and one from Apple Mail', () => {
+      expect(read(multi('signed', html, ['Content-Type: application/pkcs7-signature; name=smime.p7s', '', 'MIAG']))).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html'] })
+      const p7m = ['Content-Type: application/pkcs7-mime; smime-type=signed-data; name=smime.p7m', 'Content-Transfer-Encoding: base64', '', b64(signedData(latin1(html.join('\r\n'))))]
+      expect(read(p7m)).toEqual({ body: [{ html: '<p>Hello</p>' }], files: ['mail.html'] })
+      const inner = readEml(latin1(['Subject: Fw', ...multi('mixed', text('plain', 'See below.'), ['Content-Type: message/rfc822', '', 'Subject: x', ...html])].join('\r\n')))
+      expect(inner.attachments[0].message).toMatchObject({ subject: 'x', body: [{ html: '<p>Hello</p>' }], attachments: [{ name: 'mail.html' }] })
+      const apple = ['Subject: x', ...html].join('\n')
+      expect(readEmlx(latin1(`${apple.length}\n${apple}<plist/>`)).body).toEqual([{ html: '<p>Hello</p>' }])
+    })
+
+    test('is a file after another text, and everywhere when the message says so', () => {
+      const note = text('plain', 'See the page.')
+      expect(read(multi('mixed', note, html, plain))).toEqual({ body: [{ text: 'See the page.' }], files: ['mail.html', 'mail.txt'] })
+      expect(read(multi('alternative', note, html))).toEqual({ body: [{ text: 'See the page.' }], files: ['mail.html'] })
+      for (const how of ['attachment', 'attachment; filename="mail.html"', 'x-other']) expect(read(text('html; name="mail.html"', '<p>Hello</p>', `Content-Disposition: ${how}`))).toEqual({ body: [], files: ['mail.html'] })
+      expect(read(multi('mixed', text('csv; name="q3.csv"', 'a,b')))).toEqual({ body: [], files: ['q3.csv'] })
+    })
+  })
+
   test('emlx: the length line and the property list after the message are left out', () => {
     const msg = 'From: a@x.org\nSubject: Apple\n\nBody.\n'
     const m = readEmlx(latin1(`${msg.length}\n${msg}<?xml version="1.0"?><plist><dict/></plist>`))
