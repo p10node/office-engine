@@ -3,6 +3,7 @@ import { kid, kids, num, onOff, type XEl } from '../xml'
 import { readPPr, readRPr } from './styles'
 import type { ParaStyle, RunStyle } from './types'
 import { dict } from '../dict'
+import { thaiNumber } from '../thai'
 
 export interface Level {
   start: number
@@ -72,22 +73,29 @@ export function readNumber(text: string, fmt: string): number | undefined {
 }
 const ROMAN: Record<string, number> = dict({ i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 })
 
-/** a sequence of letters / syllables that repeats as doubled marks (a, b … z, aa, bb …) */
-function alphabetic(n: number, alpha: string): string {
+/** a sequence of letters / syllables that repeats as doubled marks (a, b … z, aa, bb …); `more`: what the letter has behind it for each time instead */
+function alphabetic(n: number, alpha: string, more?: string): string {
   const chars = [...alpha]
   const times = Math.floor((n - 1) / chars.length) + 1
   if (n <= 0 || times > 100) return String(n)
-  return chars[(n - 1) % chars.length].repeat(times)
+  const c = chars[(n - 1) % chars.length]
+  return c + (more ?? c).repeat(times - 1)
 }
 
 /** the digits of n written with another set of ten digits */
 const positional = (n: number, digits: string) => (n < 0 ? String(n) : String(n).replace(/\d/g, (d) => [...digits][Number(d)]))
 
-/** a number as East Asian counting (十一, 一百零五, 二万…); past what is written out the number stays decimal */
-function counting(n: number, d: string, u: string, big = '万'): string {
+/**
+ * A number as East Asian counting (十一, 一百零五, 二万…); past what is written out the number stays decimal. `d`: the
+ * digits, from the zero that stands for places without one, where the kind writes that (一百零五; 일백오); `u`: ten,
+ * hundred, thousand, ten thousand; `one`: ten has its one before it (壱拾).
+ */
+function counting(n: number, d: string, u: string, one = false): string {
   if (!(n > 0 && n < 1e8)) return String(n)
   const digits = [...d]
+  if (digits.length < 10) digits.unshift('')
   const units = [...u]
+  const big = units[3]
   const section = (v: number, top: boolean) => {
     let s = ''
     let zero = false
@@ -104,31 +112,39 @@ function counting(n: number, d: string, u: string, big = '万'): string {
   }
   const hi = Math.floor(n / 10000)
   const lo = n % 10000
-  if (!hi) return section(lo, true)
+  if (!hi) return section(lo, !one)
   return section(hi, false) + big + (lo ? (lo < 1000 ? digits[0] : '') + section(lo, false) : '')
 }
 
-const ENCLOSED_CIRCLE = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
-const ENCLOSED_PAREN = '⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇'
-const ENCLOSED_STOP = '⒈⒉⒊⒋⒌⒍⒎⒏⒐⒑⒒⒓⒔⒕⒖⒗⒘⒙⒚⒛'
 const ALPHABETS: Record<string, string> = dict({
-  ideographTraditional: '甲乙丙丁戊己庚辛壬癸',
-  ideographZodiac: '子丑寅卯辰巳午未申酉戌亥',
-  aiueo: 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ',
-  aiueoFullWidth: 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン',
-  iroha: 'ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽ',
-  irohaFullWidth: 'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス',
-  ganada: '가나다라마바사아자차카타파하',
-  chosung: 'ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ',
-  hebrew2: 'אבגדהוזחטיכלמנסעפצקרשת',
   arabicAlpha: 'أبتثجحخدذرزسشصضطظعغفقكلمنهوي',
   arabicAbjad: 'أبجدهوزحطيكلمنسعفصقرشتثخذضظغ',
   thaiLetters: 'กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ',
-  russianLower: 'абвгдежзиклмнопрстуфхцчшщэюя',
-  russianUpper: 'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ',
+  russianLower: 'абвгдежзиклмнопрстуфхцчшщыэюя',
+  russianUpper: 'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЫЭЮЯ',
   hindiVowels: 'अआइईउऊऋएऐओऔ',
   hindiConsonants: 'कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसह',
 })
+/** the signs of a kind that has one for each number, as far as they go */
+const SIGNS: Record<string, string> = dict({
+  decimalEnclosedCircle: '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳',
+  decimalEnclosedCircleChinese: '①②③④⑤⑥⑦⑧⑨⑩',
+  decimalEnclosedParen: '⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇',
+  decimalEnclosedFullstop: '⒈⒉⒊⒋⒌⒍⒎⒏⒐⒑⒒⒓⒔⒕⒖⒗⒘⒙⒚⒛',
+  ideographEnclosedCircle: '㈠㈡㈢㈣㈤㈥㈦㈧㈨㈩',
+  ideographTraditional: '甲乙丙丁戊己庚辛壬癸',
+  ideographZodiac: '子丑寅卯辰巳午未申酉戌亥',
+})
+/** those of a kind that begins again after its last one */
+const ROUND: Record<string, string> = dict({
+  aiueo: 'ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ',
+  aiueoFullWidth: 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン',
+  iroha: 'ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳヰﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼヱﾋﾓｾｽﾝ',
+  irohaFullWidth: 'イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン',
+  ganada: '가나다라마바사아자차카타파하',
+  chosung: 'ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ',
+})
+const roundOf = (n: number, signs: string) => [...signs][(n - 1) % [...signs].length] ?? String(n)
 
 const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen']
 const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety']
@@ -162,9 +178,26 @@ function vietnamese(n: number): string {
   if (!(n > 0 && n < 100)) return String(n)
   const t = Math.floor(n / 10)
   const u = n % 10
-  const s = t === 0 ? VI_ONES[u] : (t === 1 ? 'mười' : VI_ONES[t] + ' mươi') + (u === 0 ? '' : ' ' + (u === 5 ? 'lăm' : u === 1 && t > 1 ? 'mốt' : VI_ONES[u]))
-  return capital(s)
+  return t === 0 ? VI_ONES[u] : (t === 1 ? 'mười' : VI_ONES[t] + ' mươi') + (u === 0 ? '' : ' ' + (u === 5 ? 'lăm' : u === 1 && t > 1 ? 'mốt' : VI_ONES[u]))
 }
+
+/** the names of 1 to 99 in Hindi, where each has one of its own (those of Unicode's CLDR, and of ECMA-376 up to ten) */
+const HINDI = (
+  'एक दो तीन चार पाँच छः सात आठ नौ दस ग्यारह बारह तेरह चौदह पन्द्रह सोलह सत्रह अठारह उन्नीस बीस ' +
+  'इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस ' +
+  'इकतालीस बयालीस तैंतालीस चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरेपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ ' +
+  'इकसठ बासठ तिरेसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी अस्सी ' +
+  'इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानबे बानबे तिरानबे चौरानबे पंचानबे छियानबे सत्तानबे अट्ठानबे निन्यानबे'
+).split(' ')
+function hindi(n: number): string {
+  if (!(n > 0 && n < 100000)) return String(n)
+  const [th, h, rest] = [Math.floor(n / 1000), Math.floor(n / 100) % 10, n % 100]
+  return [...(th ? [HINDI[th - 1], 'हज़ार'] : []), ...(h ? [HINDI[h - 1], 'सौ'] : []), ...(rest ? [HINDI[rest - 1]] : [])].join(' ')
+}
+
+/** the Korean names of things counted, which go to 99 */
+const KOREAN_ONES = ['', '하나', '둘', '셋', '넷', '다섯', '여섯', '일곱', '여덟', '아홉']
+const KOREAN_TENS = ['', '열', '스물', '서른', '마흔', '쉰', '예순', '일흔', '여든', '아흔']
 
 /** Hebrew numerals (gematria): 15 and 16 are written טו / טז */
 function hebrew(n: number): string {
@@ -179,7 +212,13 @@ function hebrew(n: number): string {
   return s + ['', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ'][Math.floor(v / 10)] + ['', 'א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט'][v % 10]
 }
 
+/**
+ * `n` as a number of the kind `fmt`, which is one of ST_NumberFormat (ECMA-376 Part 1, 17.18.59). After the last sign of
+ * a kind it goes on as Word does where the standard says something else ([MS-OI29500], 2.1.548).
+ */
 export function formatNumber(n: number, fmt: string): string {
+  // (a damaged file may begin a list at 1.5)
+  n = Math.trunc(n)
   switch (fmt) {
     case 'decimalZero': return n < 10 ? '0' + n : String(n)
     case 'upperRoman': return roman(n).toUpperCase()
@@ -199,31 +238,36 @@ export function formatNumber(n: number, fmt: string): string {
       const w = words(n)
       return w ? capital(ordinalWords(w)) : String(n)
     }
-    case 'chineseCounting': case 'chineseCountingThousand': case 'japaneseCounting': case 'taiwaneseCounting': case 'taiwaneseCountingThousand':
-      return counting(n, '零一二三四五六七八九', '十百千')
-    case 'chineseLegalSimplified': return counting(n, '零壹贰叁肆伍陆柒捌玖', '拾佰仟')
-    case 'ideographLegalTraditional': case 'japaneseLegal': return counting(n, '零壹貳參肆伍陸柒捌玖', '拾佰仟')
-    case 'koreanCounting': return counting(n, '영일이삼사오육칠팔구', '십백천', '만')
-    case 'koreanLegal': return counting(n, '영일이삼사오육칠팔구', '십백천', '만')
-    case 'ideographDigital': case 'taiwaneseDigital': case 'japaneseDigitalTenThousand': return positional(n, '〇一二三四五六七八九')
-    case 'koreanDigital': case 'koreanDigital2': return positional(n, '영일이삼사오육칠팔구')
+    case 'chineseCounting': case 'chineseCountingThousand': case 'taiwaneseCounting': case 'taiwaneseCountingThousand':
+      return counting(n, '零一二三四五六七八九', '十百千万')
+    case 'chineseLegalSimplified': return counting(n, '零壹贰叁肆伍陆柒捌玖', '拾佰仟万', true)
+    case 'ideographLegalTraditional': return counting(n, '零壹貳參肆伍陸柒捌玖', '拾佰仟萬', true)
+    case 'japaneseCounting': return counting(n, '一二三四五六七八九', '十百千万')
+    case 'japaneseLegal': return counting(n, '壱弐参四伍六七八九', '拾百阡萬', true)
+    case 'koreanCounting': return counting(n, '일이삼사오육칠팔구', '십백천만')
+    case 'koreanLegal': return n > 0 && n < 100 ? KOREAN_TENS[Math.floor(n / 10)] + KOREAN_ONES[n % 10] : formatNumber(n, 'koreanCounting')
+    case 'ideographDigital': case 'japaneseDigitalTenThousand': return positional(n, '〇一二三四五六七八九')
+    case 'taiwaneseDigital': return positional(n, '○一二三四五六七八九')
+    case 'koreanDigital': return positional(n, '영일이삼사오육칠팔구')
+    case 'koreanDigital2': return positional(n, '零一二三四五六七八九')
     case 'thaiNumbers': return positional(n, '๐๑๒๓๔๕๖๗๘๙')
     case 'hindiNumbers': return positional(n, '०१२३४५६७८९')
     case 'decimalFullWidth': case 'decimalFullWidth2': return positional(n, '０１２３４５６７８９')
-    case 'decimalEnclosedCircle': case 'decimalEnclosedCircleChinese': return n >= 1 && n <= 20 ? ENCLOSED_CIRCLE[n - 1] : String(n)
-    case 'decimalEnclosedParen': return n >= 1 && n <= 20 ? ENCLOSED_PAREN[n - 1] : String(n)
-    case 'decimalEnclosedFullstop': return n >= 1 && n <= 20 ? ENCLOSED_STOP[n - 1] : String(n)
     case 'hebrew1': return hebrew(n)
+    case 'hebrew2': return alphabetic(n, 'אבגדהוזחטיכלמנסעפצקרשת', 'ת')
+    // (a stem and a branch, sixty pairs until the first one comes again)
+    case 'ideographZodiacTraditional': return n > 0 ? roundOf(n, SIGNS.ideographTraditional) + roundOf(n, SIGNS.ideographZodiac) : String(n)
+    case 'hindiCounting': return hindi(n)
+    case 'thaiCounting': return n > 0 ? thaiNumber(n) : String(n)
     case 'chicago': return n > 0 && n <= 100 ? '*†‡§'[(n - 1) % 4].repeat(Math.ceil(n / 4)) : String(n)
     case 'hex': return n >= 0 ? n.toString(16).toUpperCase() : String(n)
-    case 'numberInDash': return `-${n}-`
+    case 'numberInDash': return `- ${n} -`
     case 'vietnameseCounting': return vietnamese(n)
     case 'none': return ''
     case 'bullet': return ''
-    default: {
-      const alpha = ALPHABETS[fmt]
-      return alpha ? alphabetic(n, alpha) : String(n)
-    }
+    default:
+      if (ROUND[fmt]) return roundOf(n, ROUND[fmt])
+      return ALPHABETS[fmt] ? alphabetic(n, ALPHABETS[fmt]) : [...(SIGNS[fmt] ?? '')][n - 1] ?? String(n)
   }
 }
 

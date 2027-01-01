@@ -4,6 +4,7 @@ import { fixedDecimal, formatText, roundHalf } from './format'
 import { MAX_CELL_TEXT } from '../limits'
 import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
+import { THAI_DIGITS, thaiGroup, thaiNumber } from '../../thai'
 import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, readNumber, str, whole, wildcard, type Val } from './values'
 
 /** what the Windows-1252 code page has at 128-159 (Excel's CHAR / CODE); the five it leaves empty are the control codes */
@@ -420,32 +421,6 @@ function around(a: Val[], ev: Ev, before: boolean): Value {
     throw ERR.NA
   }
   return before ? text.slice(0, m.at) : text.slice(m.at + m.len)
-}
-
-const THAI_DIGITS = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า']
-const THAI_PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน']
-
-/** a whole number below a million in Thai words; `after`: there are millions before it */
-function thaiGroup(n: number, after = false): string {
-  let out = ''
-  const digits = String(n)
-  for (let i = 0; i < digits.length; i++) {
-    const d = Number(digits[i])
-    const place = digits.length - 1 - i
-    if (d === 0) continue
-    if (place === 1 && d === 1) out += THAI_PLACES[1]
-    else if (place === 1 && d === 2) out += 'ยี่' + THAI_PLACES[1]
-    // a final one after anything else is "et"
-    else if (place === 0 && d === 1 && (after || digits.length > 1)) out += 'เอ็ด'
-    else out += THAI_DIGITS[d] + THAI_PLACES[place]
-  }
-  return out
-}
-
-function thaiNumber(n: number): string {
-  if (n === 0) return ''
-  const high = Math.floor(n / 1e6)
-  return (high ? thaiNumber(high) + 'ล้าน' : '') + thaiGroup(n % 1e6, high > 0)
 }
 
 function bahtText(x: number): string {
