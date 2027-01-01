@@ -423,6 +423,20 @@ function clipEntry(cell: NonNullable<ClipCell>, st: number): Entry | null {
 
 
 const FONT_ORDER = ['b', 'i', 'strike', 'condense', 'extend', 'outline', 'shadow', 'u', 'vertAlign', 'sz', 'color', 'name', 'family', 'charset', 'scheme']
+const FACE = ['name', 'family', 'charset', 'scheme']
+const each = (names: string[]) => names.map((x) => [x])
+/**
+ * The parts of a format that go back each on its own (see `StyleEditor.partsBack`): children by their name, attributes
+ * with `@`, those of one list together. Of the element `tag`, which the format has itself or names, by `id`, in the
+ * list `section`; `flag` says that the format has one.
+ */
+const FORMAT_PARTS: { tag: string; flag: string; parts: string[][]; section?: string; id?: string }[] = [
+  { tag: 'font', flag: 'applyFont', parts: [...each(FONT_ORDER.filter((x) => !FACE.includes(x))), FACE], section: 'fonts', id: 'fontId' },
+  { tag: 'fill', flag: 'applyFill', parts: [['patternFill', 'gradientFill']], section: 'fills', id: 'fillId' },
+  { tag: 'border', flag: 'applyBorder', parts: [...each(['left', 'start', 'right', 'end', 'top', 'bottom']), ['diagonal', '@diagonalUp', '@diagonalDown']], section: 'borders', id: 'borderId' },
+  { tag: 'alignment', flag: 'applyAlignment', parts: each(['@horizontal', '@vertical', '@wrapText', '@textRotation', '@indent', '@relativeIndent', '@shrinkToFit', '@readingOrder', '@justifyLastLine']) },
+  { tag: 'protection', flag: 'applyProtection', parts: each(['@locked', '@hidden']) },
+]
 /** a style section's mark (`StyleEditor.mark`) when it was not there / was there empty, written `<x/>` */
 const ABSENT = -1
 const EMPTY = -2
@@ -1016,6 +1030,43 @@ function dropComplement(xf: RNode): void {
   if (!xf.c.length) xf.self = true
 }
 
+/** `now` with those of `parts` (see `FORMAT_PARTS`) that `left` and `to` have different, and `now` as `left`, as `to` has them; `now` itself when there are none */
+function partsAs(now: RNode, left: RNode, to: RNode, parts: string[][]): RNode {
+  const at = (n: RNode, p: string) => (p[0] === '@' ? getAttr(n, p.slice(1)) : kidOf(n, p))
+  const says = (n: RNode, part: string[]) => JSON.stringify(part.map((p) => at(n, p)).map((x) => (typeof x === 'object' ? serialize(x) : x ?? null)))
+  let out = now
+  for (const part of parts) {
+    const was = says(left, part)
+    if (was === says(to, part) || was !== says(now, part)) continue
+    if (out === now) out = clone(now)
+    for (const p of part) {
+      if (p[0] === '@') setAttr(out, p.slice(1), getAttr(to, p.slice(1)))
+      else setOrdered(out, kidOf(clone(to), p), p, parts.flat())
+    }
+  }
+  return out
+}
+
+/**
+ * The empty cells that say they have no format, in the columns and the rows that `lay` gives another one, where `bare`
+ * says that none shows once it has. They are no cells (see `format`): a copy that reads the saved file has none there.
+ */
+function idleCells(d: SheetData, lay: LayoutDelta, bare: (r: number, c: number) => boolean): number[] {
+  const out: number[] = []
+  const find = (r: number, c0: number, c1: number) => {
+    const row = d.rows[r]
+    for (let k = row ? colAt(row, c0) : 0; row && k < row.length && (row[k] as number) <= c1; k += 4) {
+      const key = r * MAX_COL + (row[k] as number)
+      if (row[k + 1] === T_EMPTY && !row[k + 3] && !d.formulas.has(key) && d.xtra.get(key)?.c === undefined && bare(r, row[k] as number)) out.push(key)
+    }
+  }
+  const cols = (lay.cols ?? []).filter((x) => x.before?.x?.style !== x.after?.x?.style)
+  const [c0, c1] = [Math.min(...cols.map((x) => x.min)), Math.max(...cols.map((x) => x.max))]
+  if (cols.length) for (let r = 0; r < d.rows.length; r++) find(r, c0, c1)
+  for (const x of lay.rows ?? []) if (x.before?.x?.s !== x.after?.x?.s || x.before?.x?.customFormat !== x.after?.x?.customFormat) find(x.r, 0, MAX_COL)
+  return [...new Set(out)]
+}
+
 /** whether cells, rows or columns can have other formats before the change than after it */
 const reformats = (ch: Change) => !!(ch.restyle || ch.lay || ch.full || ch.follow) || ch.cells.some((c) => (c.prev?.[2] ?? 0) !== (c.next?.[2] ?? 0))
 
@@ -1421,12 +1472,28 @@ class StyleEditor {
     return this.derive(xfIndex, { edges: { [side]: line } } as FmtPatch)
   }
 
-  /** the format `now` with those of its sides as in `to` that are still as in `left`, where `left` and `to` differ */
-  sidesBack(now: number, left: number, to: number): number {
-    const text = (xf: number, side: EdgeSide) => serialize([this.lineAt(xf, side) ?? el(this.P + side)])
-    const nodes: Partial<Record<EdgeSide, RNode | null>> = {}
-    for (const side of Object.keys(BESIDE) as EdgeSide[]) if (text(left, side) !== text(to, side) && text(now, side) === text(left, side)) nodes[side] = this.lineAt(to, side) ?? null
-    return Object.keys(nodes).length ? this.withSides(now, nodes) : now
+  /**
+   * The format a cell, a column or a row that has `now` gets where a change of its format is taken back: from `left`,
+   * which the change left there, to `to`. Of one that has another by now only what the change had changed goes back, part
+   * by part (the bold, the size, the fill, one side of the border), and a part somebody gave it since stays. One that
+   * somebody cleared since stays so.
+   */
+  partsBack(now: number, left: number, to: number): number {
+    if (now === left || !now) return now === left ? to : now
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
+    const [n, l, t] = [now, left, to].map((i) => clone(xfs[i] ?? xfs[0]))
+    const own = [['@numFmtId', '@applyNumberFormat'], ['@quotePrefix'], ['@pivotButton'], ['@xfId'], ['extLst']]
+    for (const { tag, flag, parts, section, id } of FORMAT_PARTS) {
+      const of = (x: RNode) => (section ? this.entries(kidOf(this.root, section), tag)[Number(getAttr(x, id!)) || 0] : kidOf(x, tag)) ?? el(this.P + tag)
+      const [had, was] = [of(n), of(t)]
+      const is = partsAs(had, of(l), was, parts)
+      if (is !== had && section) setAttr(n, id!, String(this.intern(section, is)))
+      else if (is !== had) setOrdered(n, is.a.trim() ? is : undefined, tag, ['alignment', 'protection', 'extLst'])
+      // (the format goes on saying that it has one while there is something in it of somebody else's)
+      if (serialize(is) === serialize(was)) own.push(['@' + flag])
+    }
+    const xf = partsAs(n, l, t, own)
+    return serialize(xf) === serialize(xfs[now] ?? xfs[0]) ? now : this.intern('cellXfs', xf)
   }
 
   /** the format `xfIndex` with the sides `nodes`, as another format of this table has them (null: no line) */
@@ -4346,7 +4413,6 @@ export class XlsxEditor {
         }
       }
       // the cells there are
-      const plain: number[] = []
       for (let r = R.r0; r <= R.r1; r++) {
         const row = d.rows[r]
         if (!row || inRuns(skip, r) || (wholeCols && r <= done)) continue
@@ -4359,7 +4425,6 @@ export class XlsxEditor {
               drop(r, c)
               continue
             }
-            plain.push(r, c)
           }
           put(r, c, row[k + 3] as number, true)
         }
@@ -4393,12 +4458,11 @@ export class XlsxEditor {
         }
       }
       // An empty cell that said it has no format where its row or its column had one says nothing once that is gone: it
-      // goes in this step, whose Undo brings it back in every copy, also one that read the file saved in between.
-      const set = new Set(plain.length ? keys : [])
-      for (let i = 0; i < plain.length; i += 2) {
-        const [r, c] = [plain[i], plain[i + 1]]
-        if (!set.has(r * MAX_COL + c) && plainAt(d, r, colStyleOf(d, c))) drop(r, c)
-      }
+      // goes in this step, whose Undo brings it back in every copy, also one that read the file saved in between. (So
+      // does one under a block of formats, and in a row a filter hides.)
+      const set = new Set(keys)
+      const changed = layoutDelta(lay!, layoutState(d))
+      if (changed) for (const key of idleCells(d, changed, (r, c) => plainAt(d, r, colStyleOf(d, c)))) if (!set.has(key)) drop(Math.floor(key / MAX_COL), key % MAX_COL)
     }
     const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
     for (const [key, x] of facing) if (x.now !== x.was) (keys.push(key), was.push(x.cell ? x.was : -1), now.push(kept(x.now, x.was)))
@@ -5130,7 +5194,16 @@ export class XlsxEditor {
     // (a sort whose rows stay: nothing that went with them goes back either)
     const stays = !!ch.sort && !sort
     const cm = stays ? undefined : !at ? ch.cm && this.placeable(which === 'prev' ? [...ch.cm.before].reverse() : ch.cm.after) : this.sortedComments(this.wb.sheets[ch.sheet].path, ch.range, at)
-    const lay = ch.lay && restoreDelta(d, ch.lay, which)
+    // (many cells have the same: each three are put together once)
+    const formats = ch.restyle || ch.lay?.cols || ch.lay?.rows ? await this.styles() : undefined
+    const known = new Map<string, number>()
+    const lookBack = (now: number, left: number, to: number): number => {
+      const k = `${now},${left},${to}`
+      let st = known.get(k)
+      if (st === undefined) known.set(k, (st = formats!.partsBack(now, left, to)))
+      return st
+    }
+    const lay = ch.lay && restoreDelta(d, ch.lay, which, lookBack)
     // (merged cells brought back where a table, an array or a PivotTable is by now stay apart: see the merge above)
     if (this.unchecked && lay?.merges) {
       const goes = new Set(ch.tables?.map((m) => m.part))
@@ -5138,28 +5211,62 @@ export class XlsxEditor {
       const sheet = this.wb.sheets[ch.sheet].name
       lay.merges.made = lay.merges.made.filter((g) => !cutBy(d, sheet, { kind: 'merge', range: g }, tables, this.wb.pivots))
     }
-    // (the cells as they are formatted now, given the format of then. One beside the range had a side of its border
-    // changed only (see `beside`): where somebody gave it another format since, that side alone goes back)
+    // (the cells as they are formatted now, given the format of then)
     let looks = ch.restyle
-    let made: XlsxEditResult['styles']
-    if (looks) {
-      const [left, to] = which === 'prev' ? [looks.after, looks.before] : [looks.before, looks.after]
-      const cur = Int32Array.from(looks.keys, (key) => {
+    // (the format a place shows once the columns and rows are as they go back)
+    const rowTo = new Map(lay?.rows?.map((x) => [x.r, x.after]))
+    const runs = [...(lay?.cols ?? [])].reverse()
+    const colTo = (c: number): number => {
+      const run = runs.find((x) => x.min <= c && c <= x.max)
+      return Number((run ? run.after?.x?.style : colStyleOf(d, c)) ?? 0) || 0
+    }
+    const shows = (r: number, c: number): number => {
+      const a = rowTo.has(r) ? rowTo.get(r) : d.rowAttrs.get(r)
+      return /^(1|true)$/.test(String(a?.x?.customFormat)) ? Number(a!.x!.s ?? 0) || 0 : colTo(c)
+    }
+    // (the empty cells that say they have no format where none shows are none: those there are now, and those this leaves)
+    const bare = (r: number, c: number) => !shows(r, c) && !colTo(c)
+    const idle = new Set(lay ? idleCells(d, lay, (r, c) => plainAt(d, r, colStyleOf(d, c))) : [])
+    const more = new Set([...idle, ...(lay ? idleCells(d, lay, bare) : [])])
+    if (looks || more.size) {
+      if (more.size) looks?.keys.forEach((key) => more.delete(key))
+      const keys = looks && !more.size ? looks.keys : Float64Array.from([...(looks?.keys ?? []), ...more])
+      const [left, to] = which === 'prev' ? [looks?.after, looks?.before] : [looks?.before, looks?.after]
+      const cur = Int32Array.from(keys, (key) => {
         const e = getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)
         return !e ? -1 : e[0] === T_EMPTY && !e[2] && !d.formulas.has(key) ? PLAIN : e[2]
       })
-      const after = Int32Array.from(to)
-      const st0 = (x: number) => (x === PLAIN ? 0 : x)
-      const known = this.wb.styles.xfs.length
-      for (let i = 0; i < cur.length; i++) {
-        const [r, c] = [Math.floor(looks.keys[i] / MAX_COL), looks.keys[i] % MAX_COL]
-        if (cur[i] === -1 || st0(cur[i]) === st0(left[i]) || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
+      const after = cur.map((was, i) => {
+        const key = keys[i]
+        const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+        const x = idle.has(key) ? -1 : was
+        // (where there is no cell the format of the place shows)
         const st = (x: number) => (x === PLAIN ? 0 : x < 0 ? this.defaultAt(d, r, c) : x)
-        after[i] = (await this.styles()).sidesBack(st(cur[i]), st(left[i]), st(to[i]))
+        let goes = x
+        if (left && to && !more.has(key)) {
+          const [now, then] = [st(x), st(left[i])]
+          // (one that somebody took away stays away. A change that took the format of an empty cell left no cell there
+          // itself, and one that made the cell goes back to what the place shows then)
+          const back = now === then ? to[i] : x === -1 && then ? now : lookBack(now, then, to[i] === -1 ? shows(r, c) : st(to[i]))
+          if (now === then || back !== now) goes = back
+        }
+        return goes === PLAIN && bare(r, c) ? -1 : goes
+      })
+      looks = { keys, before: cur, after }
+      // (a height the file says as measured is that of what the row held then: it does not come back where a cell of the
+      // step keeps something somebody gave it since, a larger size say)
+      if (lay?.rows && ch.restyle && to) {
+        const kept = new Set<number>()
+        ch.restyle.keys.forEach((key, i) => Math.max(0, after[i]) !== Math.max(0, to[i]) && kept.add(Math.floor(key / MAX_COL)))
+        for (const x of lay.rows) {
+          if (!x.after?.auto || !kept.has(x.r)) continue
+          const { ht: _h, auto: _a, ...rest } = x.after
+          x.after = Object.keys(rest).length ? (rest as RowAttrs) : null
+        }
+        lay.rows = lay.rows.filter((x) => JSON.stringify(x.before ?? {}) !== JSON.stringify(x.after ?? {}))
       }
-      if (this.styleEd && this.styleEd.count > known) made = this.restyled(this.styleEd, known)
-      looks = { keys: looks.keys, before: cur, after }
     }
+    const made = formats && formats.count > this.wb.styles.xfs.length ? this.restyled(formats, this.wb.styles.xfs.length) : undefined
     const counter: Change = {
       sheet: ch.sheet,
       cells,

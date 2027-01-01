@@ -486,8 +486,12 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: Undo and Redo of a format put back, of cells somebody gave another one since, only what the format had changed
+ *   and is as it left it, part by part, and of a column or a row each property (its format, its size, whether it
+ *   shows). A copy of before gives such cells the whole format of then, and leaves such a column or row as it is. An
+ *   empty cell that says it has no format where none shows after such a step is none
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
