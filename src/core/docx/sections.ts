@@ -106,7 +106,7 @@ export interface PageNumbering {
   /** its number as shown */
   number: number
   hfKind: HFPageKind
-  /** left empty before a section that begins on the even or odd page after it (`parityOf`) */
+  /** left empty before the section that begins on the page after it (`pageLeftOut`) */
   blank?: boolean
 }
 
@@ -122,11 +122,25 @@ export function numberPage(prev: PageNumbering | undefined, sec: number, sx: Pic
   return { sec, inSection, number, hfKind }
 }
 
+/** the parity of the number a section's first page is to have ('evenPage', 'oddPage') */
+const parityOf = (kind: string) => (kind === 'evenPage' ? 0 : kind === 'oddPage' ? 1 : undefined)
+
 /**
- * The parity of the number a section's first page is to have ('evenPage', 'oddPage'): a page that would not have it is
- * left out before it, and counted.
+ * The page left empty, and counted, between `prev` and the first page of section `s` (its index `sec`), which begins on a
+ * page of its own; undefined: none. A section on an even or odd page has its place in the numbering. Where even and odd
+ * pages are the two sides of a sheet (headers of their own, or facing pages), two odd ones, or two even ones, have an
+ * empty one between them: a section whose numbers start again at 1 after page i.
  */
-export const parityOf = (kind: string) => (kind === 'evenPage' ? 0 : kind === 'oddPage' ? 1 : undefined)
+export function pageLeftOut(prev: PageNumbering | undefined, sec: number, s: Pick<Section, 'kind' | 'sx' | 'page'>, evenOdd: boolean | undefined): PageNumbering | undefined {
+  if (!prev || prev.sec === sec) return undefined
+  const page = numberPage(prev, sec, s.sx, evenOdd)
+  const want = parityOf(s.kind)
+  if (want !== undefined && page.number % 2 !== want) return { ...page, blank: true }
+  // (a column break is no new page)
+  const sides = (evenOdd || s.page.mirror) && s.kind !== 'nextColumn'
+  // (the section has the number it starts at: that of the empty page is the one before)
+  return sides && (page.number - prev.number) % 2 === 0 ? { ...page, number: page.number - 1, blank: true } : undefined
+}
 
 /** the header's and the footer's key in `SectExtra.hf` for each kind of page */
 export const HF_OF = {

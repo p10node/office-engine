@@ -13,7 +13,7 @@ import { withoutHidden } from '../table-look'
 import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
+import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageLeftOut, pageNumber, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTableFloat, stacked, takenDown, underText } from './place'
 import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
@@ -443,12 +443,14 @@ class Flow {
     if (held && --held.pages <= 0) this.hfBoxes.delete(key)
   }
 
-  private async newPage(sec: number, blank = false): Promise<PageState> {
+  /** `left`: the page is this one, left empty */
+  private async newPage(sec: number, left?: PageNumbering): Promise<PageState> {
     if (this.pages.length >= LIMIT_PAGES) throw new Error(`The document has more than ${LIMIT_PAGES} pages`)
     // (the page left is done: what it holds is counted now, not when the pages are written)
     if (this.pages.length) this.holdPage(this.page)
     const section = this.sections[sec]
-    const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
+    const blank = !!left
+    const no = { ...(left ?? numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd)), blank }
     const setup = sidesOf(section.page, no.number)
     const page: PageState = {
       ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], feet: [], done: [],
@@ -652,9 +654,9 @@ class Flow {
       this.sectionOf.set(page, s)
       return
     }
-    // a section on an even or odd page: an empty page between, without header and footer, when it would not be
-    const want = parityOf(sec.kind)
-    if (want !== undefined && numberPage(page, s, sec.sx, this.input.meta.evenOdd).number % 2 !== want) await this.newPage(s, true)
+    // an empty page between, without header and footer, where the section would begin on the wrong side of a sheet
+    const left = pageLeftOut(page, s, sec, this.input.meta.evenOdd)
+    if (left) await this.newPage(s, left)
     await this.newPage(s)
   }
 

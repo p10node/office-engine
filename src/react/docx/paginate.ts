@@ -9,7 +9,7 @@ import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage }
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
 import { tableLeft, withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
-import { columnsIn, countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind } from '../../core/docx/sections'
+import { columnsIn, countLine, countsLines, HF_OF, numberPage, pageLeftOut, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Float, type Inline, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
@@ -111,19 +111,17 @@ export function secsFor(blocks: Block[], meta: DocxMeta | null, version: number,
 export interface ViewPage extends PageNumbering {
   /** how many pages hold text of its section (SECTIONPAGES) */
   sectionPages: number
-  /** how many pages the document has (NUMPAGES): a page left out before an even or odd section counts, as in the PDF */
+  /** how many pages the document has (NUMPAGES): a page left out before a section (`pageLeftOut`) counts, as in the PDF */
   docPages: number
-  /** an empty page stands before it, to begin its section on an even or odd one: Word prints it and does not show it */
+  /** an empty page stands before it, to begin its section on the right side of a sheet: Word prints it and does not show it */
   afterBlank?: boolean
 }
 
-/** the numbering of the page after `from` that begins in section `sec`; `blank`: a page is left out before it (a section on an even or odd page has its place in the numbering) */
+/** the numbering of the page after `from` that begins in section `sec`; `blank`: a page is left out before it */
 function pageAfter(from: PageNumbering | undefined, sec: number, secs: ViewSection[], evenOdd: boolean | undefined): PageNumbering & { blank: boolean } {
-  const { sx, kind } = secs[sec]
-  const page = numberPage(from, sec, sx, evenOdd)
-  const want = parityOf(kind)
-  const blank = !!from && from.sec !== sec && want !== undefined && page.number % 2 !== want
-  return { ...(blank ? numberPage({ ...page, blank }, sec, sx, evenOdd) : page), blank }
+  // (one that goes on on the page of the section before begins no page)
+  const left = secs[sec].breaks ? pageLeftOut(from, sec, secs[sec], evenOdd) : undefined
+  return { ...numberPage(left ?? from, sec, secs[sec].sx, evenOdd), blank: !!left }
 }
 
 /** each page's section, number and header / footer kind */
