@@ -187,7 +187,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // (nothing of the page is read before the first write: that would lay it out once more)
   const doc = pel.classList.contains('de-p')
   // (what is in a cell of a right-to-left table says its own direction)
-  const rtl = !!pel.closest('[dir="rtl"]:not(table)')
+  const rtl = doc ? !!pel.closest('[dir="rtl"]:not(table)') : pel.style.direction === 'rtl'
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
   // with the line at the margin; so do those of a centred or right-aligned paragraph of a document)
   const align = !doc || (!rtl && /^(center|right)$/.test(pel.style.textAlign)) ? pel.style.textAlign : undefined
@@ -236,12 +236,14 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   /** what the tab's gap is so far */
   let had = 0
   // (a slide's tabs take no room until each has its turn: a word that just fits the line is not to go to the next with one)
-  const bares = doc ? undefined : tabs.map((t) => Array.from(t.getClientRects()).reduce((w, r) => w + r.width, 0) / ((full && boxAt(pel, tabBox(t)).width / full) || 1))
+  // (and its zoom is read once: where lines do not wrap, the paragraph is as wide as what is in it)
+  const zoom = (!doc && full && boxAt(pel, tabBox(tabs[0])).width / full) || 1
+  const bares = doc ? undefined : tabs.map((t) => Array.from(t.getClientRects()).reduce((w, r) => w + r.width, 0) / zoom)
   if (bares) yield () => tabs.forEach((t, i) => t.style.setProperty('--docx-gap', `${(-bares[i]).toFixed(2)}px`))
   for (const [i, t] of tabs.entries()) {
     const own = tabBox(t)
     let box = doc ? pel.getBoundingClientRect() : boxAt(pel, own)
-    const scale = full ? box.width / full : 1
+    const scale = !doc ? zoom : full ? box.width / full : 1
     const bare = bares ? bares[i] : own.width / (scale || 1) - had
     had = 0
     // (the text moved is on the line above)

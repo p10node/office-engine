@@ -24,7 +24,7 @@ async function open(shapes: string) {
   return v
 }
 const text = (v: Viewer, id: number) => v.page.locator(`.de-slide-frame[data-slide="1"] [data-top="${id}"] .de-txt`)
-/** the words of each paragraph of a box, each with `x,line` (a place within 1.5 px of a multiple of 50 is that), and how many lines it is high */
+/** the words of each paragraph of a box, each with `x,line` (from the side it begins at; a place within 1.5 px of a multiple of 50 is that), and how many lines it is high */
 const words = (v: Viewer, id: number) =>
   text(v, id).evaluate((box) => {
     const all = box.getBoundingClientRect()
@@ -32,6 +32,7 @@ const words = (v: Viewer, id: number) =>
     return [...box.querySelectorAll('[data-tabs]')].map((p) => {
       const top = p.getBoundingClientRect().top
       const high = parseFloat(getComputedStyle(p).fontSize) * 1.2 * scale
+      const rtl = getComputedStyle(p).direction === 'rtl'
       const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
       const out: string[] = []
       for (let n = walk.nextNode(); n; n = walk.nextNode())
@@ -40,7 +41,7 @@ const words = (v: Viewer, id: number) =>
           r.setStart(n, m.index)
           r.setEnd(n, m.index + m[0].length)
           const b = r.getClientRects()[0]
-          const x = (b.left - all.left) / scale
+          const x = (rtl ? all.right - b.right : b.left - all.left) / scale
           const stop = Math.round(x / 50) * 50
           out.push(`${m[0]} ${Math.abs(x - stop) < 1.5 ? stop : Math.round(x)},${Math.round((b.top - top) / high)}`)
         }
@@ -53,16 +54,24 @@ test('the word before the tab stays on its line, the tab goes to the first stop 
     box(10, 0, para('ab\tcd\tef\tgh') + para('ab\tcd\tef\tgh\tij') + para('ab\tcd\tef\tgh\t') + para('ab\tcd|\tef\tgh|\t|ij')) +
       box(11, 150, para('ab\tcd\tef\tgh\t\tij') + para('ab\tcd\tef\tgh\t|BR|ij') + para('\tab\tcd\tef\tgh', ` marL="${e(50)}" indent="${e(-50)}"`)) +
       box(12, 300, para('mmmmm\tab\tcd\tef\tgh'), ' wrap="none"') +
-      box(13, 450, para('ab\tcd\tef\tgh\tij', ' algn="r"')),
+      box(13, 450, para('ab\tcd\tef\tgh\tij', ' algn="r"')) +
+      box(14, 560, para('some more text here and there\tab\tcd\tef'), ' wrap="none"'),
   )
   const want = {
     10: ['ab 0,0 cd 100,0 ef 200,0 gh 300,0 (1)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1 (2)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 (1)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1 (2)'],
     11: ['ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 200,1 (2)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 0,1 (2)', 'ab 50,0 cd 100,0 ef 200,0 gh 300,0 (1)'],
     12: ['mmmmm 0,0 ab 100,0 cd 200,0 ef 300,0 gh 400,0 (1)'],
+    14: [expect.stringMatching(/ ab 300,0 cd 400,0 ef 500,0 \(1\)$/)],
   }
   for (const [id, lines] of Object.entries(want)) expect(await words(v, Number(id)), id).toEqual(lines)
   // (a line at the right: its last word ends at the edge)
   expect((await words(v, 13))[0]).toMatch(/ gh 31\d,0 ij 32\d,1 \(2\)$/)
+  expect(v.errors).toEqual([])
+})
+
+test('right to left the stops count from the right', async () => {
+  const v = await open(box(10, 0, para('אב\tגד\tהו', ' algn="r" rtl="1"') + para('אב\tגד\tהו\tזח\tטי', ' algn="r" rtl="1"') + para('אב\tגד\tהו\tזח\t', ' algn="r" rtl="1"')))
+  expect(await words(v, 10)).toEqual(['אב 0,0 גד 100,0 הו 200,0 (1)', 'אב 0,0 גד 100,0 הו 200,0 זח 300,0 טי 100,1 (2)', 'אב 0,0 גד 100,0 הו 200,0 זח 300,0 (1)'])
   expect(v.errors).toEqual([])
 })
 
