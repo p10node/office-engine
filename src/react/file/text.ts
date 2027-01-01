@@ -9,6 +9,7 @@ import { awayWords, webAddress } from '../../core/docx/away'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { plainLine } from '../../core/docx/border-lines'
+import { joinedAt } from '../../core/docx/borders'
 import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
@@ -368,6 +369,8 @@ interface MdCtx {
   images?: Pictures
   cited?: Cited
   places?: Places
+  /** of a header or footer: its lines are of the page, and are not written */
+  edge?: boolean
 }
 
 /**
@@ -691,7 +694,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
   const body = markdown(blocks, { ...ctx, cited }, saved)
   const write = (part: Block[]) => markdown(part, ctx, saved).trim()
-  const { header, footer } = edges(blocks, around.meta, write)
+  const { header, footer } = edges(blocks, around.meta, (part) => markdown(part, { ...ctx, edge: true }, saved).trim())
   const notes = cited.list.map(({ label, blocks }) => {
     const lines = write(blocks).split('\n')
     // (what is a block of its own starts on its own line, indented like the lines after the first)
@@ -702,6 +705,19 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
   return [...header, body.trim(), ...footer, ...notes].filter(Boolean).join('\n\n') + '\n'
 }
 
+/**
+ * Whether a line across the page is all that is seen of `p`, a paragraph without text: Word's *Horizontal Line*, or a border
+ * above or below it. `at`: where it stands in `blocks`, if it does.
+ */
+function isRule(p: Paragraph, blocks: Block[], at: number): boolean {
+  if (p.runs.some((r) => r.t === 'shape' && r.rule && r.tc?.k !== 'del')) return true
+  const { bTop, bBottom, bLeft, bRight } = p.ps
+  // (a border on both sides makes it a box; paragraphs of one box have one line around them all)
+  if (!(bTop || bBottom) || (bLeft && bRight)) return false
+  const [above, below] = at < 0 ? [false, false] : joinedAt(blocks, at)
+  return (!!bTop && !above) || (!!bBottom && !below)
+}
+
 function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   const out: string[] = []
   let prevList = false
@@ -710,6 +726,7 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
   const levels = new ListLevels()
+  const places = new Map(blocks.map((b, k) => [b, k]))
   /** the last item written has no text */
   let bare = false
   // (an item without text can hold only what is right below it)
@@ -778,7 +795,13 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
     const label = number ? `${mdEsc(number)} ` : ''
     // (nothing is written for it: to a reader of Markdown what comes next stands below the list, and may go on with it)
     if (!text && !label) {
-      if (prevList) blank()
+      if (!ctx.edge && isRule(b, blocks, places.get(b) ?? -1)) {
+        if (prevList) out.push('')
+        prevList = false
+        lists = []
+        // (`---` as the first line would begin front matter)
+        out.push(out.length ? '---' : '***', '')
+      } else if (prevList) blank()
       continue
     }
     if (prevList) out.push('')
