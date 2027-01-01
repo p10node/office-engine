@@ -26,18 +26,53 @@ function proper(s: string): string {
   return out
 }
 
-function find(needle: string, hay: string, start: number, ci: boolean): number {
-  // (just past the end there is nothing for SEARCH, not even an empty text; FIND has that one there)
-  if (start < 1 || start > hay.length + (ci ? 0 : 1)) throw ERR.VALUE
-  if (needle === '') return start
-  if (!ci) {
-    const i = hay.indexOf(needle, start - 1)
-    if (i < 0) throw ERR.VALUE
-    return i + 1
+const PAIR = /[\ud800-\udbff][\udc00-\udfff]/
+
+/**
+ * The characters of a text, and the unit each begins at (and the one past the last), where the workbook counts one of two
+ * units as one (`CellProvider.wholePairs`) and the text has such a one. The last text is kept: an array of numbers
+ * (`MID(A1,SEQUENCE(LEN(A1)),1)`) asks for it again and again.
+ */
+let last: { s: string; cut?: { chars: string[]; at: number[] } } = { s: '' }
+function cutOf(s: string, ev?: Ev) {
+  if (!ev?.provider.wholePairs) return undefined
+  if (last.s !== s) {
+    last = { s }
+    if (PAIR.test(s)) {
+      const chars = [...s]
+      const at = [0]
+      for (const ch of chars) at.push(at[at.length - 1] + ch.length)
+      last.cut = { chars, at }
+    }
   }
-  const i = wildcard(needle).search(hay.slice(start - 1))
-  if (i < 0) throw ERR.VALUE
-  return i + start
+  return last.cut
+}
+/** the characters of a text as the workbook counts them: an array where one is of two units */
+const chars = (s: string, ev: Ev): string | string[] => cutOf(s, ev)?.chars ?? s
+/** the characters from `from` up to `to` */
+const part = (s: string | string[], from: number, to?: number): string => (typeof s === 'string' ? s.slice(from, to) : s.slice(from, to).join(''))
+
+function find(needle: string, hay: string, start: number, ci: boolean, ev?: Ev): number {
+  // (the unit each character begins at, where they are not as many as the units)
+  const at = cutOf(hay, ev)?.at
+  // (just past the end there is nothing for SEARCH, not even an empty text; FIND has that one there)
+  if (start < 1 || start > (at ? at.length - 1 : hay.length) + (ci ? 0 : 1)) throw ERR.VALUE
+  if (needle === '') return start
+  const pattern = ci ? wildcard(needle) : undefined
+  for (let from = at ? at[start - 1] : start - 1; ; from++) {
+    const i = pattern ? pattern.search(hay.slice(from)) : hay.indexOf(needle, from) - from
+    if (i < 0) throw ERR.VALUE
+    from += i
+    if (!at) return from + 1
+    let lo = 0
+    for (let hi = at.length - 1; lo < hi; ) {
+      const mid = (lo + hi) >> 1
+      if (at[mid] < from) lo = mid + 1
+      else hi = mid
+    }
+    // (a place is that of a character, but `?` is one unit in version 2 too: of "A\u{1f600}B", "?b" finds nothing in Excel and "??b" the second)
+    if (at[lo] === from) return lo + 1
+  }
 }
 
 /** upper or lower case as Excel writes it: a letter becomes one other letter, or stays where its other form is longer (`ß`, `ﬁ`) (#1706) */
@@ -95,20 +130,20 @@ export const TEXT: Record<string, FnDef> = {
     return s
     // (the empty ones are left out when it is not said whether they are, as in Excel; a reference to an empty cell is FALSE)
   }, [1]),
-  LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
-  RIGHT: S(1, 2, (a) => {
-    const s = str(a[0])
-    return s.slice(Math.max(0, s.length - len(opt(a, 1, 1), NEARLY)))
+  LEFT: S(1, 2, (a, ev) => part(chars(str(a[0]), ev), 0, len(opt(a, 1, 1), NEARLY))),
+  RIGHT: S(1, 2, (a, ev) => {
+    const s = chars(str(a[0]), ev)
+    return part(s, Math.max(0, s.length - len(opt(a, 1, 1), NEARLY)))
   }),
-  MID: S(3, 3, ([t, st, n]) => {
+  MID: S(3, 3, ([t, st, n], ev) => {
     // all three read first: an error in an argument is the result, ahead of what is wrong with another
-    const s = str(t)
+    const s = chars(str(t), ev)
     const start = Math.trunc(num(st))
     const k = num(n)
     if (start < 1) throw ERR.VALUE
-    return s.substr(start - 1, len(k))
+    return part(s, start - 1, start - 1 + len(k))
   }),
-  LEN: S(1, 1, ([x]) => str(x).length),
+  LEN: S(1, 1, ([x], ev) => chars(str(x), ev).length),
   UPPER: S(1, 1, ([x]) => upper(str(x))),
   LOWER: S(1, 1, ([x]) => lower(str(x))),
   PROPER: S(1, 1, ([x]) => proper(str(x))),
@@ -125,13 +160,13 @@ export const TEXT: Record<string, FnDef> = {
     if (idx < 0) return s
     return s.slice(0, idx) + to + s.slice(idx + from.length)
   }),
-  REPLACE: S(4, 4, ([t, st, n, nw]) => {
-    const s = str(t)
+  REPLACE: S(4, 4, ([t, st, n, nw], ev) => {
+    const s = chars(str(t), ev)
     const start = whole(st)
     const k = whole(n)
     const by = str(nw)
     if (start < 1 || k < 0) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
+    return part(s, 0, start - 1) + by + part(s, start - 1 + k)
   }),
   REPT: S(2, 2, ([t, n]) => {
     const s = str(t)
@@ -139,8 +174,8 @@ export const TEXT: Record<string, FnDef> = {
     if (s.length * k > MAX_CELL_TEXT) throw ERR.VALUE
     return s.repeat(k)
   }),
-  FIND: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
-  SEARCH: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
+  FIND: S(2, 3, (a, ev) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false, ev)),
+  SEARCH: S(2, 3, (a, ev) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true, ev)),
   EXACT: S(2, 2, ([x, y]) => str(x) === str(y)),
   // the link itself is not followed: the cell shows the friendly name, else the address
   HYPERLINK: S(1, 2, (a) => (a.length > 1 && a[1] !== null ? a[1] : str(a[0]))),

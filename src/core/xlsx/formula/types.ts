@@ -64,6 +64,8 @@ export interface CellProvider {
   /** sheet exists? (unknown sheet -> #REF!) optional */
   hasSheet?(name: string): boolean
   date1904?: boolean
+  /** a character of two UTF-16 units (most emoji) is one to LEN, LEFT, RIGHT, MID, REPLACE, FIND and SEARCH, not two: see `readCompatVersion` */
+  wholePairs?: boolean
   /** the order of the workbook for the dates in texts that nothing in the formula says the order of (`05/12/2026`): the day first */
   dayFirst?: boolean
   now?(): Date
