@@ -295,3 +295,18 @@ for (const parent of ['menu', 'div', '']) {
     expect(lost).toHaveLength(0)
   })
 }
+
+test('bulleted list on a heading is written as <ul><li><h2>…</h2></li></ul> and read back (#1946)', async () => {
+  const { text, lost, page, again } = await edited('<h2>Prices</h2>\n<p>Text</p>\n', [list('bullet', 'Prices')])
+  expect(tight(text)).toBe('<ul><li><h2>Prices</h2></li></ul><p>Text</p>')
+  expect(again).toEqual(page)
+  expect(lost).toHaveLength(0)
+})
+
+test('reading <ul><li><h2>Prices</h2></li></ul> opens as one bulleted heading (#1946)', async () => {
+  const { text, lost, page, again } = await edited('<ul><li><h2>Prices</h2></li></ul>\n<p>Text</p>\n', [type((d) => at(d, 'Text', 4), '!')])
+  expect(page).toEqual(['• Prices', '- Text!'])
+  expect(tight(text)).toBe('<ul><li><h2>Prices</h2></li></ul><p>Text!</p>')
+  expect(again).toEqual(page)
+  expect(lost).toHaveLength(0)
+})
