@@ -23,7 +23,7 @@ import { boundsOf, diagramIn, unshadow } from './group-fx'
 import { spansOf, tableEdges, type StylePart } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
-import { parseTheme, type Theme } from '../theme'
+import { parseTheme, scriptFont, type Theme } from '../theme'
 import { emuToPx } from '../units'
 import { attrValue, decodeXml, embedOf, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
@@ -34,6 +34,7 @@ import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
+import { fontParts } from './scripts'
 import { markLook } from './textframe'
 import { movedTo, paragraphText, paragraphsOf, retime, type Line } from './timing'
 import { dict, own } from '../dict'
@@ -170,7 +171,8 @@ export function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
     const color = officeHex(set.color)
     if (color) setOrdered(rPr, el(A + 'solidFill', {}, [el(A + 'srgbClr', { val: color })]), 'solidFill', RPR_KIDS)
   }
-  if (set.font) setOrdered(rPr, el(A + 'latin', { typeface: set.font }), 'latin', RPR_KIDS)
+  // (for the text of every script, as in documents)
+  if (set.font) for (const kind of ['latin', 'ea', 'cs']) setOrdered(rPr, el(A + kind, { typeface: set.font }), kind, RPR_KIDS)
   const hl = officeHex(set.hl)
   if ('hl' in set) setOrdered(rPr, hl ? el(A + 'highlight', {}, [el(A + 'srgbClr', { val: hl })]) : undefined, 'highlight', RPR_KIDS)
   if ('baseline' in set) setAttr(rPr, 'baseline', set.baseline ? String(Math.round(set.baseline * 1000)) : undefined)
@@ -251,10 +253,12 @@ interface RunProps {
   /** the underline's color as `a:uFill` says it, and as `a:uLn` does */
   uFill?: string
   uLn?: string
-  font?: string
   /** the typeface `latin` names, and the one `sym` does: either may be a symbol font */
   face?: string
   sym?: string
+  /** the typefaces for East Asian text and for complex scripts */
+  ea?: string
+  cs?: string
   baseline?: number
   cap?: string
   spc?: number
@@ -361,17 +365,24 @@ const plainTitle = (paras: string[]) => symbolShown(paras.join(' '), 'Wingdings'
 /** the text a run or field (`a:r`, `a:fld`) shows at `now`: an automatic date, else the text in the file */
 const shownText = (c: XEl, now: Date) => (c.n === 'fld' ? dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, now) : undefined) ?? textOf(kid(c, 't'))
 
-/** the look of text with these properties, as that of a run is told */
-function runLook(rp: RunProps, fontScale: number): RunLook {
-  return { sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color }
+/** the typefaces `el` names for text of each kind of script: an empty name is none */
+function facesOf(el: XEl | undefined): Pick<RunProps, 'face' | 'ea' | 'cs'> {
+  const named = (kind: string) => kid(el, kind)?.a.typeface || undefined
+  return { ...some('face', named('latin')), ...some('ea', named('ea')), ...some('cs', named('cs')) }
 }
 
-/** what of a run's properties its model holds */
-function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
+/** the typefaces of the theme that a style's `a:fontRef` stands for */
+function themeFaces(ref: XEl | undefined): Pick<RunProps, 'face' | 'ea' | 'cs'> {
+  const own = ref?.a.idx === 'major' ? '+mj' : ref?.a.idx === 'minor' ? '+mn' : undefined
+  return own ? { face: `${own}-lt`, ea: `${own}-ea`, cs: `${own}-cs` } : {}
+}
+
+/** what of a run's properties its model holds, but for its fonts (see `SlideRenderer.fonts`) */
+function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
   const u = rp.u !== undefined && rp.u !== 'none'
   const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
   return {
-    b: rp.b, i: rp.i, u: rp.u === undefined ? undefined : u, strike: rp.strike, font: rp.font, baseline: rp.baseline, caps: rp.cap === undefined ? undefined : rp.cap === 'all', hl: rp.hl,
+    b: rp.b, i: rp.i, u: rp.u === undefined ? undefined : u, strike: rp.strike, baseline: rp.baseline, caps: rp.cap === undefined ? undefined : rp.cap === 'all', hl: rp.hl,
     ...(u && rp.u !== 'sng' ? { uStyle: rp.u } : {}),
     ...(rp.cap === 'small' ? { smallCaps: true } : {}),
     ...(rp.spc ? { spc: rp.spc } : {}),
@@ -1619,11 +1630,34 @@ class SlideRenderer {
     return { theme: this.theme, clrMap: this.clrMap, phClr }
   }
 
-  private font(typeface: string | undefined): string | undefined {
-    if (!typeface) return undefined
-    if (typeface.startsWith('+mj')) return cssFont(this.theme.major)
-    if (typeface.startsWith('+mn')) return cssFont(this.theme.minor)
-    return cssFont(typeface)
+  /**
+   * The font list of a typeface: a font by its name, or one of the theme's (`+mn-lt`: its minor font for Latin text,
+   * `+mj-ea`: its major one for East Asian text). Undefined where the theme has none for a `text` in `lang`
+   */
+  private font(typeface: string | undefined, lang?: string, text = ''): string | undefined {
+    const own = /^\+(mj|mn)(?:-(ea|cs))?/.exec(typeface ?? '')
+    if (!own) return cssFont(typeface)
+    const which = own[1] === 'mj' ? 'major' : 'minor'
+    return cssFont(own[2] ? scriptFont(this.theme, which, own[2] as 'ea' | 'cs', lang, text) : this.theme[which])
+  }
+
+  /** the fonts of `text` with the properties `rp`: that of Latin letters, and those of other scripts where they are others */
+  private fonts({ face, ea, cs, lang }: RunProps, text = ''): Pick<TRun, 'font' | 'fontEa' | 'fontCs'> {
+    // (the theme's font for other scripts named for Latin text, and the theme has none: that for Latin text)
+    const font = this.font(face, lang, text) ?? this.font(face?.slice(0, 3))
+    const [fontEa, fontCs] = [ea, cs].map((f) => this.font(f, lang, text))
+    return { font, ...(fontEa && fontEa !== font ? { fontEa } : {}), ...(fontCs && fontCs !== font ? { fontCs } : {}) }
+  }
+
+  /** the look of text with these properties, as that of a run is told */
+  private runLook(rp: RunProps, fontScale: number): RunLook {
+    return { sz: (rp.sz ?? 18) * fontScale, ...looks(rp), ...this.fonts(rp), color: rp.color }
+  }
+
+  /** the font of the mark `text` before text with these properties: that of its script */
+  private markFont(text: string, rp: RunProps): string | undefined {
+    const fonts = this.fonts(rp, text)
+    return fontParts(text, fonts)?.find((p) => p.font)?.font ?? fonts.font
   }
 
   // ---- fills & lines --------------------------------------------------------
@@ -2017,10 +2051,7 @@ class SlideRenderer {
     if (uLn) out.uLn = uLn
     const hl = colorOf(kid(rPr, 'highlight'), this.cc())
     if (hl) out.hl = hl
-    const latin = kid(rPr, 'latin')?.a.typeface ?? kid(rPr, 'ea')?.a.typeface
-    const f = this.font(latin)
-    if (f) (out.font = f), (out.face = latin)
-    return out
+    return Object.assign(out, facesOf(rPr))
   }
 
   private readLvl(pPr: XEl | undefined, base: LvlProps): LvlProps {
@@ -2181,6 +2212,8 @@ class SlideRenderer {
       // the look the bullet follows: that of the first text, or of a line break before it, not of a run without any
       // characters. (A link's is the text's, not the color and the line it has as a link)
       let lead: RunProps | undefined
+      // the fonts of text that says nothing of them, by the language and the letters of each run
+      let bare: Pick<TRun, 'fontEa' | 'fontCs'> = {}
       for (const c of readItems(p)) {
         const src: [number, number] | undefined = gm ? gm[pi]?.runs[j++] : [pi, j++]
         if (c.n === 'r' || c.n === 'fld') {
@@ -2193,12 +2226,14 @@ class SlideRenderer {
           // (a link may say to keep the text's color: `hlinkClr val="tx"`, in any of its extensions)
           const asText = kids(kid(click, 'extLst'), 'ext').some((e) => kid(e, 'hlinkClr')?.a.val === 'tx')
           if (text || c.n === 'fld') lead ??= { ...rp }
+          if (sid !== undefined) bare = { ...this.fonts({ ...L.r, lang: rp.lang }, text), ...bare }
           // (a link's own look is what its run says: an inherited gradient or lack of fill does not take its color)
           if (link && !asText && !this.readRun(kid(c, 'rPr')).color) rp.grad = rp.hollow = undefined
           runs.push({
             text,
             sz: (rp.sz ?? 18) * fontScale,
             ...looks(rp),
+            ...this.fonts(rp, text),
             // (a link, to an address or a slide, is underlined in the theme's link color unless its run says otherwise; a
             // jump to the next or previous slide has no relationship)
             u: (rp.u !== undefined && rp.u !== 'none') || link,
@@ -2218,7 +2253,7 @@ class SlideRenderer {
           const rp = this.readRun(drawingRPr(c), { ...L.r })
           lead ??= rp
           const math = ommlMathml(c)
-          runs.push({ text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color, src, fld: true, ...(math ? { math } : {}) })
+          runs.push({ text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale, ...looks(rp), ...this.fonts(rp), color: rp.color, src, fld: true, ...(math ? { math } : {}) })
         }
       }
       const endR = this.readRun(kid(p, 'endParaRPr'), { ...L.r })
@@ -2236,7 +2271,7 @@ class SlideRenderer {
         const char = L.bu.char ?? '•'
         const img = L.bu.kind === 'blip' ? this.bulletPicture(L.bu.blip, part) : undefined
         // (a number is in the text's font, whatever `buFont` says)
-        marker = numbered !== undefined ? { text: numbered, ...look, font: first.font } : img ? { text: char, ...look, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, ...look, font: L.buFont ? this.font(L.buFont) : first.font }
+        marker = numbered !== undefined ? { text: numbered, ...look, font: this.markFont(numbered, first) } : img ? { text: char, ...look, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, ...look, font: this.font(L.buFont, first.lang, char) ?? this.markFont(char, first) }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
@@ -2260,7 +2295,7 @@ class SlideRenderer {
         buKind: L.bu?.kind === 'char' || L.bu?.kind === 'blip' ? 'bullet' : L.bu?.kind === 'auto' ? 'number' : undefined,
         runs,
         endSz: (endR.sz ?? 18) * fontScale,
-        ...(sid !== undefined ? { plain: runLook(L.r, fontScale), end: runLook(endR, fontScale) } : {}),
+        ...(sid !== undefined ? { plain: { ...bare, ...this.runLook(L.r, fontScale) }, end: this.runLook(endR, fontScale) } : {}),
         ...(L.tabs?.length ? { tabs: L.tabs } : {}),
         ...(L.tabDef !== undefined && L.tabDef !== 96 ? { tabDef: L.tabDef } : {}),
         k: gm ? gm[pi]?.k : pi,
@@ -2408,11 +2443,10 @@ class SlideRenderer {
     // (a shape of an mc:Fallback stands in for what is not read here: its text is not typed in)
     const sid = part === this.slide && el.n === 'sp' && idAttr && !el.a['#fb'] ? Number(idAttr) : undefined
     const fontRef = kid(style, 'fontRef')
-    const face = fontRef?.a.idx === 'major' ? this.theme.major : fontRef?.a.idx === 'minor' ? this.theme.minor : undefined
     // a diagram's colors part says the color of its text over what the quick style's reference does
     const tinted = part.diagram && labelColor(part.diagram.drawing, part.diagram.colors, el.a.modelId)
     const color = tinted ? between(tinted, this.cc()) : colorOf(fontRef, this.cc())
-    const look: RunProps | undefined = fontRef || tinted ? { ...some('color', color), ...some('font', this.font(face)) } : undefined
+    const look: RunProps | undefined = fontRef || tinted ? { ...some('color', color), ...themeFaces(fontRef) } : undefined
     // (PowerPoint writes an empty placeholder for a picture, a chart, a table or a film without a text: it is as empty as one with)
     const body = kid(el, 'txBody') ?? (ph && sid !== undefined ? NO_TEXT : undefined)
     const text = el.n === 'sp' ? this.textBody(body, chain, ph, look, part, sid) : undefined
@@ -2661,8 +2695,11 @@ class SlideRenderer {
           if (tx) {
             if (tx.a.b === 'on' || tx.a.b === 'off') look.b = tx.a.b === 'on'
             if (tx.a.i === 'on' || tx.a.i === 'off') look.i = tx.a.i === 'on'
-            const c = colorOf(tx, this.cc()) ?? colorOf(kid(tx, 'fontRef'), this.cc())
+            const ref = kid(tx, 'fontRef')
+            const c = colorOf(tx, this.cc()) ?? colorOf(ref, this.cc())
             if (c) look.color = c
+            // a font of the theme, or one by its name
+            Object.assign(look, ref ? themeFaces(ref) : facesOf(kid(tx, 'font')))
           }
         }
         const own = this.fill(tcPr, part.rels)

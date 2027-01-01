@@ -160,6 +160,9 @@ export interface TRun {
   /** the color of the underline, where it is not the text's */
   uColor?: string
   font?: string
+  /** the fonts of its East Asian characters and of those of complex scripts (Hebrew, Arabic, Thai…), where they have others (see `fontParts`) */
+  fontEa?: string
+  fontCs?: string
   baseline?: number
   caps?: boolean
   /** small capitals: the text keeps its letters */

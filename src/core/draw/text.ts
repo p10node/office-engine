@@ -17,6 +17,8 @@ import type { DrawItem, Paint, PlatformFont, Rgba, Seg, StdFont, ImageData } fro
 export interface RunStyle {
   /** a CSS font-family list (`cssFont()`) */
   font: string
+  /** the parts of a text, in order, whose characters are in different fonts (absent: `font`). They stand in a line as high as `font` makes it */
+  parts?: (text: string) => { from: number; to: number; font?: string }[] | undefined
   /** px */
   size: number
   bold?: boolean
@@ -199,13 +201,18 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
   const size = st.baseline ? st.size * 0.65 : st.size
   const rise = st.baseline ? (st.baseline / 100) * st.size : 0
   const weight = st.bold ? 700 : 400
-  const m = await book.measure({ text, font: st.font, size, weight, italic: !!st.italic, ...(odd ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const measure = (text: string, font: string, outer?: Around) => book.measure({ text, font, size, weight, italic: !!st.italic, ...(odd ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const parts = st.parts?.(text)
+  const m = await measure(parts ? '' : text, st.font, outer)
+  const found = m.pieces.map((p) => ({ ...p, css: st.font }))
+  for (const { from, to, font = st.font } of parts ?? [])
+    for (const p of (await measure(text.slice(from, to), font, around(text, from, to, outer))).pieces) found.push({ ...p, from: p.from + from, to: p.to + from, css: font })
   const adv = new Float64Array(text.length)
   const starts = new Uint8Array(text.length)
   const pieces: Piece[] = []
   let ascent = m.ascent
   let descent = m.descent
-  for (const p of m.pieces) {
+  for (const p of found) {
     if (p.font && p.run) {
       const k = size / p.font.unitsPerEm
       const r = p.run
@@ -229,7 +236,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
       })
     } else if (book.platform) {
       // no file, and the platform paints the page: its own characters, in its own fonts
-      const platform: PlatformFont = { css: st.font, weight, italic: !!st.italic }
+      const platform: PlatformFont = { css: p.css, weight, italic: !!st.italic }
       const pm = await book.platform({ text: text.slice(p.from, p.to), font: platform.css, size, weight, italic: platform.italic })
       const clusters = pm.clusters.map((c) => c + p.from)
       clusters.forEach((c, i) => ((adv[c] += pm.advances[i]), (starts[c] = 1)))
@@ -253,7 +260,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
         starts[i] = 1
         i += cp > 0xffff ? 2 : 1
       }
-      if (!/^\s*$/.test(text.slice(p.from, p.to))) opts.onMissing?.(st.font)
+      if (!/^\s*$/.test(text.slice(p.from, p.to))) opts.onMissing?.(p.css)
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc', ascent: STD_ASCENT * size, descent: STD_DESCENT * size })
     }
   }
