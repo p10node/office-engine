@@ -364,6 +364,18 @@ async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra
   return out
 }
 
+/** The line metrics of a supplied font at the size of the run. */
+function fontLineMetrics(font: Font, sizeNominal: number, size: number) {
+  const lm = font.lineMetrics('word')
+  const km = sizeNominal / font.unitsPerEm
+  const fm = font.metrics
+  return {
+    asc: lm.ascent * km, desc: lm.descent * km, gap: lm.lineGap * km,
+    ul: [-fm.underlinePosition * (size / font.unitsPerEm), Math.max(fm.underlineThickness * (size / font.unitsPerEm), 0.5)] as [number, number],
+    st: [fm.strikeoutPosition * (size / font.unitsPerEm), Math.max(fm.strikeoutSize * (size / font.unitsPerEm), 0.5)] as [number, number],
+  }
+}
+
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
 async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
   // the characters of other scripts, in their fonts and sizes
@@ -416,16 +428,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         order: orderOf(clusters),
         ...(synthetic.bold || synthetic.italic ? { synthetic } : {}),
       })
-      if (!metrics) {
-        const lm = p.font.lineMetrics('word')
-        const km = sizeNominal / p.font.unitsPerEm
-        const fm = p.font.metrics
-        metrics = {
-          asc: lm.ascent * km, desc: lm.descent * km, gap: lm.lineGap * km,
-          ul: [-fm.underlinePosition * (size / p.font.unitsPerEm), Math.max(fm.underlineThickness * (size / p.font.unitsPerEm), 0.5)],
-          st: [fm.strikeoutPosition * (size / p.font.unitsPerEm), Math.max(fm.strikeoutSize * (size / p.font.unitsPerEm), 0.5)],
-        }
-      }
+      if (!metrics) metrics = fontLineMetrics(p.font, sizeNominal, size)
     } else {
       // no file: Helvetica, one code per character
       const font = stdFont(s.b, s.i)
@@ -450,6 +453,12 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       if (/\S/.test(shown.slice(p.from, p.to))) env.missing(look.font)
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc' })
     }
+  }
+  // A tab produces no drawn piece, but its line still takes the height of the run's font.
+  if (!metrics && shown.includes('\t')) {
+    const space = await env.fonts.measure({ text: ' ', font: look.font, size, weight, italic: !!s.i })
+    const p = space.pieces.find((piece) => piece.font && piece.run)
+    if (p?.font) metrics = fontLineMetrics(p.font, sizeNominal, size)
   }
   metrics ??= { asc: STD.ascent * sizeNominal, desc: STD.descent * sizeNominal, gap: STD.gap * sizeNominal, ul: [size * 0.1, Math.max(size / 15, 0.5)], st: [size * 0.3, Math.max(size / 15, 0.5)] }
   // an equation's line is as high as its text, not as the math font's lines (whose room is for stacked formulas)
