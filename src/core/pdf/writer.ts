@@ -8,12 +8,13 @@ import type { Font } from '../font/font'
 import { isCidKeyed, subsetFont, toUnicodeCMap, type FontSubset } from '../font/subset'
 import { decodeGif, decodePng, jpegInfo, sniffImage, type Pixels } from '../draw/image'
 import { pictureInfo } from '../picture'
+import { LUMA } from '../color'
 import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
 import { isHidden } from '../font/text'
 import { isRtlCp } from '../bidi'
-import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Rgba, type Seg, type StdFont, type Stop, type TagNode } from '../draw/types'
+import { isPlatformFont, type DrawItem, type ImageData, type Matrix, type Page, type Paint, type PlatformFont, type Recolor, type Rgba, type Seg, type StdFont, type Stop, type TagNode } from '../draw/types'
 import { Structure, type Marks } from './structure'
 
 export interface PdfOptions {
@@ -157,7 +158,7 @@ class PdfWriter {
   private std = new Map<StdFont, StdUse>()
   /** fonts that may not be embedded: their text is set in Helvetica */
   private refused = new Set<Font>()
-  private images = new Map<string | Uint8Array, { name: string; ref: number } | null>()
+  private images = new Map<string | Uint8Array | ImageData, { name: string; ref: number } | null>()
   private alphas = new Map<string, string>()
   private shadings: { name: string; ref: number }[] = []
   private warned = new Set<string>()
@@ -925,7 +926,7 @@ class PdfWriter {
   }
 
   private async xobject(img: ImageData): Promise<{ name: string; ref: number; turn?: number } | null> {
-    const key = img.key ?? img.bytes
+    const key = img.key ?? (img.recolor ? img : img.bytes)
     const known = this.images.get(key)
     if (known !== undefined) return known
     let out: { name: string; ref: number; turn?: number } | null = null
@@ -935,9 +936,9 @@ class PdfWriter {
         const info = jpegInfo(img.bytes)
         if (info) {
           const ref = this.alloc()
-          const cs = info.components === 1 ? 'DeviceGray' : info.components === 4 ? 'DeviceCMYK' : 'DeviceRGB'
+          const cs = img.recolor ? await this.recolored(img.recolor, info.components) : info.components === 1 ? '/DeviceGray' : info.components === 4 ? '/DeviceCMYK' : '/DeviceRGB'
           const decode = info.components === 4 && info.adobe ? '/Decode[1 0 1 0 1 0 1 0]' : ''
-          await this.stream(ref, `/Type/XObject/Subtype/Image/Width ${info.w}/Height ${info.h}/ColorSpace/${cs}/BitsPerComponent 8${decode}/Filter/DCTDecode`, img.bytes, false)
+          await this.stream(ref, `/Type/XObject/Subtype/Image/Width ${info.w}/Height ${info.h}/ColorSpace${cs}/BitsPerComponent 8${decode}/Filter/DCTDecode`, img.bytes, false)
           // (DCTDecode named in the dictionary: the bytes are the JPEG as it is)
           out = { name: `Im${this.images.size + 1}`, ref, ...(this.opts.turnPhotos ? { turn: pictureInfo(img.bytes)?.orientation } : {}) }
         }
@@ -951,6 +952,17 @@ class PdfWriter {
     if (!out && kind !== 'png' && kind !== 'jpeg' && kind !== 'gif') this.warn(`Pictures in ${(kind ?? 'an unknown format').toUpperCase()} are not drawn in a PDF yet`)
     this.images.set(key, out)
     return out
+  }
+
+  /**
+   * The color space of a picture drawn in other colors than its own: its components are said to be inks of no name, and a
+   * function says what red, green and blue each mix of them is. (A `Decode` array could say brightness and contrast, but
+   * readers do not agree on one that goes past 0-1.)
+   */
+  private async recolored(r: Recolor, components: number): Promise<string> {
+    const ref = this.alloc()
+    await this.stream(ref, `/FunctionType 4/Domain[${'0 1 '.repeat(components).trim()}]/Range[0 1 0 1 0 1]`, latin1(recolorFunction(r, components)))
+    return `[/DeviceN[${Array.from({ length: components }, (_, i) => `/C${i + 1}`).join('')}]/DeviceRGB ${ref} 0 R]`
   }
 
   private async pixels(px: Pixels): Promise<number> {
@@ -1092,6 +1104,21 @@ function pathOps(d: Seg[]): string {
 }
 
 const rgb = (c: Rgba) => `${n(c.r / 255)} ${n(c.g / 255)} ${n(c.b / 255)}`
+
+/** what `Recolor` does, as a PDF calculates it: from the components of a pixel (gray; red, green, blue; or four inks) on the stack */
+function recolorFunction({ gray, levels }: Recolor, components: number): string {
+  const f = (v: number) => String(+v.toFixed(5))
+  // one channel less its ink and the black, and the next one to the top
+  const ink = '1 exch sub 3 index mul 3 1 roll '
+  let out = components === 1 ? 'dup dup ' : components === 4 ? `1 exch sub 4 1 roll ${ink.repeat(3)}4 -1 roll pop ` : ''
+  if (gray) out += `${f(LUMA[2])} mul exch ${f(LUMA[1])} mul add exch ${f(LUMA[0])} mul add dup dup `
+  levels.forEach((l, i) => {
+    // (what comes out at the end is cut to 0-1 by the function's range)
+    const cut = i < levels.length - 1 ? 'dup 0 lt {pop 0} if dup 1 gt {pop 1} if ' : ''
+    for (const k of [2, 1, 0]) out += `${f(l.slope[k])} mul ${f(l.intercept[k])} add ${cut}3 1 roll `
+  })
+  return `{${out.trim()}}`
+}
 
 /** a gradient of no length (its two points at one place, a circle of no radius) paints its last stop's color, as SVG says */
 function settled(p: Paint): Paint {

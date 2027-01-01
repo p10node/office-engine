@@ -8,6 +8,7 @@ import { decodePng } from '../src/core/draw/image'
 import type { DrawItem } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
 import { patternCover, patternSvg } from '../src/core/pattern'
+import { writePdf } from '../src/core/pdf/writer'
 import { parsePath } from '../src/core/draw/path'
 import { insidePath, slidePage } from '../src/core/pptx/draw'
 import { LINE_GEOMS, pictureOutline, presetNames, shapeParts } from '../src/core/pptx/geometry'
@@ -324,7 +325,48 @@ describe('pictures', () => {
     expect(clip.clip!.filter((s) => s.k !== 'Z').map((s) => [(s as { x: number }).x, (s as { y: number }).y])).toEqual([[0, 100], [50, 0], [100, 100]])
     expect(paths([pics[6]]).map((p) => p.blend)).toEqual(['color'])
     expect(paths([pics[7]]).map((p) => p.blend)).toEqual([])
-    expect(warnings.filter((w) => w.includes('recolored'))).toHaveLength(1)
+    // (the JPEG itself, which says the colors it is drawn in: see pptx-recolored-jpeg.test.ts)
+    expect((of(7).find((i) => i.t === 'image') as Extract<DrawItem, { t: 'image' }>).image).toMatchObject({ bytes: JPEG, recolor: { gray: true } })
+    expect(warnings.filter((w) => /recolored|JPEG/.test(w))).toEqual([])
+  })
+
+  test('in a PDF: a gray JPEG that fills a shape, is tiled or is the background is gray, and in its own colors elsewhere', async () => {
+    const fill = (fx: string, how = '<a:stretch><a:fillRect/></a:stretch>') => `<a:blipFill><a:blip r:embed="rIdJ">${fx}</a:blip>${how}</a:blipFill>`
+    const back = { 'ppt/slides/slide1.xml': (x: string) => x.replace(/<p:cSld([^>]*)>(<p:bg>.*?<\/p:bg>)?/s, `<p:cSld$1><p:bg><p:bgPr>${fill('<a:grayscl/>')}<a:effectLst/></p:bgPr></p:bg>`) }
+    const tiled = fill('<a:grayscl/>', '<a:tile tx="0" ty="0" sx="5000000" sy="5000000" flip="none" algn="tl"/>')
+    const { page, warnings } = await open(deck(sp(50, fill('<a:grayscl/>')) + sp(51, tiled) + sp(52, fill('')), back))
+    const drawn = await page()
+    const images = flat(drawn.items).flatMap((i) => (i.t === 'image' ? [i.image] : []))
+    const gray = images.filter((i) => i.recolor)
+    expect(gray.length).toBeGreaterThan(3)
+    for (const i of gray) expect(i.recolor).toEqual({ gray: true, levels: [] })
+    expect(images.filter((i) => !i.recolor)).toHaveLength(1)
+    expect(warnings).toEqual([])
+    // the file has the picture twice: as it is, and with the function that makes it gray
+    const pdf = Buffer.from(await writePdf([drawn])).toString('latin1')
+    expect(pdf.match(/\/Filter\/DCTDecode/g)).toHaveLength(2)
+    expect(pdf.match(/\/DeviceN\[/g)).toHaveLength(1)
+  })
+
+  test('in a PDF: one picture in two looks is two, and in one look one', async () => {
+    const lum = (v: number) => `<a:lum bright="${v}"/>`
+    const { page } = await open(deck(pic(50, lum(20000), prst('rect'), 'rIdJ') + pic(51, lum(-20000), prst('rect'), 'rIdJ') + pic(52, lum(20000), prst('rect'), 'rIdJ') + pic(53, '', prst('rect'), 'rIdJ')))
+    const drawn = await page()
+    const [a, b, c, own] = flat(drawn.items).flatMap((i) => (i.t === 'image' ? [i.image.key] : []))
+    expect([a === c, new Set([a, b, own]).size]).toEqual([true, 3])
+    const pdf = Buffer.from(await writePdf([drawn])).toString('latin1')
+    expect(pdf.match(/\/Filter\/DCTDecode/g)).toHaveLength(3)
+  })
+
+  test('in a PDF: what is not recolored is said once', async () => {
+    const change = `<a:clrChange><a:clrFrom>${rgb('FFFFFF')}</a:clrFrom><a:clrTo>${rgb('FF0000')}</a:clrTo></a:clrChange>`
+    const jpeg = await open(deck(pic(50, change, prst('rect'), 'rIdJ') + pic(51, change + duo, prst('rect'), 'rIdJ')))
+    await jpeg.page()
+    expect(jpeg.warnings).toEqual(['A color of a JPEG picture that is made transparent or another one is drawn as it is in a PDF'])
+    // (an SVG picture under the name of a PNG)
+    const svg = await open(deck(pic(50, duo) + pic(51, duo), { 'ppt/media/p.png': () => '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1"><rect width="2" height="1" fill="red"/></svg>' }))
+    await svg.page()
+    expect(svg.warnings).toEqual(['A recolored picture that is not a PNG, GIF or JPEG is drawn in its own colors in a PDF'])
   })
 
   test('a moved and duplicated picture keeps its effects in the file', async () => {

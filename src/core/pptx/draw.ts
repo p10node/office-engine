@@ -277,7 +277,9 @@ class SlideDrawer {
     if (fill.t === 'img') {
       const file = await this.image(fill.target)
       if (!file) return []
-      const image = fill.fx ? await this.recolored(file, fill.fx) : file
+      let image = fill.fx ? await this.recolored(file, fill.fx) : file
+      // (a JPEG made gray alone: nothing is laid over a fill, see `picture`)
+      if (fill.fx?.gray && image === file && file.type === 'image/jpeg') image = { ...file, recolor: { gray: true, levels: [] }, ...(file.key ? { key: `${file.key}\ngray` } : {}) }
       const tiles = fill.tile ? this.tiles(image, fill.tiling, clip, box) : null
       const at = fill.at ?? [0, 0, 1, 1]
       const item: DrawItem = { t: 'group', clip, ...(rule ? { clipRule: rule } : {}), items: tiles ?? [await this.picItem(image, box.x + at[0] * box.w, box.y + at[1] * box.h, at[2] * box.w, at[3] * box.h)] }
@@ -492,7 +494,7 @@ class SlideDrawer {
     return effects?.glow ? { c: effects.glow.c, blur: 2 * effects.glow.r, dx: 0, dy: 0 } : null
   }
 
-  /** the picture's pixels changed as the viewer's filter changes them: a PNG or GIF can be unpacked to do it */
+  /** the picture in the colors the viewer's filter gives it: the pixels of a PNG or GIF are changed, a JPEG says them */
   private recolored(image: ImageData, fx: PicFx): Promise<ImageData> {
     const steps = pictureSteps(fx)
     if (!steps) return Promise.resolve(image)
@@ -501,8 +503,8 @@ class SlideDrawer {
     let p = key ? this.share.painted.get(key) : undefined
     if (!p) {
       p = recolorImage(image, steps, key).then((out) => {
-        // (a gray JPEG is made so by what is drawn over it)
-        if (out === image && !(image.type === 'image/jpeg' && fx.gray && !fx.duotone && fx.biLevel === undefined && !fx.lum && !fx.change)) this.warnOnce('A recolored picture that is not a PNG or GIF is drawn in its own colors in a PDF')
+        if (out === image && image.type !== 'image/jpeg') this.warnOnce('A recolored picture that is not a PNG, GIF or JPEG is drawn in its own colors in a PDF')
+        else if (image.type === 'image/jpeg' && steps.change) this.warnOnce('A color of a JPEG picture that is made transparent or another one is drawn as it is in a PDF')
         return out
       })
       if (key) this.share.painted.set(key, p)
@@ -838,6 +840,8 @@ class SlideDrawer {
 
 async function recolorImage(image: ImageData, steps: PictureSteps, key: string | undefined): Promise<ImageData> {
   const kind = sniffImage(image.bytes)
+  // (one that is made gray and nothing else is left: it is so by what is drawn over it)
+  if (kind === 'jpeg' && steps.levels.length) return { bytes: image.bytes, type: image.type, recolor: { gray: steps.gray, levels: steps.levels }, ...(key ? { key } : {}) }
   if (kind !== 'png' && kind !== 'gif') return image
   let px
   try {
