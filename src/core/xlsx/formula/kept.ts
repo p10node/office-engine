@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, digits15, fold, latin, near, numEq, plain, valueEq, type Equality } from './values'
+import { compareExact, compareText, digits15, fold, latin, near, plain, sameValue, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -120,8 +120,8 @@ function insert(list: string[], more: string[]) {
 /** more than any row or column there is */
 const MAX = 0x7fffffff
 
-/** whether the cell after `i` holds the same value (a number that is not finite is `numEq` to every other: it does not) */
-const equalBeside = (list: Value[], i: number): boolean => valueEq(list[i], list[i + 1]) && list[i] !== Infinity && list[i] !== -Infinity
+/** whether the cell after `i` holds the same value */
+const equalBeside = (list: Value[], i: number): boolean => sameValue(list[i], list[i + 1])
 
 /**
  * The approximate match of a list in ascending order, searched by halves as Excel does it: the last cell not above
@@ -151,13 +151,13 @@ export function halves(list: Value[], x: Value, n: number, next?: (i: number) =>
   while (lo < hi) {
     const mid = (lo + hi) >> 1
     const i = next(mid)
-    const c = i > hi ? 1 : compare(list[i], x)
+    const c = i > hi ? 1 : compareExact(list[i], x)
     if (c === 0) return end(i)
     if (c > 0) hi = Math.max(lo, (i > hi ? mid : i) - 1)
     else lo = Math.min(hi, i + 1)
   }
   // (what stands before `lo` was looked at last and is below `x`: two steps at most)
-  for (let i = Math.min(lo, list.length - 1); i >= 0; i--) if (like(i) && compare(list[i], x) <= 0) return end(i)
+  for (let i = Math.min(lo, list.length - 1); i >= 0; i--) if (like(i) && compareExact(list[i], x) <= 0) return end(i)
   return -1
 }
 
@@ -263,14 +263,13 @@ export class Cells {
     return [...found].reduce<number[]>((at, y) => merge(at, all(this.numbers.get(y))), [])
   }
 
-  /** the first cell equal to `x` as a lookup has it (`valueEq`), or the last one; -1 if none; undefined: read them */
+  /** the first cell equal to `x` as a lookup has it (`sameValue`), or the last one; -1 if none; undefined: read them */
   find(x: Value, last: boolean): number | undefined {
     this.index()
     let where: number[]
     if (x === null || typeof x === 'boolean') where = all(this.others.get(x))
     else if (typeof x === 'number') {
-      if (this.wild || !Number.isFinite(x)) return undefined
-      where = this.equalNumbers(x)
+      where = all(this.numbers.get(x))
     } else if (typeof x !== 'string') return -1
     else if (!this.odd && plain(x)) where = all(this.texts.get(fold(x)))
     else {
@@ -306,7 +305,7 @@ export class Cells {
     return at
   }
 
-  /** the values of a type in order (null: they cannot be put in one, or two numbers are so close as to be equal) */
+  /** the values of a type in order (null: they cannot be put in one) */
   private groups(type: 'number' | 'string' | 'boolean'): Groups | null {
     let g = (this.sortedBy ??= new Map()).get(type)
     if (g !== undefined) return g
@@ -321,10 +320,6 @@ export class Cells {
       const v = this.list[i] as Ordered
       if (k && order(at[k - 1], i) === 0) g.last[g.last.length - 1] = i
       else {
-        if (type === 'number' && k && numEq(this.list[at[k - 1]] as number, v as number)) {
-          g = null
-          break
-        }
         g.value.push(v)
         g.first.push(i)
         g.last.push(i)
@@ -368,7 +363,7 @@ export class Cells {
    */
   downTo(x: Value): number | undefined {
     if (!ordered(x)) return -1
-    // (a number that is not finite is `numEq` to every other: there is no order to go by)
+    // (with a number that is not finite the cells are read, as `groups` has it)
     if (typeof x === 'number' && !Number.isFinite(x)) return undefined
     let run = (this.runs ??= new Map()).get(typeof x)
     if (run === undefined) {
@@ -383,7 +378,7 @@ export class Cells {
           break
         }
         const o = v as Ordered
-        // (numbers by their exact value: the smallest, not one `numEq` to it that came before)
+        // (numbers by their exact value, as `compareExact` has them)
         if (best === undefined || (typeof o === 'string' ? compareText(o, best as string) < 0 : Number(o) < Number(best))) best = o
         run.at.push(i)
         run.best.push(best)
@@ -391,8 +386,8 @@ export class Cells {
       this.runs!.set(typeof x, run)
     }
     if (!run) return undefined
-    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) <= 0)
-    if (k < run.at.length && compare(run.best[k], x) === 0) return run.at[k]
+    const k = firstWhere(run.at.length, (i) => compareExact(run!.best[i], x) <= 0)
+    if (k < run.at.length && compareExact(run.best[k], x) === 0) return run.at[k]
     return k ? run.at[k - 1] : -1
   }
 
@@ -404,7 +399,7 @@ export class Cells {
       const g = this.groups(TYPES[t])
       if (!g) return undefined
       const n = g.value.length
-      const i = dir === 1 ? firstWhere(n, (k) => compare(g.value[k], x) > 0) : firstWhere(n, (k) => compare(g.value[k], x) >= 0) - 1
+      const i = dir === 1 ? firstWhere(n, (k) => compareExact(g.value[k], x) > 0) : firstWhere(n, (k) => compareExact(g.value[k], x) >= 0) - 1
       if (i >= 0 && i < n) return last ? g.last[i] : g.first[i]
     }
     return -1

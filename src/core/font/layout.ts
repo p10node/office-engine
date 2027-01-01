@@ -542,8 +542,11 @@ export const HIDDEN = 0x20000
  * Applies the font's own substitutions to a run of glyphs, in place: `ids` (hidden ones marked) and, for each glyph, the
  * index of the character it starts at (`clusters`). Returns false when the run has glyphs a lookup that is not applied could
  * change: the result is then not what a shaping engine gives.
+ *
+ * `whole` is asked before the glyph of the characters [from, to) is taken apart (`to` undefined: to the end), with the
+ * glyphs it would become: 'as wide' and 'other' keep it, the second as something a shaping engine sets otherwise.
  */
-export function substitute(table: Substitution, script: string, ids: number[], clusters: number[], ligatures: boolean, forms?: ReadonlyMap<number, string>): boolean {
+export function substitute(table: Substitution, script: string, ids: number[], clusters: number[], ligatures: boolean, forms?: ReadonlyMap<number, string>, whole?: (from: number, to: number | undefined, glyph: number, parts: number[]) => 'as wide' | 'other' | undefined): boolean {
   let exact = true
   const marked = ids.some((g) => g > 0xffff)
   // the glyphs for the rules that are only looked for: the marked ones as any other, and without them
@@ -590,6 +593,11 @@ export function substitute(table: Substitution, script: string, ids: number[], c
         if (s.kind === 'multiple') {
           const seq = s.seqs[c]
           if (!seq?.length) continue
+          const kept = whole?.(clusters[i], clusters[i + 1], ids[i], seq)
+          if (kept) {
+            if (kept === 'other') exact = false
+            break
+          }
           ids.splice(i, 1, ...seq)
           clusters.splice(i, 1, ...seq.map(() => clusters[i]))
           i += seq.length - 1

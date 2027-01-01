@@ -15,7 +15,7 @@ import type { DocFonts } from '../common/fonts'
 import { useForceUpdate, useIsoLayoutEffect } from '../common/hooks'
 import { lineStarts, paraLines, PROBE_CSS, scaleIn, tableLines, unscaled } from './measure'
 import { sectionOf, type Lines, type PageFootnotes, type PageNote, type ViewSection } from './paginate'
-import { BlockView, frameOf, placeOf, spaceAround, type RenderCtx } from './render'
+import { BlockView, ctxIn, frameOf, onGrid, placeOf, spaceAround, type RenderCtx } from './render'
 import { layoutTabs } from './tabs'
 import type { Notes } from './walk'
 
@@ -40,9 +40,14 @@ interface Measured {
   blocks: Block[]
   label: string
   width: number
+  grid: LineGrid
   fonts: number
   box: NoteBox
 }
+
+/** the line grid of the section that calls a note: its lines are on that one */
+type LineGrid = { grid?: number; chars?: number } | undefined
+const sameGrid = (a: LineGrid, b: LineGrid) => a?.grid === b?.grid && a?.chars === b?.chars
 
 /** the references to notes in a block, in the order of the text (kept by block: one that changes is another object) */
 function citedIn(b: Block, known: WeakMap<Block, Cited[]>, depth = 0): Cited[] {
@@ -128,6 +133,7 @@ export interface NoteMeasure {
   blocks: Block[]
   label: string
   width: number
+  grid: LineGrid
 }
 
 export interface NotesState {
@@ -146,7 +152,7 @@ export interface NotesState {
   /** widths were asked for that are not measured: to be rendered again */
   unmeasured: () => void
   /** a note as it is drawn, with the numbers `nums` of the pages; `width`: that of the column, where it was asked for */
-  view(key: string, nums: NoteNumbers | undefined, width?: number): { blocks: Block[]; box: NoteBox; label: string; shift: number; width: number } | undefined
+  view(key: string, nums: NoteNumbers | undefined, width?: number): { blocks: Block[]; box: NoteBox; label: string; shift: number; width: number; grid: LineGrid } | undefined
 }
 
 export function usePageNotes({ client, blocks, version, meta, secs, done, laidOut, fonts, fontKey, numbers, textAt }: PageNotesInput): NotesState {
@@ -265,19 +271,21 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
   /** the mark a note is measured with: not one that depends on the page it lands on, which would depend on this */
   const measureLabel = (c: Cited) => (numbers.current?.paged.has(c.key) ? c.label : (numbers.current?.labels.get(c.key) ?? c.label))
   let { queue, waiting } = kept ?? { queue: [] as NoteMeasure[], waiting: false }
-  /** puts note `c` to be measured in `width`, unless it is; false: no more go in this round */
-  const measure = (c: Cited, id: string, width: number) => {
+  /** puts note `c` to be measured in `wide` (none: as its section's first column is), unless it is; false: no more go in this round */
+  const measure = (c: Cited & { bi: number }, id: string, wide?: number) => {
+    const sec = secs[c.key.startsWith('end:') ? secs.length - 1 : sectionOf(secs, c.bi)]
+    const width = wide ?? sec.width
     const label = measureLabel(c)
     const own = labeled(c.key, label)
     if (!own) return true
     const m = s.boxes.get(id)
-    if (m && m.blocks === own && m.width === width && m.fonts === fonts.gen) return true
+    if (m && m.blocks === own && m.width === width && sameGrid(m.grid, sec.sx) && m.fonts === fonts.gen) return true
     if (queue.length >= s.batch) return false
-    queue.push({ id, key: c.key, blocks: own, label, width })
+    queue.push({ id, key: c.key, blocks: own, label, width, grid: sec.sx })
     return true
   }
   if (!kept) {
-    for (const c of s.cited.values()) if ((waiting = !measure(c, c.key, secs[c.key.startsWith('end:') ? secs.length - 1 : sectionOf(secs, (c as Cited & { bi: number }).bi)].width))) break
+    for (const c of s.cited.values()) if ((waiting = !measure(c, c.key))) break
     for (const [id, w] of s.wanted) {
       const c = s.cited.get(w.key)
       if (c && !waiting) waiting = !measure(c, id, w.width)
@@ -286,7 +294,7 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
   const fontsReady = !queue.length || !meta || fonts.ready(docxFonts(queue.flatMap((q) => q.blocks), docxPageFonts(meta)))
 
   const measured = (boxes: NoteBox[], took: number) => {
-    queue.forEach((q, i) => s.boxes.set(q.id, { blocks: q.blocks, label: q.label, width: q.width, fonts: fonts.gen, box: boxes[i] }))
+    queue.forEach((q, i) => s.boxes.set(q.id, { blocks: q.blocks, label: q.label, width: q.width, grid: q.grid, fonts: fonts.gen, box: boxes[i] }))
     s.batch = took < 16 ? Math.min(s.batch * 2, 500) : took > 60 ? Math.max(10, s.batch >> 1) : s.batch
     setBoxVersion((v) => v + 1)
   }
@@ -345,9 +353,9 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
       const own = labeled(key, label)
       if (!own) return undefined
       // (its text changed and is not measured yet: what was measured is shown until it is, its lines are of that)
-      if (labeled(key, m.label) !== m.blocks) return { blocks: m.blocks, box: m.box, label: m.label, shift: 0, width: m.width }
+      if (labeled(key, m.label) !== m.blocks) return { blocks: m.blocks, box: m.box, label: m.label, shift: 0, width: m.width, grid: m.grid }
       // (the offsets of its lines were read with the mark it was measured with)
-      return { blocks: own, box: m.box, label, shift: label.length - m.label.length, width: m.width }
+      return { blocks: own, box: m.box, label, shift: label.length - m.label.length, width: m.width, grid: m.grid }
     },
   }
 }
@@ -409,7 +417,7 @@ export function MeasureNotes({ state, ctx, docStyle, lang, cssZoom, scroller, be
         <div key={q.id} style={{ width: `${q.width}pt` }}>
           {q.blocks.map((b, i) => (
             <div key={i} style={{ display: 'flow-root' }}>
-              <BlockView block={b} ctx={ctx} {...spaceAround(b, beside(q.blocks, i, -1), beside(q.blocks, i, 1), ctx.addSpace)} frame={frameOf(q.blocks, i)} />
+              <BlockView block={b} ctx={ctxIn(onGrid(ctx, q.grid), q.width)} {...spaceAround(b, beside(q.blocks, i, -1), beside(q.blocks, i, 1), ctx.addSpace)} frame={frameOf(q.blocks, i)} />
             </div>
           ))}
         </div>
@@ -484,7 +492,7 @@ export function PageFoot({ notes, view, ctx, style }: { notes: PageNote[]; view:
             tabIndex={-1}
             style={{ width: `${v.width}pt`, height: v.box.ys[to] - v.box.ys[from] }}
           >
-            {piece(v, from, to, { ...ctx, noteBack: dom })}
+            {piece(v, from, to, { ...onGrid(ctx, v.grid), noteBack: dom })}
           </div>
         )
       })}

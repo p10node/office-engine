@@ -38,7 +38,7 @@ const FONTS = '<w:rFonts w:ascii="Latin" w:hAnsi="Latin" w:eastAsia="Chinese" w:
 
 describe('in the PDF', () => {
   test('each character in the font of its script, and complex scripts in their size', async () => {
-    expect(await drawn(p(run('ab 中文 cd', FONTS)))).toEqual([['ab ', 'Latin', 12], ['中文 ', 'Chinese', 12], ['cd', 'Latin', 12]])
+    expect(await drawn(p(run('ab 中文 cd', FONTS)))).toEqual([['ab ', 'Latin', 12], ['中文', 'Chinese', 12], [' cd', 'Latin', 12]])
     expect(await drawn(p(run('שלום', `${FONTS}<w:sz w:val="20"/><w:szCs w:val="56"/>`)))).toEqual([['שלום', 'Hebrew', 28]])
     // (a run marked as right-to-left has them for all of its text)
     expect(await drawn(p(run('abc', `${FONTS}<w:sz w:val="20"/><w:szCs w:val="56"/><w:rtl/>`)))).toEqual([['abc', 'Hebrew', 28]])
@@ -86,8 +86,9 @@ describe('the parts of a run', () => {
     expect(scriptParts('中文', { font: '"L", serif', fontEa: '"L", serif' })).toBeUndefined()
   })
 
-  test('marks and spaces stay with the character before them, a letter outside the basic plane is whole', () => {
-    expect(parts('a\u0301中 𠀀b')).toEqual([['a\u0301', '"L", serif', 10, true], ['中 𠀀', '"E", "L", sans-serif', 10, true], ['b', '"L", serif', 10, true]])
+  test('marks and spaces stay with the character before them, a letter outside the basic plane is whole; a space between East Asian words is the Latin font’s', () => {
+    expect(parts('a\u0301中\u3000𠀀b')).toEqual([['a\u0301', '"L", serif', 10, true], ['中\u3000𠀀', '"E", "L", sans-serif', 10, true], ['b', '"L", serif', 10, true]])
+    expect(parts('中 𠀀')).toEqual([['中', '"E", "L", sans-serif', 10, true], [' ', '"L", serif', 10, true], ['𠀀', '"E", "L", sans-serif', 10, true]])
     expect(parts('שלום עולם abc')).toEqual([['שלום עולם ', '"C", "L", sans-serif', 20, false], ['abc', '"L", serif', 10, true]])
   })
 

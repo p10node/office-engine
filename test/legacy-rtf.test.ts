@@ -1012,7 +1012,7 @@ describe('fixtures', () => {
     expect(textOf(paras[0])).toBe('Quarterly Report')
     const headings = paras.filter((p) => p.sid === 'Heading1' || p.sid === 'Heading2').map(textOf)
     expect(headings).toEqual(['Highlights', 'Next steps', 'Figures', 'Table'])
-    expect(paras.filter((p) => p.marker).map((p) => p.marker!.text)).toEqual(['•', '•', '◦', '•', '1.', '2.', 'a.', '3.'])
+    expect(paras.filter((p) => p.marker).map((p) => p.marker!.text)).toEqual(['•', '•', 'o', '•', '1.', '2.', 'a.', '3.'])
     const body = paras[1]
     expect(textOf(body)).toContain('café € and “quotes”. Visit example.com.[1]')
     expect(run(body, 'example.com').href).toBe('https://example.com')

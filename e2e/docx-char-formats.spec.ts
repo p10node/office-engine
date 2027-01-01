@@ -45,28 +45,35 @@ test('underline color, box, raised text, marks and effects are drawn, and the te
   const words = (on: boolean) => p([['under', '<w:u w:val="single" w:color="FF0000"/>'], ['boxed', BOX], ['same', `${BOX}<w:i/>`], ['plain', ''], ['marks', '<w:em w:val="dot"/>'], ['shade', '<w:shadow/>']].map(([t, f]) => run(t, on ? f : f.includes('<w:i/>') ? '<w:i/>' : '')).join('') + run('up', on ? '<w:position w:val="12"/>' : ''))
   const v = await serve(words(true) + words(false))
   expect(await css(v, 'under', 'text-decoration-line', 'text-decoration-color')).toEqual(['underline', 'rgb(255, 0, 0)'])
-  expect(await css(v, 'marks', 'text-emphasis-style')).toEqual(['dot'])
+  // (a mark at each letter, drawn by the style sheet: a browser's own make the line higher than Word has it)
+  expect(await v.page.evaluate(() => [...document.querySelectorAll('.de-page .de-em')].map((el) => el.textContent! + getComputedStyle(el, '::before').content))).toEqual([...'marks'].map((c) => `${c}"•"`))
   expect((await css(v, 'shade', 'text-shadow'))[0]).not.toBe('none')
   // one box around the two runs that have it
   expect(await css(v, 'boxed', 'border-left-style', 'border-right-style', 'border-top-style')).toEqual(['solid', 'none', 'solid'])
   expect(await css(v, 'same', 'border-left-style', 'border-right-style', 'border-top-style')).toEqual(['none', 'solid', 'solid'])
-  // nothing of it moves the text beside it; raised text is 6 pt higher
+  // nothing else of it moves the text beside it; raised text is 6 pt higher
   // (word by word: runs of one look are one span, so the plain paragraph has fewer of them)
   const at = await v.page.evaluate((words) => [...document.querySelectorAll('.de-page .de-p')].slice(0, 2).map((el) => words.map((word) => {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    // (letters with marks are texts of their own)
+    let from = el.textContent!.indexOf(word)
     for (let n = w.nextNode(); n; n = w.nextNode()) {
-      const i = n.nodeValue!.indexOf(word)
-      if (i < 0) continue
+      const size = n.nodeValue!.length
+      if (from >= size) {
+        from -= size
+        continue
+      }
       const r = document.createRange()
-      r.setStart(n, i)
-      r.setEnd(n, i + word.length)
+      r.setStart(n, from)
+      r.setEnd(n, Math.min(size, from + word.length))
       const b = r.getBoundingClientRect()
       return [b.left, b.bottom]
     }
     return [NaN, NaN]
   })), ['under', 'boxed', 'same', 'plain', 'marks', 'shade', 'up'])
-  at[0].forEach(([x], i) => expect(Math.abs(x - at[1][i][0])).toBeLessThan(2))
   const zoom = await v.page.evaluate(() => document.querySelector('.de-page')!.getBoundingClientRect().width / 816)
+  // (but the box: 1 pt on each side)
+  at[0].forEach(([x], i) => expect(Math.abs(x - at[1][i][0] - [0, 4 / 3, 4 / 3, 8 / 3, 8 / 3, 8 / 3, 8 / 3][i] * zoom)).toBeLessThan(1.5))
   expect((at[0][3][1] - at[0][6][1]) / zoom).toBeCloseTo(8, 0)
   expect(v.errors).toEqual([])
 })
@@ -265,11 +272,14 @@ test('in a cell with turned text the box has its four sides, and marks and guide
     const of = (t: string) => [...td.querySelectorAll<HTMLElement>('[data-o]')].find((e) => e.textContent!.includes(t))!
     const box = getComputedStyle(of('boxed'))
     const [base, guide] = [of('BASE').querySelector('ruby')!.getBoundingClientRect(), of('BASE').querySelector('rt')!.getBoundingClientRect()]
-    return { sides: [box.borderTopStyle, box.borderRightStyle, box.borderBottomStyle, box.borderLeftStyle], marks: getComputedStyle(of('dots')).textEmphasisPosition, guide: guide.x < base.x ? 'left' : 'right' }
+    // (where the mark of a letter begins beside it, from its left)
+    const mark = getComputedStyle(of('dots').querySelector('.de-em')!, '::before')
+    const at = { left: parseFloat(mark.left) }
+    return { sides: [box.borderTopStyle, box.borderRightStyle, box.borderBottomStyle, box.borderLeftStyle], marks: at.left > 0 ? 'right' : 'left', guide: guide.x < base.x ? 'left' : 'right' }
   }))
   const sides = ['solid', 'solid', 'solid', 'solid']
   expect(seen.map((x) => x.sides)).toEqual([sides, sides])
-  // (upwards the top of the letters is at the left, downwards at the right, which is what `over` alone means)
-  expect(seen.map((x) => [x.guide, x.marks.includes('left')])).toEqual([['left', true], ['right', false]])
+  // (upwards the top of the letters is at the left, downwards at the right)
+  expect(seen.map((x) => [x.guide, x.marks])).toEqual([['left', 'left'], ['right', 'right']])
   expect(v.errors).toEqual([])
 })

@@ -291,8 +291,9 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       let failed: string | undefined
       let lang: string | undefined
       let back: string | undefined
+      let marks: Events['docx:meta']['marks']
       listeners.add((event, data) => {
-        if (event === 'docx:meta') ({ lang, back } = data as Events['docx:meta'])
+        if (event === 'docx:meta') ({ lang, back, marks } = data as Events['docx:meta'])
         if (event === 'docx:blocks') blocks.push(...(data as Block[]))
         else if (event === 'docx:done') failed = (data as Events['docx:done']).error
       })
@@ -312,7 +313,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       else {
         const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>)
         const props = (await call('props')) as CoreProps
-        out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: props.title ?? baseName(name), images, lang: (info.imported || info.from ? undefined : lang) ?? props.lang, back })
+        out = to === 'md' ? docxToMarkdown(blocks, images, { marks }) : docxToHtml(blocks, { title: props.title ?? baseName(name), images, lang: (info.imported || info.from ? undefined : lang) ?? props.lang, back })
       }
     } else if (info.kind === 'xlsx') {
       if (to === 'xlsx') out = (await call('save')) as Blob

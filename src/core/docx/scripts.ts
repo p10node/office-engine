@@ -10,11 +10,12 @@ const EA = '\\u1100-\\u11ff\\u2e80-\\u2fff\\u3001-\\u9fff\\ua000-\\ua4cf\\ua960-
 const CS = '\\u0590-\\u109f\\u1780-\\u18af\\ufb1d-\\ufdff\\ufe70-\\ufefe'
 /** signs that East Asian fonts have too, and Greek and Cyrillic: those of a run that says so (w:hint) */
 const HINTED = '\\u00a1\\u00a4\\u00a7\\u00a8\\u00aa\\u00af-\\u00b4\\u00b6-\\u00ba\\u00bc-\\u00bf\\u00d7\\u00f7\\u02b0-\\u02ff\\u0370-\\u04ff\\u2010-\\u2027\\u2030-\\u205e\\u2070-\\u2bff'
-const eaChar = new RegExp(`[${EA}]`, 'u')
+/** a character set in the font a run names for East Asian text */
+export const eaChar = new RegExp(`[${EA}]`, 'u')
 const eaHinted = new RegExp(`[${EA}${HINTED}]`, 'u')
 const csChar = new RegExp(`[${CS}]`, 'u')
 /** what stays with the character before it: marks, spaces, joiners and direction marks */
-const STAYS = /[\p{M}\s\u200b-\u200f\u2060\ufeff]/u
+export const STAYS = /[\p{M}\s\u200b-\u200f\u2060\ufeff]/u
 
 /** the parts of a style that are for other scripts */
 const OWN = ['fontEa', 'fontCs', 'szCs', 'bCs', 'iCs', 'rtl', 'cs', 'hintEa'] as const
@@ -85,7 +86,8 @@ export function scriptParts(text: string, s: RunStyle | undefined): ScriptPart[]
   let at = 0
   for (const ch of text) {
     const last = out[out.length - 1]
-    const look = STAYS.test(ch) ? last?.s : some[0] && isEa.test(ch) ? l.ea : csChar.test(ch) ? l.cs : l.latin
+    // (the space between East Asian words is that of the Latin font, as in Word)
+    const look = STAYS.test(ch) && !(ch === ' ' && last?.s === l.ea) ? last?.s : some[0] && isEa.test(ch) ? l.ea : csChar.test(ch) ? l.cs : l.latin
     if (last && look === last.s) last.to = at + ch.length
     else out.push({ from: at, to: at + ch.length, s: look ?? l.latin })
     at += ch.length

@@ -31,6 +31,7 @@ async function read(body: string, settings?: string) {
   const drawn = async () => {
     const pages = await docxPages(input, { fonts: new FontBook([]), part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null) })
     let box: number[] = []
+    let foot = 0
     let text = 0
     let turned: Matrix | undefined
     const walk = (items: DrawItem[], m: Matrix) => {
@@ -43,12 +44,13 @@ async function read(body: string, settings?: string) {
           const xs = on.map((p) => p[0])
           const ys = on.map((p) => p[1])
           box = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)].map(Math.round)
+          foot = Math.max(...ys)
           turned = m
         }
       }
     }
     for (const page of pages) walk(page.items, [1, 0, 0, 1, 0, 0])
-    return { box, text, m: turned! }
+    return { box, foot, text, m: turned! }
   }
   return { run, drawn }
 }
@@ -91,8 +93,8 @@ test('in a line of an exact height, a turned picture stands as one of its turned
   const turned = await (await read(exact(picture('rot="5400000"')))).drawn()
   expect(turned.text).toBe(plain.text)
   expect(turned.box.slice(2)).toEqual([H, W])
-  // (its foot where the flat one has its foot)
-  expect(turned.box[1] + turned.box[3]).toBe(plain.box[1] + plain.box[3])
+  // (its foot where the flat one has its foot: not of `box`, whose top and height are rounded each by itself)
+  expect(turned.foot).toBeCloseTo(plain.foot, 2)
 })
 
 test('floating, with facing pages: placed inside or outside by its turned frame, by an offset it keeps its centre', async () => {

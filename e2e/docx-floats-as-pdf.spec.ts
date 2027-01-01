@@ -769,7 +769,8 @@ describe('a floating table stands where the PDF has it, text round it', () => {
     for (const fill of [20, 21, 22]) {
       seed = 12
       const { v, pages } = await open({ body: text(fill) + cap + para(run(sentence(150)), '<w:keepLines/>') + cap + para(run('short')) + plain + text(1) })
-      expect(await shown(v)).toEqual(printed(pages))
+      // (the letter itself is on no line of the text: where it stands beside them is not the same in both, its page is, see below)
+      expect((await shown(v)).map((page) => page.map((l) => l.replace('Q', '')).filter(Boolean))).toEqual(printed(pages, /^Q$/))
       const where = await v.page.evaluate(() => [...document.querySelectorAll('.de-pages .de-page-inner')].map((p) => p.querySelectorAll('[data-cap]').length))
       expect(where).toEqual(pages.map((p) => p.items.filter((i) => i.t === 'text' && i.text === 'Q').length))
     }

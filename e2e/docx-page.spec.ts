@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Engine } from '../src/core/worker/engine'
 import type { DocxMeta } from '../src/core/docx/types'
-import { bareDocx, para } from '../test/docx-builder'
+import { bareDocx, mode, para } from '../test/docx-builder'
 import { useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -107,7 +107,7 @@ const sectionEnd = (s: string) => `<w:p><w:pPr><w:sectPr>${s}</w:sectPr></w:pPr>
 
 async function openBuilt(body: string, sectPr: string) {
   const v = await viewer({ editable: true }, { wait: false })
-  const b64 = Buffer.from(await (await bareDocx(body, { sectPr })).arrayBuffer()).toString('base64')
+  const b64 = Buffer.from(await (await bareDocx(body, { sectPr, settings: mode(15) })).arrayBuffer()).toString('base64')
   await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'sections.docx' }), b64)
   await v.page.waitForFunction(() => /Page \d+ of \d+ ·/.test(document.querySelector('.de-bar .de-status')?.textContent ?? ''))
   return v

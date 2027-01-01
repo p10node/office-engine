@@ -14,11 +14,12 @@ afterEach(() => open.splice(0).forEach((x) => (x.collab.close(), x.client.destro
 export async function docxRoom(body: string, shape: (blocks: Block[]) => unknown, parts?: DocxParts) {
   const hub = new CollabHub()
   const src = await bareDocx(body, parts)
-  const copies: (Awaited<ReturnType<typeof load>> & { collab: ReturnType<typeof startCollab> })[] = []
+  const copies: (Awaited<ReturnType<typeof load>> & { collab: ReturnType<typeof startCollab>; line: MemoryTransport })[] = []
   for (const name of ['Ann', 'Bob']) {
     const x = await load(src)
     registerHost(x.client, 'docx', { editor: x.ed, st: x.st } as any)
-    const c = { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 0), room: 'd', user: { name } }) }
+    const line = new MemoryTransport(hub, () => 0)
+    const c = { ...x, line, collab: startCollab(x.client, { transport: line, room: 'd', user: { name } }) }
     open.push(c)
     copies.push(c)
   }

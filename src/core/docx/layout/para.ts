@@ -11,6 +11,7 @@ import { mirrored, orderLine, resolveBidi, RTL } from '../../bidi'
 import { around, type Around } from '../../font/joining'
 import { composedAt, isHidden } from '../../font/text'
 import { plainBullet, stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { otherFonts, undrawn } from '../../draw/otherfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
@@ -21,11 +22,12 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
-import { scriptParts } from '../scripts'
+import { eaFont, gapsIn, gapWidth, inWord, isKorean, lineParts, ownFace, type EaMetrics } from '../east-asian'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
+import { capitals, smallCapParts, smallCapSize } from '../capitals'
 import { strips, WAVE, wavePath } from '../border-lines'
-import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
+import type { Block, Border, Clear, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 import { Tagger, type ParaTags } from './tags'
 
@@ -71,13 +73,19 @@ export interface TextSeg {
   asc: number
   desc: number
   gap: number
+  /** those are of an East Asian font (`east-asian.ts`) */
+  ea?: boolean
+  /** text of a Korean document or run */
+  ko?: boolean
+  /** its font, as the run names it */
+  font: string
   underline?: { kind: string; pos: number; th: number; color: Rgba }
   /** how much of `rise` is asked for by itself (w:position), px */
   pos?: number
   /** the box around it (w:bdr) */
   bdr?: Border
-  /** the marks over or under its letters: how large (px), and the room they take of the line above and below the text */
-  marks?: { kind: NonNullable<RunStyle['em']>; size: number; up: number; down: number }
+  /** the marks over or under its letters, of text so large (px) */
+  marks?: { kind: NonNullable<RunStyle['em']>; size: number }
   fx?: Effect
   strike?: { n: 1 | 2; pos: number; th: number }
   highlight?: Rgba
@@ -85,6 +93,8 @@ export interface TextSeg {
   note?: NoteRef
   /** the absolute position tab its first tab is */
   ptab?: PTab
+  /** what the line after a text wrapping break goes below, by the place of the break in the text */
+  clears?: Record<number, Clear>
   /** the widths of the leader characters, for tabs */
   leaders?: Partial<Record<TabLeader, { glyph: number; adv: number; font: Font | StdFont }>>
   /** the list marker */
@@ -135,7 +145,10 @@ function awayBox(size: number, label: TextSeg[], dots: TextSeg[]): ObjSeg {
 }
 
 /** between the text and the guide text of a ruby, in the list its measured parts are kept in */
-const GUIDE: TextSeg = { k: 'text', text: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
+const GUIDE: TextSeg = { k: 'text', text: '', font: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
+
+/** a text with the ascent and descent of its letters alone */
+const bare = (s: TextSeg): TextSeg => (s.ea ? { ...s, ...ownFace(s) } : s)
 
 /** text with its guide text over it (furigana, pinyin): as wide as the wider of the two, the other in the middle; no line ends in it */
 function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
@@ -143,7 +156,8 @@ function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
   const most = (segs: TextSeg[], k: 'asc' | 'desc' | 'gap') => Math.max(0, ...segs.map((s) => s[k]))
   const [wt, wg] = [width(text), width(guide)]
   const w = Math.max(wt, wg)
-  const [asc, desc] = [most(text, 'asc'), most(guide, 'desc')]
+  // (the guide text stands on the letters, not on what an East Asian font adds to its lines)
+  const [asc, desc] = [most(text.map(bare), 'asc'), most(guide.map(bare), 'desc')]
   // (raised or lowered text has its guide with it)
   const { rise = 0, pos = 0 } = text[0] ?? {}
   const draw = (segs: TextSeg[], x: number, y: number, out: DrawItem[]) => {
@@ -152,8 +166,8 @@ function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
   return {
     k: 'obj',
     w,
-    asc: asc + desc + most(guide, 'asc') + rise,
-    text: { asc, desc: most(text, 'desc'), gap: most(text, 'gap'), rise, pos },
+    asc: asc + desc + most(guide.map(bare), 'asc') + rise,
+    text: { asc: most(text, 'asc'), desc: most(text, 'desc'), gap: most(text, 'gap'), rise, pos },
     draw: (x, baseline, out) => {
       draw(text, x + (w - wt) / 2, baseline, out)
       draw(guide, x + (w - wg) / 2, baseline - rise - asc - desc, out)
@@ -175,6 +189,8 @@ export interface ObjSeg {
   bdr?: Border
   /** the language of its text, as a text's */
   lang?: string
+  /** a picture, a chart, a shape or a text box (not a check box, nor a line across the page) */
+  drawn?: boolean
   /** a picture or chart, with its description (a tagged PDF's Figure) */
   figure?: { alt?: string }
   /** its embedding level where the paragraph's directions were resolved (as a text's `lvl`): it stands with the text around it */
@@ -215,8 +231,16 @@ export interface MPara {
   breakShort?: boolean
   /** the lines under and through text go on under the spaces a line ends with (`Env.ulTrail`) */
   ulTrail?: boolean
-  /** the spaces of a justified line may be made narrower for one more word (`Env.tighten`) */
+  /** the spaces of a justified line may be made narrower for one more word (`Env.modern`) */
   tighten?: boolean
+  /** (see `Env.strict`) */
+  strict?: boolean
+  /** its lines are on a grid of so many px (`Env.grid`) */
+  grid?: number
+  /** the gaps between East Asian and other text (px): by segment, after which character of it */
+  gaps?: Map<number, Map<number, number>>
+  /** its Latin words are cut where the line ends, as its East Asian text (w:wordWrap 0) */
+  cut?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -231,6 +255,9 @@ interface Soft {
   hyphen: TextSeg
   w: number
 }
+
+/** what `breakPara` asks where a line can go (`clear`: it comes after a text wrapping break) */
+export type RoomAt = (top: number, h: number, first: boolean, clear?: Clear) => Room
 
 /** where text is set on a line: from `x` (px from the text margin), `w` wide, the line's top at `top` */
 export interface Room {
@@ -312,19 +339,25 @@ const isSpace = (c: string) => c === ' ' || c === '\u3000'
 const SOFT = '\u00ad'
 /** a run's text as it is measured: without its soft hyphens (letters join and stand as if they were not there) */
 const unsoft = (text: string) => text.replaceAll(SOFT, '')
-/** where the soft hyphens of a run's text stand in the text measured (capitals can be more characters: ß) */
-function softAt(text: string, s: RunStyle): number[] {
+/** where the soft hyphens of a run's text stand in the text measured */
+function softAt(text: string): number[] {
   const out: number[] = []
   let at = 0
   const parts = text.split(SOFT)
-  for (const part of parts.slice(0, -1)) out.push((at += s.caps || s.smallCaps ? part.toUpperCase().length : part.length))
+  for (const part of parts.slice(0, -1)) out.push((at += part.length))
   return out
 }
 /** characters a line breaks around: CJK ideographs, kana, Hangul */
 const isCjk = (cp: number) => (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xffef) || (cp >= 0x20000 && cp <= 0x323af)
 /** characters a CJK line does not start with (kinsoku), and does not end with */
-const NO_START = new Set([...'、。，．・：；？！ー’”）〕］｝〉》」』】々ぁぃぅぇぉっゃゅょァィゥェォッャュョ…‥,.:;?!)]}%'])
+const NO_START = new Set([...'、。，．・：；？！’”）〕］｝〉》」』】々…‥,.:;?!)]}%'])
+/** nor with these, in a document that says so (`Env.strict`) */
+const SMALL = new Set([...'ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ'])
 const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
+/** the hyphens and dashes a line can end after, whatever stands before them (Word): not the slash, nor the no-break hyphen */
+const DASHES = new Set('-\u05be\u2010\u2012\u2013\u2014\u058a')
+/** what stays beside the hyphen or dash before it (Word) */
+const WITH_DASH = new Set(')]}”’.,:;!?%‰°′″¢℃\u00a0')
 
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
@@ -344,7 +377,8 @@ function orderOf(clusters: number[]): 'asc' | 'desc' | null {
   return asc ? 'asc' : desc ? 'desc' : null
 }
 
-type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean }
+/** `ea`: the text is one part of `lineParts`, with these metrics (null: those of its font) */
+type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean; ea?: EaMetrics | null; /** the size (pt) of the run these are small capitals of */ capsOf?: number }
 
 /**
  * Text in one style measured, one segment for each stretch of one direction (`dirs`: the directions of its units as the
@@ -367,32 +401,44 @@ async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
 async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
   // the characters of other scripts, in their fonts and sizes
-  const parts = scriptParts(text, s)
+  const parts = extra.ea === undefined ? lineParts(text, s, env.font) : undefined
   if (parts) {
     const out: TextSeg[] = []
-    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, extra, lvl, around(text, p.from, p.to, outer)))
+    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, { ...extra, ea: p.ea ?? null }, lvl, around(text, p.from, p.to, outer)))
     return out
   }
-  // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
-  if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
+  // small capitals: small letters, and spaces, as capitals of a smaller size (each stretch measured alone)
+  if (s.smallCaps && !s.caps) {
+    const full = s.sz ?? env.size
+    const plain = { ...s, smallCaps: false }
+    const small = { ...plain, sz: smallCapSize(full) }
     const out: TextSeg[] = []
-    // (a letter's combining marks stay with it)
-    for (const m of text.matchAll(/(?:\p{Ll}\p{M}*)+|[^\p{Ll}]+/gu)) {
-      const lower = /\p{Ll}/u.test(m[0])
-      add(out, await measureOne(env, lower ? m[0].toUpperCase() : m[0], lower ? { ...s, smallCaps: false, sz: (s.sz ?? env.size) * 0.8 } : { ...s, smallCaps: false }, extra, lvl, around(text, m.index, m.index + m[0].length, outer)))
+    for (const p of smallCapParts(text)) {
+      const t = text.slice(p.from, p.to)
+      add(out, await measureOne(env, p.small ? capitals(t) : t, p.small ? small : plain, p.small ? { ...extra, capsOf: full } : extra, lvl, around(text, p.from, p.to, outer)))
     }
-    return out
+    if (out.length) return out
   }
   const look = runLook(env, s)
-  const shown = s.caps ? text.toUpperCase() : text
+  const shown = s.caps ? capitals(text) : text
   const sizeNominal = look.size
   const size = s.va ? sizeNominal * (2 / 3) : sizeNominal
-  const rise = (s.va === 'sup' ? sizeNominal * 0.33 : s.va === 'sub' ? -sizeNominal * 0.14 : 0) + (s.pos ?? 0) * PX
+  // (the line, and what is drawn under and through the text, are those of the run)
+  const lineSize = extra.capsOf ? extra.capsOf * PX : sizeNominal
+  const barSize = s.va ? lineSize * (2 / 3) : lineSize
+  const rise = (s.va === 'sup' ? lineSize * 0.33 : s.va === 'sub' ? -lineSize * 0.14 : 0) + (s.pos ?? 0) * PX
   const weight = s.b ? 700 : 400
   // character spacing as Word allows it (-1584 to 1584 pt)
-  const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
+  const spacing = (s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0) + (env.grid?.chars ?? 0)
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, sizeNominal / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, lineSize / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  // characters its fonts have not, in the font of another file that has them
+  const others = await otherFonts(env.fonts, m, shown, look.font, { bold: !!s.b, italic: !!s.i })
+  if (others) {
+    const out: TextSeg[] = []
+    for (const p of others) add(out, await measureOne(env, shown.slice(p.from, p.to), { ...s, font: p.font }, extra, lvl, around(shown, p.from, p.to, outer)))
+    return out
+  }
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -418,12 +464,12 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       })
       if (!metrics) {
         const lm = p.font.lineMetrics('word')
-        const km = sizeNominal / p.font.unitsPerEm
+        const km = lineSize / p.font.unitsPerEm
         const fm = p.font.metrics
         metrics = {
           asc: lm.ascent * km, desc: lm.descent * km, gap: lm.lineGap * km,
-          ul: [-fm.underlinePosition * (size / p.font.unitsPerEm), Math.max(fm.underlineThickness * (size / p.font.unitsPerEm), 0.5)],
-          st: [fm.strikeoutPosition * (size / p.font.unitsPerEm), Math.max(fm.strikeoutSize * (size / p.font.unitsPerEm), 0.5)],
+          ul: [-fm.underlinePosition * (barSize / p.font.unitsPerEm), Math.max(fm.underlineThickness * (barSize / p.font.unitsPerEm), 0.5)],
+          st: [fm.strikeoutPosition * (barSize / p.font.unitsPerEm), Math.max(fm.strikeoutSize * (barSize / p.font.unitsPerEm), 0.5)],
         }
       }
     } else {
@@ -447,11 +493,16 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         starts[i] = 1
         i = next
       }
-      if (/\S/.test(shown.slice(p.from, p.to))) env.missing(look.font)
+      const own = shown.slice(p.from, p.to)
+      const lost = undrawn(own)
+      if (lost.length) env.missing(look.font, lost)
+      if (/\S/.test(own) && lost.length < [...own].length) env.missing(look.font)
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc' })
     }
   }
-  metrics ??= { asc: STD.ascent * sizeNominal, desc: STD.descent * sizeNominal, gap: STD.gap * sizeNominal, ul: [size * 0.1, Math.max(size / 15, 0.5)], st: [size * 0.3, Math.max(size / 15, 0.5)] }
+  metrics ??= { asc: STD.ascent * lineSize, desc: STD.descent * lineSize, gap: STD.gap * lineSize, ul: [barSize * 0.1, Math.max(barSize / 15, 0.5)], st: [barSize * 0.3, Math.max(barSize / 15, 0.5)] }
+  const ea = extra.math ? undefined : extra.ea
+  if (ea) metrics = { ...metrics, asc: ea.asc * lineSize, desc: ea.desc * lineSize, gap: 0 }
   // an equation's line is as high as its text, not as the math font's lines (whose room is for stacked formulas)
   if (extra.math) metrics = { ...metrics, asc: Math.min(metrics.asc, sizeNominal * 0.95), desc: Math.min(metrics.desc, sizeNominal * 0.3), gap: 0 }
   // tracked changes as the view shows them: inserted text underlined, deleted text struck through, in the author's color
@@ -463,6 +514,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   const seg: TextSeg = {
     k: 'text',
     text: shown,
+    font: look.font,
     size,
     rise,
     color: fg,
@@ -472,10 +524,12 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     asc: metrics.asc,
     desc: metrics.desc,
     gap: metrics.gap,
+    ...(ea ? { ea: true } : {}),
+    ...(isKorean(s.lang ?? env.lang) ? { ko: true } : {}),
     ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: tcColor ?? color(s.uc) ?? fg } } : {}),
     ...(s.pos ? { pos: s.pos * PX } : {}),
     ...(s.bdr ? { bdr: s.bdr } : {}),
-    ...(s.em ? { marks: { kind: s.em, size, up: s.em === 'underDot' ? 0 : (metrics.asc + metrics.desc) / 2, down: s.em === 'underDot' ? (metrics.asc + metrics.desc) / 2 : 0 } } : {}),
+    ...(s.em ? { marks: { kind: s.em, size } } : {}),
     ...(fx ? { fx } : {}),
     ...(s.strike || s.dstrike || tc?.k === 'del' ? { strike: { n: s.dstrike ? 2 : 1, pos: metrics.st[0], th: metrics.st[1] } } : {}),
     ...(s.hl || s.shd ? { highlight: color(s.hl ?? s.shd) } : {}),
@@ -654,6 +708,25 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
+/** how far the symbol fonts go above the baseline (of the size), for a bullet of one whose file is not given: a line is as high as that font asks for, whichever draws the bullet */
+const SYMBOL_ASCENT: Record<string, number> = { symbol: 1.0054, wingdings: 0.8989, 'wingdings 2': 0.8433, 'wingdings 3': 0.9277, webdings: 0.7998 }
+
+/** a paragraph's marker, measured. A bullet of a symbol font is that font's own glyph where its file is given; copied from a PDF it is the sign it shows as all the same */
+async function measureMarker(env: Env, p: Paragraph, extra: Parameters<typeof measureText>[3]): Promise<TextSeg[]> {
+  const marker = p.marker!
+  const set = (m: ListMarker) => measureText(env, m.text + (m.tab ? '\t' : ''), m.s, extra)
+  if (p.lst !== 'bullet') return set(marker)
+  const { sym, s } = marker
+  if (!sym) return set(await bullet(env, p, marker))
+  const shown = marker.text.trim()
+  const glyph = String.fromCharCode(parseInt(sym.char, 16))
+  const own = `"${sym.font}"`
+  if (await foundOnce(env, [glyph, own, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0'), async () => ((await served(env.fonts, glyph, own, runLook(env, s))) ? own : undefined)))
+    return (await set({ ...marker, text: marker.text.replace(shown, glyph), s: { ...s, font: own } })).map((x) => ({ ...x, text: x.text.replace(glyph, shown) }))
+  const asc = SYMBOL_ASCENT[sym.font!.toLowerCase()] * (s.sz ?? env.size) * PX
+  return (await set(await bullet(env, p, marker))).map((x) => ({ ...x, asc, gap: 0 }))
+}
+
 /** the font lists bullets and symbols were found in, by layout */
 const bulletFonts = new WeakMap<Env, Map<string, Promise<string | undefined>>>()
 
@@ -791,10 +864,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   // (how far the first line starts before its place, for a number that ends there or is centred on it)
   let early = 0
   if (p.marker && p.marker.text) {
-    add(segs, await once(p.marker, async () => {
-      const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
-      return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), around: joins.get(-1), base })
-    }))
+    add(segs, await once(p.marker, () => measureMarker(env, p, { marker: true, dirs: dirs.get(-1), around: joins.get(-1), base })))
     if (p.marker.jc) {
       for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
       // (the space of w:suff is after the number)
@@ -863,7 +933,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         const sym = symbolFontOf(x.s.font)
         const measure = async () => roomed(env, x, await measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base }))
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
-        if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text, x.s))
+        if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text))
         break
       }
       case 'field':
@@ -901,12 +971,12 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           segs.push({ ...look, ...(d !== undefined ? { lvl: d } : {}) })
           break
         }
-        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
+        const measure = async () => cleared(x.clears, await roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base })))
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)
           const d = dirs.get(ri)?.[0]
-          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: d } : {}) })
+          segs.push({ k: 'text', text: JOINER, font: '', size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: d } : {}) })
         }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
@@ -922,7 +992,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), figure: { alt: x.alt }, ...(href ? { href } : {}) })
           break
         }
-        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room, env.grid)
         if (!obj) break
         // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
         // (shapes likewise, the floating ones the view shows in the line too: those with text around them, placed across
@@ -936,7 +1006,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           const d = dirs.get(ri)?.[0]
           // (a text box is read as part of its paragraph; a horizontal rule is decoration)
           const figure = x.t === 'img' || (x.t === 'shape' && !x.rule) ? { figure: { alt: x.alt } } : {}
-          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...figure, ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
+          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...(x.t === 'shape' && x.rule ? {} : { drawn: true }), ...figure, ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
         }
         break
       }
@@ -948,7 +1018,16 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   const ef = em.pieces[0]?.font
   const elm = ef?.lineMetrics('word')
   const ek = ef ? markLook.size / ef.unitsPerEm : 0
-  const empty = elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
+  const ea = eaFont(markLook.font)
+  const empty = ea ? { asc: ea.asc * markLook.size, desc: ea.desc * markLook.size, gap: 0 } : elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
+  // (nor beside a note's mark)
+  const gaps = gapsIn(segs.map((s) => (s.k === 'text' && !s.note && !s.marker ? s.text : undefined)), ps)
+  const after = new Map<number, Map<number, number>>()
+  for (const { part, at } of gaps ?? []) {
+    const s = segs[part] as TextSeg
+    after.set(part, (after.get(part) ?? new Map<number, number>()).set(at, gapWidth(s.font) * s.size))
+  }
+  const cuts = ps.wordWrap === false && segs.some((s) => s.k === 'text' && s.ea) && !segs.some((s) => s.k === 'text' && s.ea && s.ko)
   const out: MPara = {
     p,
     segs,
@@ -963,7 +1042,11 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     decimal: env.decimal,
     breakShort: env.breakShort,
     ulTrail: env.ulTrail,
-    tighten: env.tighten,
+    tighten: env.modern,
+    ...(env.strict ? { strict: true } : {}),
+    ...(gaps ? { gaps: after } : {}),
+    ...(cuts ? { cut: true } : {}),
+    ...(env.grid?.pitch && ps.snapToGrid !== false ? { grid: env.grid.pitch } : {}),
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
     ...(soft.size ? { soft } : {}),
@@ -1017,51 +1100,106 @@ function linkOf(href: string | undefined): string | undefined {
   return openHref(href)
 }
 
+interface LineHeight {
+  h: number
+  base: number
+  below?: number
+}
+
 /**
  * the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule (`below`: what of the
- * height the spacing adds under the text)
+ * height the spacing adds under the text). As in Word, each font asks for its ascent with its line gap above the baseline
+ * and its descent below it; a list's marker only for the first, and a multiple is of the height without the marker where
+ * the line has text beside it.
  */
-function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; base: number; below?: number } {
+function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): LineHeight {
   let asc = 0
   let desc = 0
-  let gap = 0
+  let marker = 0
+  /** whether anything but spaces and tabs stands on the line beside the marker */
+  let inked = false
   let obj = 0
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
+  const marked = { over: false, under: false }
+  let drawn = false
+  if (!empty && !exact) forEachSeg(m, from, to, (s) => void (drawn ||= s.k === 'obj' && !!s.drawn))
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
+      // (and the box around it, above and below; it is raised or lowered with its text)
+      const box = exact ? 0 : boxRoom(s.bdr)
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
+        inked = true
         if (s.text) {
           const rise = exact ? 0 : s.text.pos
-          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise)), Math.max(desc, s.text.desc - Math.min(0, rise)), Math.max(gap, s.text.gap)]
+          ;[asc, desc] = [Math.max(asc, s.text.asc + s.text.gap + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise))]
         }
+      } else if (drawn && !s.marker && !/[^ \t\n]/.test(s.text.slice(a, b))) {
+        // (beside a picture Word gives spaces and tabs no height: there is no text on such a line)
       } else if (b > a || s.text.length === 0) {
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
         const rise = exact ? 0 : (s.pos ?? 0)
-        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise))
-        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) - Math.min(0, rise))
-        gap = Math.max(gap, s.gap)
+        const up = s.asc + s.gap
+        // (a lowered marker asks for that much less)
+        if (s.marker) return void (marker = Math.max(marker, up + rise + box))
+        inked ||= /[^ \t\n\u2000-\u200b\u205f\u3000]/.test(s.text.slice(a, b))
+        asc = Math.max(asc, up + Math.max(0, rise + box))
+        desc = Math.max(desc, s.desc + Math.max(0, box - rise))
+        if (s.marks && !exact) s.marks.kind === 'underDot' ? (marked.under = true) : (marked.over = true)
       }
     })
   }
-  if (!asc && !desc) ({ asc, desc, gap } = m.empty)
-  const natural = asc + desc + gap
+  const text = !!asc || !!desc
+  const only = !!obj && !text
+  if (!text) [asc, desc] = [m.empty.asc + m.empty.gap, m.empty.desc]
+  const natural = asc + desc
+  const over = Math.max(0, marker - asc)
+  const high = natural + over
+  // a picture stands on the line of the text, which has room below it; with no text beside it, it is all of the line (Word)
+  if (drawn && !text) desc = 0
   const ps = m.p.ps
+  const done = (line: LineHeight) => (marked.over || marked.under ? withMarks(line, marked, Math.max(high - desc, obj), desc, natural) : line)
   const rule = ps.lineRule ?? 'auto'
   let h: number
-  if (!ps.line) h = Math.max(natural, obj + desc)
-  else if (rule === 'exact') h = ps.line * PX
-  else if (rule === 'atLeast') h = Math.max(ps.line * PX, natural, obj + desc)
+  if (m.grid && !exact) {
+    // (whole steps, the text in the middle; an object alone has no room below it for letters)
+    const top = only ? obj : Math.max(high - desc, obj)
+    const own = only ? obj : top + desc
+    const steps = Math.max(Math.ceil(own / m.grid - 0.001), rule === 'auto' ? (ps.line ?? 1) : 0) * m.grid
+    const h = Math.max(steps, rule === 'atLeast' ? (ps.line ?? 0) * PX : 0)
+    const below = (steps - own) / 2
+    return done({ h, base: h - below - (own - top), below })
+  }
+  if (!ps.line) h = Math.max(high, obj + desc)
+  // (a line of an exact height has its baseline at 4/5 of it, whatever is in it)
+  else if (rule === 'exact') return { h: ps.line * PX, base: ps.line * PX * 0.8 }
+  else if (rule === 'atLeast') h = Math.max(ps.line * PX, high, obj + desc)
   else {
-    h = Math.max(natural * ps.line, obj + desc)
+    // (what a multiple adds is of the text's height, and a line made higher by a picture has it as well)
+    if (drawn) h = Math.max(high, obj + desc) + natural * (ps.line - 1)
+    else h = Math.max(natural * ps.line + over * (inked ? 1 : ps.line), obj + desc)
     // a multiple of the text's height adds its space below the text (Word): the first line of a page stands at its top
-    const base = Math.max(natural - desc, obj)
-    if (ps.line > 1 && h - base - desc > 0.001) return { h, base, below: h - base - desc }
+    const base = Math.max(high - desc, obj)
+    if (ps.line > 1 && h - base - desc > 0.001) return done({ h, base, below: h - base - desc })
   }
   // else the text stands at the bottom of its line: what a height in points adds is above it, and what a multiple below 1
   // takes away as well
-  return { h, base: h - desc }
+  return done({ h, base: h - desc })
+}
+
+/**
+ * A line with emphasis marks: they have a quarter of the height of its text, over it or under it, whatever they stand at.
+ * Where the line has as much room more than its text needs (its spacing, the steps of the grid) the text only moves as
+ * far as they need it to; else the line is higher by all of it, off the grid too. Measured in Word. `top`, `desc`: what
+ * the line holds above and below the baseline; `text`: the height of its text.
+ */
+function withMarks({ h, base, below }: LineHeight, marked: { over: boolean; under: boolean }, top: number, desc: number, text: number): LineHeight {
+  const size = Math.min(text, h) / 4
+  const [over, under] = [marked.over ? size : 0, marked.under ? size : 0]
+  if (over + under > h - top - desc + 0.001) return { h: h + over + under, base: base + over, ...(below ? { below } : {}) }
+  const at = top + Math.max(over, base - top - under)
+  return { h, base: at, ...(below ? { below: Math.max(0, h - at - desc - under) } : {}) }
 }
 
 /** each seg's part of [from, to): `fn(seg, a, b)` (an object: a 0, b 1) */
@@ -1101,7 +1239,7 @@ export const pastRight = (ps: ParaStyle): number => (ps.bidi ? 0 : Math.max(0, -
  * zero takes its lines out past `width`: the room is that much wider (`pastRight`). `past`: how far past the width a tab
  * stop may be that text still stands at (the page's margin; none in a cell, a box, or a text column).
  */
-export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos, past = 0): Line[] {
+export function breakPara(m: MPara, width: number, room?: RoomAt, from?: Pos, past = 0): Line[] {
   const lines: Line[] = []
   const segs = m.segs
   const end: Pos = { s: segs.length, i: 0 }
@@ -1122,7 +1260,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
-    const r0 = room ? room(top, lineH0, first) : { x: 0, w: full, top }
+    const r0 = room ? room(top, lineH0, first, clearBefore(m, start)) : { x: 0, w: full, top }
     top = r0.top
     // the line's room inside the text margins and the indents (in a right-to-left paragraph the first line's indent is at the right)
     const rtl = !!m.p.ps.bidi
@@ -1163,11 +1301,36 @@ export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
     if (!ln.last || !startsLine(m, ln.from)) return ln
     // (a hanging indent is a stop too: see `tabStop`)
     if (pos <= ln.x + 0.01 || (!k && m.indFirst < 0 && ln.x < m.indL - 0.01 && pos > m.indL)) return ln
-    const gap = pos - ln.x - following(m, ln.from, true)
-    const free = ln.w - following(m, ln.from, false)
+    const gap = pos - ln.x - following(m, ln.from, true, true)
+    const free = ln.w - following(m, ln.from, false, true)
     const beside = ln.x + ln.w < width - m.padR - 0.01
     const by = gap > free && beside ? 0 : Math.min(gap, free)
     return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
+  })
+}
+
+/** the text wrapping break a line that begins at `at` comes after */
+function clearBefore(m: MPara, at: Pos): Clear | undefined {
+  for (let k = at.s; k >= 0; k--) {
+    const s = m.segs[k]
+    if (k === at.s && !at.i) continue
+    if (s?.k !== 'text') return undefined
+    if (s.text) return s.clears?.[k === at.s ? at.i - 1 : s.text.length - 1]
+  }
+  return undefined
+}
+
+/** `segs`, the text of a run whose line breaks are `clears`, with those where the lines after them say it */
+function cleared(clears: (Clear | null)[] | undefined, segs: TextSeg[]): TextSeg[] {
+  if (!clears) return segs
+  let n = 0
+  return segs.map((s) => {
+    const at: Record<number, Clear> = {}
+    for (let i = s.text.indexOf('\n'); i >= 0; i = s.text.indexOf('\n', i + 1)) {
+      const c = clears[n++]
+      if (c) at[i] = c
+    }
+    return Object.keys(at).length ? { ...s, clears: at } : s
   })
 }
 
@@ -1184,25 +1347,35 @@ function startsLine(m: MPara, at: Pos): boolean {
 }
 
 /** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */
-function following(m: MPara, at: Pos, decimal: boolean): number {
+function following(m: MPara, at: Pos, decimal: boolean, line?: boolean): number {
   let w = 0
   // (how many characters of it to go)
   let left = decimal ? decimalAt(textAfter(m, at), m.decimal) : -1
+  // (the box it begins in, whose start is before the tab; on a line of its own it is part of it)
+  let box = line ? undefined : m.segs[at.s]?.bdr
   for (let k = at.s; k < m.segs.length; k++) {
     const s = m.segs[k]
     if (s.k === 'obj') {
-      w += s.w
+      w += turnBox(box, (box = s.bdr)) + s.w
       continue
     }
     for (let i = k === at.s ? at.i : 0; i < s.text.length; i++) {
       const c = s.text[i]
-      if (c === '\t' || c === '\n' || c === '\r') return w
+      const ends = c === '\t' || c === '\n' || c === '\r'
+      if (ends && box && s.bdr && sameBorder(box, s.bdr)) return w + (c === '\t' ? 0 : boxRoom(box))
+      if (ends) return w + boxRoom(box)
       if (left-- === 0) return w
-      w += s.adv[i]
+      w += turnBox(box, (box = s.bdr)) + s.adv[i] + (m.gaps?.get(k)?.get(i) ?? 0)
     }
   }
-  return w
+  return w + boxRoom(box)
 }
+
+/** the room a box around text (w:bdr) takes on each of its sides: its line and the distance from the text (px) */
+const boxRoom = (b: Border | undefined): number => (b ? (b.w + (b.space ?? 0)) * PX : 0)
+
+/** the room between two pieces of text, the first in box `a` and the next in `b` (undefined: in none): none inside one box */
+const turnBox = (a: Border | undefined, b: Border | undefined): number => (a === b || (a && b && sameBorder(a, b)) ? 0 : boxRoom(a) + boxRoom(b))
 
 /** the text of what follows a tab up to the next tab, line break or the end */
 function textAfter(m: MPara, at: Pos): string {
@@ -1233,11 +1406,44 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 }
 
 /**
- * How much narrower the spaces of a justified line may get for one more word to go into it: in PDFs of Word measured for
- * LibreOffice (its bug 119908) a word that asks for 19.2 % is taken and one that asks for 20.5 % is not, in one measured
- * for us one of 16.3 % is and one of 30.2 % is not.
+ * How much narrower the spaces of a justified line may get for one more word to go into it, and how many times wider they
+ * would have to get without it (both as a share of their width) for that to be the better line. Read from 3,220 ends of
+ * lines in PDFs of Word (six fonts, 8 to 16 pt, columns of 2 to 16 cm): every one goes by these two.
  */
-const TIGHT = 0.2
+const TIGHT = 0.25
+const WIDER = 2
+/**
+ * and how much room is left at least, as a share of `more` of a `Break` (so its spaces would be half as wide again), where
+ * what would go into the line is only the part of a word before its soft hyphen (118 such ends of lines)
+ */
+const LOOSE = 1
+/**
+ * The same of a gap between East Asian and other text, and how much room an East Asian character takes (a share of its
+ * size; each character in a distributed paragraph): with all three, 3,650 of 3,674 full lines of Japanese and Chinese text
+ * end where those of Word do, and 21 of the others at a punctuation mark that Word makes narrower.
+ */
+const TIGHT_GAP = 0.5
+const WIDER_EAST = 0.0145
+
+/** where a line can end, and what is on it up to there */
+interface Opening {
+  pos: Pos
+  inked: number
+  tabs: number
+  hyphen?: TextSeg
+  marker?: boolean
+}
+
+/**
+ * the same with what its text needs of the line (see `fill`), by how much the spaces and gaps in that can get narrower at
+ * most (`less`), and how much room they and its East Asian characters take before one more word, asking for all of `less`,
+ * is better (`more`)
+ */
+interface Break extends Opening {
+  need: number
+  less: number
+  more: number
+}
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
@@ -1252,44 +1458,107 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
-  /** after the last break opportunity */
-  let brk: { pos: Pos; inked: number; tabs: number; hyphen?: TextSeg; marker?: boolean } | null = null
+  /** after the last break opportunity (`less`, `more`: of what is before its last character, as below) */
+  let brk = null as Break | null
   let any = false
   /** where the line ends: further out for the text at such a stop */
   let end = avail
-  /** the spaces since the last tab: what they can be made narrower by, for more text on the line */
-  const tighten = !!m.tighten && m.p.ps.align === 'justify'
-  let slack = 0
-  const tight = (inked: number) => (inked > avail + 0.01 && inked <= avail + slack + 0.01 ? { tight: true } : {})
+  /** where its spaces can be made narrower for one more word: `less` and `more` of a `Break`, of what is on it since the last tab */
+  const spread = m.p.ps.align === 'distribute'
+  const tighten = !!m.tighten && (spread || m.p.ps.align === 'justify')
+  const starts = (c: string) => !NO_START.has(c) && !(m.strict && SMALL.has(c))
+  const give = { less: 0, more: 0 }
+  /** the same up to the line's last text */
+  const held = { ...give }
+  /** `inked`, but with the end of the box only where the box ends there: what a line has to have room for */
+  let need = 0
+  const tooWide = (to = need) => held.less > 0 && end === avail && to > avail + 0.01
+  /** the last one that is not at a soft hyphen: a word that can be taken whole is not cut */
+  let whole = null as Break | null
+  /** the first ones after text that needs narrower spaces for its place: after a word, and at a soft hyphen in it */
+  let late = null as Break | null
+  let part = null as Break | null
+  const opportunity = (at: Opening, to = need) => {
+    const b = { ...at, ...held, need: to }
+    if (tooWide(to)) {
+      if (at.hyphen) part ??= b
+      else late ??= b
+      return
+    }
+    brk = b
+    if (!at.hyphen) whole = b
+    // (the hyphen alone was too wide: the letters after it are not)
+    part = null
+  }
+  /** the room left on a line that ends at `at`, as a share of what it can take */
+  const wider = (at: Break) => (avail - at.need) / at.more
+  /** whether text that needs `need` is better taken into the line, whose spaces give up to `less`, than left out of it */
+  const worth = (need: number, less: number, without: Break | null) => !without || wider(without) >= (need - avail) / less
+  const ended = (at: Break, tight = false) => ({ to: at.pos, next: skipSpaces(segs, at.pos), inked: tight ? at.need : at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen, ...(tight ? { tight } : {}) })
+  /** the line without the word that does not go into it, or with the part of it before a soft hyphen */
+  const without = () => (part && brk && (brk.hyphen || wider(brk) >= LOOSE) && worth(part.need, part.less, brk) ? ended(part, true) : brk && ended(brk))
+  /** the line with the word that ends at `late`, or without it */
+  const settled = (late: Break) => (worth(late.need, late.less, whole) ? null : without()) ?? ended(late, true)
+  /**
+   * The box around the text so far, and the room of its end, which is drawn wherever the line ends. A word at the end of
+   * the box needs that room; where the box goes on on the next line its end stands past the text, as a browser has it
+   */
+  let box: Border | undefined
+  let close = 0
+  const enter = (b: Border | undefined) => {
+    x += turnBox(box, b)
+    box = b
+    close = boxRoom(b)
+  }
+  /** whether the box ends with segment `k` */
+  const shuts = (k: number) => {
+    let n = k + 1
+    while (segs[n]?.k === 'text' && !(segs[n] as TextSeg).text) n++
+    return !!box && turnBox(box, segs[n]?.bdr) > 0
+  }
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
-      if (any && x + s.w > end + 0.01) {
-        const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
-        return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+      if (late) return settled(late)
+      const shut = turnBox(s.bdr, segs[k + 1]?.bdr) && boxRoom(s.bdr)
+      if (any && x + turnBox(box, s.bdr) + s.w + shut > end + 0.01) {
+        const at: Opening = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
+        return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
+      enter(s.bdr)
       x += s.w
-      inked = x
+      inked = x + close
+      need = x + shut
+      Object.assign(held, give)
       any = true
-      if (!s.text || !NO_START.has(nextChar(segs, k + 1))) brk = { pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length }
+      if (!s.text || starts(nextChar(segs, k + 1))) opportunity({ pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length })
       continue
     }
     const t = s.text
+    const between = m.gaps?.get(k)
+    /** a character a line ends beside: not in Korean words */
+    const ends = (cp: number, ch: string) => isCjk(cp) && (m.p.ps.wordWrap === false || !inWord(ch, s.ko))
     let ptabUsed = false
     for (let i = k === start.s ? start.i : 0; i < t.length; i++) {
       const c = t[i]
-      if (c === '\n' || c === '\r') return { to: { s: k, i }, next: { s: k, i: i + 1 }, inked, ...tight(inked), tabs: new Map(tabs), last: true }
+      if (c === '\n' || c === '\r') {
+        const short = tooWide() && !worth(need, held.less, whole) ? without() : null
+        if (short) return short
+        return { to: { s: k, i }, next: { s: k, i: i + 1 }, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
+      }
       // (inside a cluster: no break)
       if (i > 0 && !s.starts[i] && c !== '\t') {
         x += s.adv[i]
-        inked = x
+        inked = x + close
+        need += s.adv[i]
         continue
       }
+      if (box !== s.bdr) enter(s.bdr)
       if (c === '\t') {
         const ptab = !ptabUsed && s.ptab ? s.ptab : undefined
         ptabUsed = true
         // (only spaces after the last tab give way: text that is past the end for them ends the line before a tab)
-        if (brk && slack && end === avail && inked > avail + 0.01) return { to: brk.pos, next: brk.pos, inked: brk.inked, ...tight(brk.inked), tabs: new Map(tabs.slice(0, brk.tabs)), last: false, hyphen: brk.hyphen }
+        if (brk && tooWide()) return ended(brk)
         const pen = left + x
         const stop = tabStop(m, pen, first, avail, left, ptab)
         // (more than the spaces a full line ends with is past its end)
@@ -1305,57 +1574,76 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         if (past && end === avail) w = 0
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
-          const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
-          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+          const at: Opening = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
+          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
-        slack = 0
+        give.less = give.more = held.less = held.more = 0
         x += w
-        inked = x
+        inked = x + close
+        need = x
         any = true
-        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
       }
       const cp = t.codePointAt(i)!
       const w = s.adv[i]
       // (after the spaces a full line ends with, a direction mark is no text that needs a line)
-      if (!w && isHidden(cp)) continue
+      if (!w && isHidden(cp)) {
+        // (a zero-width space is where a line can end)
+        if (c === '\u200b' && any) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
+        continue
+      }
       if (isSpace(c)) {
         x += w
         any = true
-        if (tighten && c === ' ') slack += w * TIGHT
+        if (tighten && c === ' ') (give.less += w * TIGHT), (give.more += w * TIGHT * WIDER)
         const next = t[i + 1]
-        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        if (next === undefined || !isSpace(next)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
-      if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
-      // (ideographs are not set by the width of spaces)
-      const over = end === avail && !isCjk(cp) ? slack : 0
-      if (x + w > end + over + 0.01 && any) {
+      const alone = ends(cp, c)
+      if ((alone || m.cut) && any && starts(c) && !NO_END.has(prevChar(segs, k, i))) opportunity({ pos: { s: k, i }, inked, tabs: tabs.length })
+      if (late) return settled(late)
+      // (the gap after it counts also where it ends the line, and is not there)
+      const gap = between?.get(i) ?? 0
+      const less = give.less + (tighten ? gap * TIGHT_GAP : 0)
+      const over = end === avail ? Math.max(0.01, less) : 0.01
+      const shut = close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0
+      if (x + w + shut > end + over && any) {
+        if (part) return without()!
         const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
         const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
-        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
-      inked = x
+      inked = x + close
+      need = x + shut
+      held.less = less
+      held.more = give.more
       any = true
+      x += gap
+      give.less = less
+      if (tighten) give.more += gap * TIGHT_GAP * WIDER + (spread || (isCjk(cp) && !inWord(c, s.ko)) ? s.size * WIDER_EAST : 0)
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
-      if (soft && x + soft.w <= end + over + 0.01) {
+      if (soft && x + soft.w <= end + over) {
         const to = clusterEnd(s, i, t.length)
-        if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
+        if (soft.at.has(to)) opportunity({ pos: { s: k, i: to }, inked: inked + soft.w, tabs: tabs.length, hyphen: soft.hyphen }, x + soft.w)
       }
       // after hyphens and dashes, and after ideographs, a line can end
-      if ((c === '-' || c === '\u2010' || c === '\u2013' || c === '\u2014' || c === '/') && /\w/.test(prevChar(segs, k, i))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
-      else if (isCjk(cp) && !NO_END.has(c)) {
+      if (DASHES.has(c) && !WITH_DASH.has(t[i + 1] ?? nextChar(segs, k + 1))) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
+      else if (alone && !NO_END.has(c)) {
         const nx = t[i + 1] ?? nextChar(segs, k + 1)
-        if (!NO_START.has(nx)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        if (starts(nx)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
       }
     }
   }
   const to: Pos = { s: segs.length, i: 0 }
-  return { to, next: to, inked, ...tight(inked), tabs: new Map(tabs), last: true }
+  const short = tooWide() && !worth(need, held.less, whole) ? without() : null
+  if (short) return short
+  return { to, next: to, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
 }
 
 function prevChar(segs: PSeg[], k: number, i: number): string {
@@ -1415,19 +1703,29 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       }
   })
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
+  /** the line has more text after the character */
+  const before = (s: TextSeg, si: number, i: number) => cmp({ s: si, i: clusterEnd(s, i, s.text.length) }, inkEnd) < 0
   let spaces = 0
   // (a distributed paragraph stretches its last line too, as the viewer's `text-align-last: justify`)
   let wide = 0
-  if (ln.tight || align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
+  let gaps = 0
+  const full = ln.tight || align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))
+  if (full) {
     forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
-      if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++, (wide += s.adv[i])
+      if (s.k === 'text') for (let i = a; i < b; i++) if (stretchy(si, i)) {
+        if (s.text[i] === ' ') spaces++, (wide += s.adv[i])
+        if (ln.tight && before(s, si, i)) gaps += m.gaps?.get(si)?.get(i) ?? 0
+      }
     })
   }
-  const stretch = spaces ? extra / spaces : 0
-  /** by how much of its width each space is narrower */
+  const inner = (s: TextSeg, si: number, i: number) => stretchy(si, i) && before(s, si, i)
+  const shares = full && !ln.tight ? eastShares(m, ln, extra, align === 'distribute', inner) : undefined
+  const stretch = !shares && spaces ? extra / spaces : 0
+  /** by how much of its width each space is narrower, then each gap: the spaces give first, as they take first */
   const less = ln.tight && wide ? Math.min(TIGHT, (ln.inked - ln.w) / wide) : 0
+  const lessGap = ln.tight && gaps ? Math.max(0, ln.inked - ln.w - less * wide) / gaps : 0
   // (a line of a justified right-to-left paragraph that is not stretched begins at the right too)
-  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
+  let x = x0 + ln.x + (align === 'center' || shares === 'one' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
   // the line's runs in the order they are drawn: a right-to-left paragraph's from its end (its runs' own order kept)
   let parts: [PSeg, number, number, number][] = []
   forEachSeg(m, ln.from, ln.to, (s, a, b, si) => void parts.push([s, a, b, si]))
@@ -1467,15 +1765,28 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   /** the box being drawn around text (w:bdr): the parts beside each other that have the same are in one */
   let box: { b: Border; x: number; top: number; bottom: number } | undefined
   const close = (end: number) => {
-    if (box) out.push(...boxLines(box.b, box.x, end, box.top, box.bottom))
+    if (box) {
+      out.push(...boxLines(box.b, box.x, end, box.top, box.bottom))
+      x += boxRoom(box.b)
+    }
     box = undefined
+  }
+  /** what stands after a character besides its own width: a gap between East Asian and other text, and its share of a full line */
+  const extraAt = (s: TextSeg, si: number) => {
+    const gaps = m.gaps?.get(si)
+    if (!stretch && !less && !gaps && !shares) return () => 0
+    return (i: number) =>
+      (gaps?.has(i) && before(s, si, i) ? gaps.get(i)! * (stretchy(si, i) ? 1 - lessGap : 1) : 0) + (typeof shares === 'function' ? shares(s, si, i) : (stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0)
   }
   for (const [s, a, b, si] of parts) {
     const bdr = b > a ? s.bdr : undefined
     if (box && (s.k === 'obj' || b > a) && !(bdr && sameBorder(bdr, box.b))) close(x)
     if (bdr) {
       const { rise, asc, desc } = s.k === 'obj' ? s.text! : s
-      box ??= { b: bdr, x, top: Infinity, bottom: -Infinity }
+      if (!box) {
+        x += boxRoom(bdr)
+        box = { b: bdr, x, top: Infinity, bottom: -Infinity }
+      }
       box.top = Math.min(box.top, baseline - rise - asc)
       box.bottom = Math.max(box.bottom, baseline - rise + desc)
     }
@@ -1489,10 +1800,40 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       continue
     }
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
-    x = emit(out, s, a, b, x, baseline, (i) => ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0), ln, si, si < inkEnd.s || si < lastTab.s, trail)
+    x = emit(out, s, a, b, x, baseline, extraAt(s, si), ln, si, si < inkEnd.s || si < lastTab.s, trail)
     if (tags) Tagger.mark(tags, out, from, s)
   }
   close(x)
+}
+
+/**
+ * What the characters of a full line with East Asian text get of the room left on it, as `east-asian.ts` says it.
+ * `inner`: the character is after the line's last tab, and more of the line's text after it. Undefined: such a line has
+ * its spaces stretched, as one of Latin text ('one': it is distributed and has one character, which stands in the middle).
+ */
+function eastShares(m: MPara, ln: Line, extra: number, spread: boolean, inner: (s: TextSeg, si: number, i: number) => boolean): ((s: TextSeg, si: number, i: number) => number) | 'one' | undefined {
+  let [east, korean] = [false, false]
+  forEachSeg(m, ln.from, ln.to, (s, a, b) => {
+    if (s.k === 'text' && s.ea) for (let i = a; i < b && !korean; i++) if (isCjk(s.text.codePointAt(i)!)) inWord(s.text[i], false) ? (korean = true) : (east = true)
+  })
+  if (korean ? !spread : !east) return undefined
+  const gapOf = (si: number, i: number) => m.gaps?.get(si)?.get(i) ?? 0
+  const takes = (s: TextSeg, si: number, i: number) => !!s.starts[i] && inner(s, si, i) && (spread || s.text[i] === ' ' || gapOf(si, i) > 0 || isCjk(s.text.codePointAt(i)!))
+  let [n, spaces, gaps] = [0, 0, 0]
+  forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
+    if (s.k !== 'text') return
+    for (let i = a; i < b; i++) {
+      if (!takes(s, si, i)) continue
+      n++
+      if (s.text[i] === ' ') spaces += s.adv[i]
+      gaps += gapOf(si, i)
+    }
+  })
+  if (!n) return spread ? 'one' : undefined
+  const wider = spaces ? Math.min(0.5, extra / spaces) : 0
+  const grown = gaps ? Math.min(1, (extra - wider * spaces) / gaps) : 0
+  const each = Math.max(0, extra - wider * spaces - grown * gaps) / n
+  return (s, si, i) => (takes(s, si, i) ? each + (s.text[i] === ' ' ? wider * s.adv[i] : 0) + grown * gapOf(si, i) : 0)
 }
 
 /**
@@ -1541,7 +1882,7 @@ export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: nu
 
 const sameBorder = (a: Border, b: Border) => a === b || (a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
 
-/** the four lines around text from `l` to `r`, outside it: the text stands where it does without them */
+/** the four lines around text from `l` to `r`, outside it */
 function boxLines(b: Border, l: number, r: number, t: number, bottom: number): DrawItem[] {
   const d = ((b.space ?? 0) + b.w / 2) * PX
   const [x1, x2, y1, y2, half] = [l - d, r + d, t - d, bottom + d, (b.w * PX) / 2]

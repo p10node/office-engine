@@ -6,6 +6,7 @@
  * psobot/keynote-parser); attribute-table semantics follow LibreOffice's libetonyek.
  */
 import { FIT_LEAST, OoxmlPack, Part, WML_CT, WML_NS as NS, XML_HEAD } from '../ooxml'
+import { settingsXml } from '../legacy/word'
 import { escAttr, escText } from '../raw'
 import type { IworkPackage } from './iwa'
 import { imageData, Media } from './ooxml'
@@ -545,10 +546,13 @@ export class PagesConverter {
       '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar>' +
       `</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`
     const anchor = anchors(t)
+    // (a row's height has the margins of its cells, 6 pt, and its lines in it; in Word they come on top, see `leastHeight`)
+    const line = (r: number) => Math.max(0, ...look.h[r].map((s) => s?.width ?? 0))
+    const around = (r: number) => 6 + line(r) + (r === t.rows - 1 ? line(r + 1) : 0)
     for (let r = 0; r < t.rows; r++) {
       const header = r < t.headerRows
       const footer = !header && r >= t.rows - t.footerRows
-      x += `<w:tr><w:trPr><w:trHeight w:val="${tw(t.rowHeights[r])}" w:hRule="atLeast"/>${header ? '<w:tblHeader/>' : ''}</w:trPr>`
+      x += `<w:tr><w:trPr><w:trHeight w:val="${tw(Math.max(0, t.rowHeights[r] - around(r)))}" w:hRule="atLeast"/>${header ? '<w:tblHeader/>' : ''}</w:trPr>`
       for (let c = 0; c < t.cols; ) {
         const a = anchor[r][c]
         const src = a ? t.cells[a[0]][a[1]] : t.cells[r][c]
@@ -739,8 +743,10 @@ export class PagesConverter {
       '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
       `${styles}</w:styles>`
     docPart.rel('styles', 'styles.xml')
+    docPart.rel('settings', 'settings.xml')
     const pack = new OoxmlPack('word/document.xml', `${WML_CT}.document`)
     pack.add('word/styles.xml', stylesXml, `${WML_CT}.styles+xml`)
+    pack.add('word/settings.xml', settingsXml(NS, { defaultTab: 720 }), `${WML_CT}.settings+xml`)
     if (this.numXml.length) {
       docPart.rel('numbering', 'numbering.xml')
       pack.add('word/numbering.xml', `${XML_HEAD}<w:numbering ${NS}>${this.abstractNums.join('')}${this.numXml.join('')}</w:numbering>`, `${WML_CT}.numbering+xml`)

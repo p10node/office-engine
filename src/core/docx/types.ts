@@ -123,6 +123,13 @@ export interface ParaStyle {
   cap?: { margin?: boolean; space: number }
   outline?: number
   contextual?: boolean
+  /** false: its lines are not on the section's line grid (w:snapToGrid) */
+  snapToGrid?: boolean
+  /** false: Korean text is cut between any two syllables, not at its spaces only (w:wordWrap) */
+  wordWrap?: boolean
+  /** false: no gap between East Asian text and Latin letters (w:autoSpaceDE), or digits (w:autoSpaceDN) */
+  autoSpaceDE?: boolean
+  autoSpaceDN?: boolean
   /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
@@ -162,6 +169,9 @@ export const BLOCK_WRAPS: ReadonlySet<string> = new Set(['sdt', 'sdtContent', 'c
 /** what holds runs of a paragraph */
 export const RUN_WRAPS: ReadonlySet<string> = new Set(['hyperlink', 'ins', 'moveTo', 'del', 'moveFrom', 'smartTag', 'customXml', 'bdo', 'dir', 'sdt', 'sdtContent', 'fldSimple'])
 
+/** what of a text's look can be set on it (see `RunSet`) */
+export type StyleText = Pick<RunStyle, 'b' | 'i' | 'u' | 'strike' | 'caps' | 'smallCaps' | 'spacing' | 'color' | 'sz' | 'font' | 'hl' | 'va'>
+
 /**
  * Direct formatting changed by the user (written back as explicit run properties).
  * null: the run stops setting the property itself, the paragraph style decides.
@@ -171,6 +181,10 @@ export interface RunSet {
   i?: boolean | null
   u?: string | null
   strike?: boolean | null
+  caps?: boolean | null
+  smallCaps?: boolean | null
+  /** the space between the letters, pt */
+  spacing?: number | null
   /** 'auto': the automatic color, over a style's (null would leave the style's) */
   color?: string | null
   sz?: number | null
@@ -338,9 +352,10 @@ type InlineRun =
    * `diagram`: the shapes of a diagram (SmartArt), or a shape or group of the document that holds no text;
    * `rule`: a horizontal line across this share (0-1) of the text's width, `h` high, in this color.
    * `fc`: the run is a mark of a field whose result is text of its own, which of them it has: `b` begin, `s` separate,
-   * `e` end; `link`: with `s`, the link the field makes of its result (as `lk` of the text in it)
+   * `e` end; `link`: with `s`, the link the field makes of its result (as `lk` of the text in it).
+   * `idle`: a page or column break of a table cell, which breaks nothing there
    */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; arts?: { wm: WordArt; box: Box }[]; lk?: string; cm?: string[]; fc?: string; link?: string }
+  | { t: 'shape'; w: number; h: number; idle?: boolean; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; arts?: { wm: WordArt; box: Box }[]; lk?: string; cm?: string[]; fc?: string; link?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
@@ -350,8 +365,12 @@ type InlineRun =
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation.
    * `ruby`: the guide text over it (furigana, pinyin).
    * `form`: a check box or a drop-down list of a form, standing for all of its field
+   * `clears`: for each line break of the text, whether the next line begins below floating objects (a text wrapping break)
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; ruby?: { text: string; s: RunStyle }; form?: boolean; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; ruby?: { text: string; s: RunStyle }; form?: boolean; lk?: string; cm?: string[]; clears?: (Clear | null)[] }
+
+/** the side whose floating objects a text wrapping break goes below (w:clear) */
+export type Clear = 'all' | 'left' | 'right'
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -489,6 +508,10 @@ export interface SectExtra {
   endnotePr?: NotePr
   /** its lines are numbered in the margin (w:lnNumType) */
   lineNumbers?: LineNumbers
+  /** its lines stand on a grid (w:docGrid of a type): how far apart its lines are, pt (see `east-asian.ts`) */
+  grid?: number
+  /** how much wider each of its characters is by that grid, pt */
+  chars?: number
 }
 
 export interface LineNumbers {
@@ -522,6 +545,8 @@ export interface TexMath {
 
 export interface ListMarker {
   text: string
+  /** the glyph of a symbol font it is (a bullet of Symbol or Wingdings): `text` is what that shows as */
+  sym?: SymChar
   s: RunStyle
   /** marker followed by tab (default) */
   tab: boolean
@@ -550,6 +575,8 @@ export interface Paragraph {
    * so it takes no line (`markOnly`; set in the body only, and not where the file asks for a line: w:splitPgBreakAndParaMark)
    */
   mark?: boolean
+  /** a part after a break its paragraph begins with: the space above the paragraph is above this part */
+  leads?: boolean
   /** its mark and all its runs are hidden, as read: it takes no place (`goneParagraph`) */
   gone?: boolean
   /**
@@ -559,6 +586,8 @@ export interface Paragraph {
   end?: TrackMark
   /** paragraph id (editable paragraphs only); split parts share it */
   pid?: number
+  /** in the PDF layout: something hidden, left out of it, stands before this one, which begins a page or ends a section */
+  behind?: boolean
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */
   bm?: string[]
   /** for each of `bm`, the run of the paragraph it stands before (left out when all stand before the first) */
@@ -591,6 +620,8 @@ export interface Paragraph {
   orig?: Carried[]
   /** paragraph-level changes */
   pd?: ParaDirty
+  /** the change of its properties the file has (w:pPrChange): one that came with the join before it is decided with that */
+  past?: PriorLook
   /** changed since load */
   edited?: boolean
   /** render version (bumped to force DOM rebuild after IME composition) */
@@ -635,6 +666,20 @@ export interface ParaDirty {
    * not from the mark of the paragraph this one is made from
    */
   mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
+  /**
+   * The paragraph mark before it was deleted as a tracked change, so it already looks as it will once that is accepted:
+   * as the paragraph it is joined to. This is how it looked, for a reject; saved as a w:pPrChange. Null: the one of the
+   * file is accepted
+   */
+  was?: PriorLook | null
+  /** it starts from what the w:pPrChange of the file says its properties were (see `DocxDocument.changedPPr`) */
+  old?: true
+}
+
+/** How a paragraph looked before a tracked change (`from`, `pd`: what it is written from), and whose the change is */
+export interface PriorLook extends Pick<Paragraph, 'sid' | 'ps' | 'lst' | 'ilvl' | 'marker' | 'markSz' | 'markFont' | 'code' | 'pb'>, Pick<TrackMark, 'author' | 'date' | 'utc'> {
+  from: number
+  pd?: ParaDirty
 }
 
 export type SpecRun = SpecContent & Stands
@@ -862,6 +907,8 @@ export interface StyleSetResult {
   styles: StyleInfo[]
   /** see `DocxMeta.marks` */
   marks?: Record<string, string>
+  /** see `DocxMeta.looks` */
+  looks?: Record<string, StyleText>
   /** paragraph styles that look different now (the style and those based on it); empty when nothing changed */
   changed: string[]
   /** the look that puts the style back as it was */
@@ -907,8 +954,12 @@ export interface TableLook {
   own: Pick<TableRegion, 'borders' | 'mar'>
   /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
   gap?: number
+  /** neither it nor its style says an indent, not even one of 0: see `tableShift` */
+  noIndent?: boolean
   /** the marks (see marks.ts) its style says something of, on or off, for the text of some part of it, when it does */
   marks?: string
+  /** the document's default paragraph style, which its rows end with (see `Edges` of spacing.ts) */
+  plain?: string
 }
 
 /** what a cell says itself (w:tcPr), over its table's look */
@@ -971,6 +1022,12 @@ export interface TableFit {
   pt?: number
   pct?: number
   cols: number[]
+  /** the grid of the file counts where the table would not be much wider or narrower than that, or too narrow for its words (pt): see `fitIn` */
+  grid?: { least: number }
+  /** the width of the grid (pt): the table is as wide as that where it says about the same */
+  wide?: number
+  /** how much more than usual these two may differ, for the room between the cells (pt) */
+  room?: number
 }
 
 export interface Table {
@@ -992,14 +1049,14 @@ export interface Table {
   cols: number[]
   /** what names each column, as `TableRow.id` */
   ids?: number[]
-  /** the widths to go by instead of `cols`, where the grid of the file holds only placeholders (see `tableFit`) */
+  /** the widths to go by instead of `cols`, where the grid of the file is not as the table and its cells say (see `tableFit`, `saidFit`) */
   fit?: TableFit
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'
   indL?: number
   /**
-   * a right-to-left table (w:bidiVisual): its columns from the right, and all it says about left and right the other way
-   * round, `align` and `indL` too (see `shownCell`, `tableSide`)
+   * a right-to-left table (w:bidiVisual): its columns from the right, and what it says about left and right the other way
+   * round, `align` and `indL` too, but not the margins of its cells (see `shownCell`, `tableSide`)
    */
   bidi?: boolean
   /** it floats, text going round it (w:tblpPr): it stands where this says, and is anchored to the paragraph after it */
@@ -1084,6 +1141,8 @@ export interface DocxMeta {
   styles?: StyleInfo[]
   /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */
   marks?: Record<string, string>
+  /** how text looks that has nothing but a paragraph style, by the style's id; '': without one */
+  looks?: Record<string, StyleText>
   /** the style *List Paragraph* of the document, by its id: what Word gives an item and takes from it with its number */
   listPara?: string
   header?: Block[]
@@ -1114,8 +1173,22 @@ export interface DocxMeta {
   addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
-  /** the PDF makes the spaces of a justified line a little narrower for one more word, as Word does from 2013 on (compatibilityMode 15) */
-  tighten?: boolean
+  /** text columns that a continuous section break ends are not balanced (w:noColumnBalance) */
+  unbalanced?: boolean
+  /**
+   * laid out as Word does from 2013 on (compatibilityMode 15): the PDF makes the spaces of a justified line a little narrower
+   * for one more word, and what stands at the top of a page follows its rules (`dropsSpace`, `flatEnd`)
+   */
+  modern?: boolean
+  /**
+   * its tables stand as in Word 2010 and earlier (compatibilityMode below 15, or none said): the text of the first cell in
+   * line with the text around the table, its margin and line outside (see `tableReach`); absent: the line is in line
+   */
+  oldTables?: boolean
+  /** no line starts with a small kana or the sign of a long vowel (w:strictFirstAndLastChars) */
+  strict?: boolean
+  /** the lines in table cells are on the line grid too (w:adjustLineHeightInTable) */
+  gridCells?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DocComment } from '../src/core/comments'
+import { leastHeight, rowLines } from '../src/core/docx/table-look'
 import type { Block, DocxMeta, Inline, Paragraph, Table } from '../src/core/docx/types'
 import { convertFlatOdf, convertOdfZip } from '../src/core/legacy'
 import { OdfPackage } from '../src/core/legacy/odf/common'
@@ -510,7 +511,8 @@ describe('OpenDocument text → DOCX', () => {
     expect(t.align).toBe('center')
     expect(t.rows.length).toBe(5)
     expect(t.rows[0].header).toBe(true)
-    expect(t.rows[1].h).toBe(36)
+    // (36 pt with the line above it)
+    expect(t.rows[1].h).toBe(35.5)
     expect(t.rows[1].cells[0]).toMatchObject({ colSpan: 2, shd: '#ffcc00', vAlign: 'bottom' })
     expect(t.rows[1].cells[0].pad[3]).toBeCloseTo(7.2)
     expect(t.rows[1].cells[0].borders).toMatchObject({ r: 'none' })
@@ -524,6 +526,34 @@ describe('OpenDocument text → DOCX', () => {
     // two tables in a row stay two tables
     expect(tables.length).toBe(2)
     expect(cellText(tables[1], 0, 0)).toBe('second')
+  })
+
+  test('the least height of a row has its lines and the padding of its cells in it, but not in a file of Word', async () => {
+    const box = (pad: string, line: string) => `<style:table-cell-properties fo:padding="0pt" ${pad} ${line}/>`
+    const LINE = 'fo:border="3pt solid #000000"'
+    const auto =
+      style('R', 'table-row', '<style:table-row-properties style:min-row-height="40pt"/>') +
+      style('Low', 'table-row', '<style:table-row-properties style:min-row-height="8pt"/>') +
+      style('A', 'table-cell', box('fo:padding-top="2pt" fo:padding-bottom="7pt"', LINE)) +
+      style('B', 'table-cell', box('fo:padding-top="5pt" fo:padding-bottom="1pt"', LINE)) +
+      style('Two', 'table-cell', box('', 'fo:border="6pt double #000000" style:border-line-width="1pt 4pt 1pt"')) +
+      style('Foot', 'table-cell', box('', 'fo:border="none" fo:border-bottom="6pt solid #000000"')) +
+      style('Bare', 'table-cell', box('', 'fo:border="none"'))
+    const row = (rs: string, ...cells: string[]) => `<table:table-row table:style-name="${rs}">${cells.map((c) => (c ? `<table:table-cell table:style-name="${c.split(' ')[0]}" table:number-rows-spanned="${c.split(' ')[1] ?? 1}"><text:p>x</text:p></table:table-cell>` : '<table:covered-table-cell table:style-name="A"/>')).join('')}</table:table-row>`
+    const table = (...rows: string[]) => `<table:table><table:table-column table:number-columns-repeated="2"/>${rows.join('')}</table:table><text:p/>`
+    const body = table(row('R', 'A', 'B'), row('R', 'B', 'B'), row('R', 'A', 'A')) + table(row('R', 'Two', 'Bare'), row('R', 'Bare', 'Foot 2'), row('R', 'Bare', ''), row('R', 'Bare', 'Bare')) + table(row('Low', 'A', 'B'))
+    const high = async (generator: string) => {
+      const meta = `<?xml version="1.0" encoding="UTF-8"?><office:document-meta ${NS} xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.3"><office:meta><meta:generator>${generator}</meta:generator></office:meta></office:document-meta>`
+      const { tables } = await open(await odt({ auto, body, files: { 'meta.xml': new TextEncoder().encode(meta) } }))
+      // (the last row with the line below the table)
+      return tables.map((t) => t.rows.map((_, r) => {
+        const { lines } = rowLines(t)
+        return Math.round(leastHeight(t, r, lines[r] + (r === t.rows.length - 1 ? lines[r + 1] : 0)) * 7.5) / 10
+      }))
+    }
+    expect(await high('LibreOffice/24.2')).toEqual([[40, 40, 40], [40, 40, 40, 40], [0]])
+    const [[first, second], , low] = await high('MicrosoftOffice/15.0 MicrosoftWord')
+    expect([first, second, low]).toEqual([40 + 12 + 3, 40 + 6 + 3, [8 + 12 + 6]])
   })
 
   test('frames: inline and anchored pictures, text boxes, linked pictures', async () => {

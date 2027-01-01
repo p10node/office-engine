@@ -119,6 +119,10 @@ function weightRank(face: Face, want: number): number {
   return w > want ? w - want : 1000 + (want - w)
 }
 
+/** whether a file is declared for a character and has a glyph for it */
+const serves = (f: { font: Font; face: Face }, cp: number) => declaredFor(f.face, cp) && f.font.glyphOf(cp) !== 0
+const declaredFor = (face: Face, cp: number) => !face.ranges || face.ranges.some(([a, b]) => cp >= a && cp <= b)
+
 const STYLE_ORDER = { italic: ['italic', 'oblique', 'normal'], normal: ['normal', 'oblique', 'italic'] } as const
 
 export interface FontBookOptions {
@@ -221,6 +225,25 @@ export class FontBook {
   }
 
   /**
+   * The first of `families` whose files at this weight and style draw all of `texts` (characters with their marks, by
+   * themselves or composed). One family is asked after the other: a file is fetched only when those before it do not
+   * and it is declared for the characters.
+   */
+  async drawing(texts: readonly string[], families: readonly string[], weight: number, italic: boolean): Promise<string | undefined> {
+    for (const family of families) {
+      const all = this.families.get(family)
+      if (!all || !texts.every((t) => [...t].some((c) => all.some((f) => declaredFor(f, c.codePointAt(0)!))))) continue
+      const faces = await this.faces(`"${family.replace(/"/g, '')}"`, weight, italic)
+      const draws = (text: string) => [...text].every((c) => {
+        const cp = c.codePointAt(0)!
+        return isHidden(cp) || faces.some((f) => serves(f, cp) && (/\s/.test(c) || f.font.hasOutline(f.font.glyphOf(cp))))
+      })
+      if (faces.length && texts.every((t) => draws(t) || ([...t].length > 1 && draws(t.normalize('NFC'))))) return family
+    }
+    return undefined
+  }
+
+  /**
    * Measures `spec.text`. Each character is set in the first file of the font list that is declared for it and has a
    * glyph for it, as a browser falls back from font to font; `pieces` are the runs that came out of one file.
    */
@@ -254,7 +277,6 @@ export class FontBook {
       }
       from = to
     }
-    const serves = (f: (typeof faces)[number], cp: number) => (!f.face.ranges || f.face.ranges.some(([a, b]) => cp >= a && cp <= b)) && f.font.glyphOf(cp) !== 0
     for (let i = 0; i < text.length; ) {
       const cp = text.codePointAt(i)!
       // what is not drawn (a direction mark, the mark that asks for an emoji) needs no font: it stays with the text before

@@ -61,6 +61,12 @@ export const item = (text: string, ilvl = 0, pPr = '') => para(text, `<w:numPr><
 
 const LETTER = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
 
+/** the settings of a document laid out as Word lays it out in the mode `n`: 15 from 2013 on, 14 and below (and none said) before */
+export const mode = (n: number) => `<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="${n}"/></w:compat>`
+
+/** Word's own table style, which the files it writes have: with it a table that says no indent has one of 0 */
+export const NORMAL_TABLE = '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style>'
+
 /** a .docx holding `body` (paragraphs and tables) */
 export function bareDocx(body: string, parts: DocxParts = {}): Promise<Blob> {
   const defaults = `<w:docDefaults><w:rPrDefault><w:rPr>${parts.rPrDefault ?? '<w:sz w:val="22"/>'}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${parts.pPrDefault ?? ''}</w:pPr></w:pPrDefault></w:docDefaults>`

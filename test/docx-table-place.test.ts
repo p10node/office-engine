@@ -55,6 +55,20 @@ describe('a picture put into a table cell fits it (#756)', () => {
     d.close()
   })
 
+  test('a table as wide as the text, in a document of Word 2010: wider by its margins (#1620)', async () => {
+    const shared = `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell('a')}${cell('b')}</w:tr></w:tbl>`
+    const wide = async (old: boolean) => {
+      const d = await load(await bareDocx(shared + para('z')))
+      d.ed.oldTables = old
+      await d.ed.insertImages([picture()], caret('0.0.0.0'))
+      const [[w]] = widths(await d.xml())
+      d.close()
+      return w
+    }
+    expect(await wide(false)).toBeCloseTo(234 - 10.8, 0)
+    expect(await wide(true)).toBeCloseTo(234 + 5.4 - 10.8, 0)
+  })
+
   test('“fit” of a picture that is in a cell', async () => {
     const d = await load(await bareDocx(three + para('z')))
     await d.ed.insertImages([picture()], caret('0.0.0.0'))

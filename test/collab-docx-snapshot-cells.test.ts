@@ -220,12 +220,11 @@ describe('DOCX snapshots: cells of a table of the file', () => {
     await room(control, [(a) => opInsert(a.ed, sel('1.0.0.0', 5), '1'), (_, b) => opInsert(b.ed, sel('1.0.0.1', 4), '2'), (a) => opEnter(a.ed, sel('1.0.0.1', 5)), (a) => opInsert(a.ed, sel('1.0.0.3', 0), '3')])
   })
 
-  test('a paragraph of a cell that a page break cuts', async () => {
+  test('a paragraph of a cell with a page break in it, which cuts nothing there', async () => {
     const src = await bareDocx(para('One') + cell('<w:p><w:r><w:t>before</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>after</w:t></w:r></w:p>' + para('last')) + para('Two'))
-    const { copies } = await room(src, [(a) => opInsert(a.ed, sel('1.0.0.1', 5), '!')])
-    const pids = (copies[2].st.blocks[1] as Table).rows[0].cells[0].blocks.map((p) => (p as Paragraph).pid)
-    expect(pids).toHaveLength(3)
-    expect(pids[0]).toBe(pids[1])
+    const { copies } = await room(src, [(a) => opInsert(a.ed, sel('1.0.0.0', 12), '!')], [(_, c) => opInsert(c.ed, sel('1.0.0.0', 7), '?')])
+    const held = (copies[2].st.blocks[1] as Table).rows[0].cells[0].blocks as Paragraph[]
+    expect(held.map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : '|')).join(''))).toEqual(['before|?after!', 'last'])
   })
 
   test('one table typed in, one changed as a whole, one taken away', async () => {

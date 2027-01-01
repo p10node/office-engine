@@ -1,5 +1,5 @@
 /** SUBTOTAL and AGGREGATE: aggregates that leave out hidden rows, errors and one another. */
-import { A, INF, mean, median, place, total, variance, type Ev, type FnDef } from './fn'
+import { A, INF, lift, mean, median, place, total, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { num, RangeV, UnionV, whole, type Val } from './values'
 
@@ -108,6 +108,24 @@ function basic(code: number, xs: number[]): number {
   throw ERR.VALUE
 }
 
+/** the functions AGGREGATE numbers 14 to 19, which take a second argument */
+function ofArray(code: number, xs: number[], k: number): number {
+  switch (code) {
+    case 14:
+      return kth(xs, k, true)
+    case 15:
+      return kth(xs, k, false)
+    case 16:
+      return percentile(xs, k, false)
+    case 17:
+      return quartile(xs, k, false)
+    case 18:
+      return percentile(xs, k, true)
+    default:
+      return quartile(xs, k, true)
+  }
+}
+
 export const AGGREGATES: Record<string, FnDef> = {
   SUBTOTAL: A(2, INF, (a, ev) => {
     const raw = whole(ev.scalar(a[0]))
@@ -120,30 +138,19 @@ export const AGGREGATES: Record<string, FnDef> = {
     if (code === 2 || code === 3) return vals.length
     return basic(code, vals as number[])
   }),
-  AGGREGATE: A(3, INF, (a, ev) => {
+  AGGREGATE: A(3, INF, (a, ev, top) => {
     const code = whole(ev.scalar(a[0]))
     const opt = whole(ev.scalar(a[1]))
     if (code < 1 || code > 19 || opt < 0 || opt > 7) throw ERR.VALUE
     const skip: Skip = { hidden: opt === 1 || opt === 3 || opt === 5 || opt === 7, filtered: false, errors: opt === 2 || opt === 3 || opt === 6 || opt === 7, nested: opt <= 3 }
     if (code >= 14) {
-      // the array form: an array (or a range) and a second argument
+      // the array form: an array (or a range) and a second argument, a result for each where that is an array (the
+      // three largest: {1,2,3}). Of a range there, Excel takes the first cell, and that of its own row in a formula of
+      // the older language, in SUMPRODUCT too
       if (a.length !== 4) throw ERR.VALUE
       const xs = collect([a[2]], ev, skip, false, false) as number[]
-      const k = num(ev.scalar(a[3]))
-      switch (code) {
-        case 14:
-          return kth(xs, k, true)
-        case 15:
-          return kth(xs, k, false)
-        case 16:
-          return percentile(xs, k, false)
-        case 17:
-          return quartile(xs, k, false)
-        case 18:
-          return percentile(xs, k, true)
-        default:
-          return quartile(xs, k, true)
-      }
+      const k = !(a[3] instanceof RangeV) ? a[3] : top || ev.older() ? ev.scalar(a[3]) : ev.cell(a[3].sheet, a[3].r0, a[3].c0)
+      return lift(() => true, ([one]) => ofArray(code, xs, num(ev.scalar(one))))([k], ev, top)
     }
     const vals = collect(a.slice(2), ev, code === 2 ? { ...skip, errors: true } : skip, code === 3, true)
     if (code === 2 || code === 3) return vals.length
