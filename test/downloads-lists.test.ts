@@ -8,7 +8,7 @@ import { listPlaces } from '../src/core/docx/structure'
 import type { Block, ListMarker } from '../src/core/docx/types'
 import { unitsOfSource } from '../src/core/markdown/held'
 import { anchorBlock } from '../src/react/docx/anchors'
-import { docxToHtml, docxToMarkdown } from '../src/react/file/text'
+import { docxBodyHtml, docxToHtml, docxToMarkdown } from '../src/react/file/text'
 import { bareDocx, para, wordPart } from './docx-builder'
 import { closeAll, open } from './odt-check'
 
@@ -77,6 +77,40 @@ describe('how deep an item stands', () => {
     const flat: [string, number][] = [[`${DEC}<w:lvlText w:val="%1."/>`, 720], [`${DEC}<w:lvlText w:val="%2)"/>`, 1440]]
     const blocks = await doc(li('one') + li('two', 1, 0, by(1440)) + li('three') + para('x') + li('a', 2) + li('b', 2, 1) + li('c', 2), [flat, [[BUL, 1440], [BUL, 1800]]])
     expect(levels(blocks)).toEqual([1, 2, 1, '-', 2, 3, 2])
+  })
+})
+
+describe('a list with a level left out, as a web page and on the clipboard', () => {
+  /** a list of 1. a. i., of a. a. a. or of bullets */
+  const kinds = (...fmts: string[]) => fmts.map((fmt, l): [string, number] => [fmt === 'bullet' ? BUL : `<w:numFmt w:val="${fmt}"/><w:lvlText w:val="%${l + 1}."/>`, 720 * (l + 1)])
+  const MIXED = kinds('decimal', 'lowerLetter', 'lowerRoman')
+  const LETTERS = kinds('lowerLetter', 'lowerLetter', 'lowerLetter')
+  /** items at these levels (1 the top), "A", "B", … */
+  const items = (levels: number[]) => levels.map((l, i) => li(String.fromCharCode(65 + i), 1, l - 1)).join('')
+  const labels = (blocks: Block[]) => blocks.flatMap((b) => (b.t === 'p' && b.marker ? [b.marker.text] : []))
+  /** the tags of the lists, and the texts */
+  const tags = (html: string) => html.replace(/<(?!\/?(?:ol|ul|li)\b)[^>]*>|\n/g, '')
+
+  /** the lists are `html` in both; the page opened again has the numbers of the document */
+  async function written(at: number[], list: [string, number][], html: string) {
+    const blocks = await doc(items(at), [list])
+    expect(tags(docxBodyHtml(blocks))).toBe(html)
+    expect(tags(docxBodyHtml(blocks, undefined, 'clipboard'))).toBe(html)
+    const again = (await open(new Blob([docxToHtml(blocks)]), {}, 'a.html')).st.blocks
+    if (list[0][0] !== BUL) expect(labels(again)).toEqual(labels(blocks))
+    expect(levels(again)).toEqual(at)
+  }
+
+  test('no item ends that never began: the list between two levels has none', async () => {
+    await written([1, 3, 1], MIXED, '<ol><li>A<ol><ol type="i"><li>B</li></ol></ol></li><li>C</li></ol>')
+    await written([1, 3, 2, 1], MIXED, '<ol><li>A<ol><ol type="i"><li>B</li></ol></ol><ol type="a" start="2"><li>C</li></ol></li><li>D</li></ol>')
+    await written([1, 3, 2, 2, 1], kinds('bullet', 'bullet', 'bullet'), '<ul><li>A<ul><ul><li>B</li></ul><li>C</li><li>D</li></ul></li><li>E</li></ul>')
+    await written([3, 1], MIXED, '<ol><ol><ol type="i"><li>A</li></ol></ol><li value="2">B</li></ol>')
+  })
+
+  test('an item with a letter behind a deeper one has its letter, not a number', async () => {
+    await written([1, 3, 2, 2, 1], LETTERS, '<ol type="a"><li>A<ol><ol type="a"><li>B</li></ol></ol><ol type="a" start="2"><li>C</li><li>D</li></ol></li><li>E</li></ol>')
+    await written([3, 2, 1], LETTERS, '<ol><ol><ol type="a"><li>A</li></ol></ol><ol type="a" start="2"><li>B</li></ol></ol><ol type="a" start="2"><li>C</li></ol>')
   })
 })
 

@@ -1132,13 +1132,15 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   return `<${tag}${scope}${span}${dir ?? ''}${styleAttr([align, lines, fill].filter(Boolean).join(';'))}>${inner.join('')}</${tag}>`
 }
 
-/** an open list, an <li> open in it */
+/** an open list */
 interface OpenList {
   tag: 'ul' | 'ol'
   /** what makes it one list: its tag, its kind of number */
   key: string
   /** the number the next item would have by itself */
   next?: number
+  /** an <li> is open in it: in one opened only to stand between two levels (`<ol><ol><li>`) there is none */
+  item?: boolean
 }
 
 function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
@@ -1156,7 +1158,10 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
   // closing tags go on the line of the last item
   const lists: OpenList[] = []
   const closeTo = (n: number) => {
-    while (lists.length > n) out[out.length - 1] += `</li></${lists.pop()!.tag}>`
+    while (lists.length > n) {
+      const l = lists.pop()!
+      out[out.length - 1] += `${l.item ? '</li>' : ''}</${l.tag}>`
+    }
   }
   // bookmarks of paragraphs with nothing to show go to what comes next
   let pending = ''
@@ -1201,27 +1206,29 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
       const literal = !file && !list.bullet && list.n === undefined
       const tag = list.bullet || (literal && ctx.as !== 'clipboard') ? 'ul' : 'ol'
-      const key = tag + (literal ? ' none' : (list.type ?? ''))
+      const type = !list.type || list.type === '1' ? '' : ` type="${list.type}"`
+      const key = tag + (literal ? ' none' : type)
       const depth = list.depth + 1
       // a shallower item, or another kind of list at this depth: the deeper / other list ends
       closeTo(lists[depth - 1]?.key === key ? depth : depth - 1)
       lines()
       let value = ''
       const open = (first: boolean) => {
-        const type = !first || !list.type || list.type === '1' ? '' : ` type="${list.type}"`
         const start = !first || list.n === undefined || list.n === 1 ? '' : ` start="${list.n}"`
-        lists.push({ tag, key, ...(first && list.n !== undefined ? { next: list.n } : {}) })
-        out.push(`<${tag}${type}${start}${styleAttr(literal ? 'list-style-type:none' : '')}>`)
+        // (one that only stands between says no type: items with letters at its level are a list of their own)
+        lists.push({ tag, key: first || literal ? key : tag, ...(first && list.n !== undefined ? { next: list.n } : {}) })
+        out.push(`<${tag}${first ? type : ''}${start}${styleAttr(literal ? 'list-style-type:none' : '')}>`)
       }
       if (depth > lists.length) {
         // deeper: a list inside the open item
         while (lists.length < depth) open(lists.length === depth - 1)
       } else {
-        out[out.length - 1] += '</li>'
+        if (lists[depth - 1].item) out[out.length - 1] += '</li>'
         const next = lists[depth - 1].next
         // (a list opened only to stand between has no item yet: its first counts from 1)
         if (list.n !== undefined && (next ?? 1) !== list.n) value = ` value="${list.n}"`
       }
+      lists[depth - 1].item = true
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the
       // clipboard that is right, it is where the selection ends)
