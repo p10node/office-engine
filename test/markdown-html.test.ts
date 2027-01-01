@@ -264,11 +264,10 @@ describe('a save after an edit beside HTML', () => {
     ['a block joined to the paragraph before it', 'alpha\n\n<div>\nbeta\n</div>\n', join('beta'), 'alphabeta\n'],
     ['a paragraph joined to a block', '<div>\nbeta\n</div>\n\nalpha\n', join('alpha'), '<div>\nbetaalpha\n</div>\n'],
     ['one line of a block changed, the others untouched', '<div>\n  <b>bold</b> words<br>\n  <span id="q">more</span> here\n</div>\n', del('here', 0, 'here', 2), '<div>\n  <b>bold</b> words<br>\n  <span id="q">more</span> re\n</div>\n'],
-    // (the writer does not keep the break of the source in front of what is typed at a line's start)
     ['typed before the first element of a line of a block', '<p>\n  one<br>\n  <b>Name</b> of it\n</p>\n', (d) => {
       const [pa, o] = place(d, 'Name')
       opInsert(d.ed, sel(d, pa, o), 'Q')
-    }, '<p>\n  one<br>Q<b>Name</b> of it\n</p>\n'],
+    }, '<p>\n  one<br>\n  Q<b>Name</b> of it\n</p>\n'],
   ]
   EDITS.push(
     ['typed beside a rule of HTML: the rule stays as written', '<div>\n<p>x</p>\n<hr size="2" class="k">\n<p>y</p>\n</div>\n', (d) => opInsert(d.ed, sel(d, ...place(d, 'y', 1)), 'Q'), '<div>\n<p>x</p>\n<hr size="2" class="k">\n<p>yQ</p>\n</div>\n'],
@@ -584,10 +583,10 @@ test('a block of HTML that begins with a comment, joined to the paragraph before
 test('underlined text moved out of a block of HTML into a heading is said to lose its underline', async () => {
   const md = '# w3 w4\n\n<div>\n<b>w5</b> <u>w6</u> dd\n</div>\n'
   const out = await edited(md, (d) => {
-    const [a, b] = [place(d, 'w3'), place(d, 'w6')]
+    const [a, b] = [place(d, 'w4'), place(d, 'w6')]
     opDelete(d.ed, sel(d, a[0], a[1], b[0], b[1]))
   })
-  expect(out).toEqual({ text: '# w6 dd\n', lost: ['format'] })
+  expect(out).toEqual({ text: '# w3 w6 dd\n', lost: ['format'] })
 })
 
 test('a rule in a block of HTML: typed on, joined to what is beside it, deleted, made again with Enter', async () => {
@@ -600,7 +599,7 @@ test('a rule in a block of HTML: typed on, joined to what is beside it, deleted,
     ['Enter on it', [(d) => opEnter(d.ed, sel(d, '1', 0))], `<p>w0</p>\n<hr>\n<hr>\n${last}`],
     ['the text before it deleted, up to it', [(d) => opDelete(d.ed, sel(d, '0', 0, '1', 0))], `<hr>\n${last}`],
     ['and typed there', [(d) => opDelete(d.ed, sel(d, '0', 0, '1', 0)), (d) => type(d, '0')], `<p>Q</p>\n<hr>\n${last}`],
-    ['deleted, with some of the text behind it', [(d) => opDelete(d.ed, sel(d, '1', 0, '2', 1))], '<p>w0</p>\n<p>1</p>\n<hr>\n'],
+    ['deleted, with some of the text behind it', [(d) => opDelete(d.ed, sel(d, '1', 0, '2', 1))], '<p>w0</p>\n<p class="c">1</p>\n'],
     ['Backspace on it', [(d) => opBackspace(d.ed, sel(d, '1', 0))], `<p>w0</p>\n${last}`],
     ['Backspace behind it', [(d) => opBackspace(d.ed, sel(d, '2', 0))], `<p>w0</p>\n${last}`],
     ['deleted up to an empty line behind it', [(d) => opEnter(d.ed, sel(d, '2', 0)), (d) => opDelete(d.ed, sel(d, '1', 0, '2', 0))], `<p>w0</p>\n<p class="c"><br></p>\n${last}`],

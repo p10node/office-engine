@@ -97,3 +97,44 @@ test('a table whose grid holds placeholders is as wide as it says, and gets a gr
   expect(Math.abs(now[0] + now[1] + now[2] - 1)).toBeLessThan(0.02)
   expect(v.errors).toEqual([])
 })
+
+test('a table with a grid of other widths than it and its cells say goes by what they say, and a dragged edge is in the file (#1621)', async () => {
+  const td = (text: string, w = '', more = '') => `<w:tc><w:tcPr>${w && `<w:tcW w:w="${w}" w:type="dxa"/>`}</w:tcPr>${more}${para(text)}</w:tc>`
+  const tbl = (pr: string, grid: number[], ...cells: string[]) => `<w:tbl><w:tblPr>${pr}</w:tblPr><w:tblGrid>${grid.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid><w:tr>${cells.join('')}</w:tr></w:tbl>`
+  const half = '<w:tblW w:w="2500" w:type="pct"/>'
+  const body =
+    para('before') +
+    tbl(half, [4680, 4680], td('A'), td('B')) + para('') +
+    tbl('<w:tblW w:w="9360" w:type="dxa"/><w:tblLayout w:type="fixed"/>', [3120, 3120, 3120], td('C', '1560'), td('D', '6240'), td('E', '1560')) + para('') +
+    // (as wide as the text, and the margins of its cells more: as Word had it until 2013)
+    tbl('<w:tblW w:w="5000" w:type="pct"/>', [4788, 4788], td('F'), td('G')) + para('') +
+    tbl('', [9360], td('H', '', tbl(half, [4572, 4572], td('I'), td('J'))))
+  const open = async (bytes: Uint8Array | ArrayBuffer) => {
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(bytes as ArrayBuffer).toString('base64')}`, name: 'case.docx', editable: true, onSave: true })
+    await v.page.locator('.de-page td').first().waitFor()
+    return v
+  }
+  /** the widths (pt) of the cells with these letters alone */
+  const widths = (v: Viewer, letters: string) =>
+    v.page.evaluate((letters) => {
+      const k = 468 / document.querySelector('.de-page .de-p')!.getBoundingClientRect().width
+      return [...letters].map((c) => Math.round([...document.querySelectorAll('.de-page td')].find((td) => td.textContent!.trim() === c)!.getBoundingClientRect().width * k))
+    }, letters)
+  const near = (got: number[], want: number[]) => got.forEach((w, i) => expect(Math.abs(w - want[i]), `${got} for ${want}`).toBeLessThan(2))
+  const v = await open(await (await bareDocx(body)).arrayBuffer())
+  near(await widths(v, 'ABCDEFG'), [117, 117, 78, 312, 78, 239, 239])
+  near(await widths(v, 'IJ'), [114, 114])
+
+  // the edge at the end of the first table, a tenth of the text to the right
+  const box = (await v.page.locator('.de-col-resize').nth(1).boundingBox())!
+  const text = (await v.page.locator('.de-page .de-p').first().boundingBox())!.width
+  await v.page.mouse.move(box.x + box.width / 2, box.y + 5)
+  await v.page.mouse.down()
+  await v.page.mouse.move(box.x + box.width / 2 + text / 10, box.y + 5, { steps: 6 })
+  await v.page.mouse.up()
+  await v.page.waitForTimeout(200)
+  near(await widths(v, 'ABCDEFG'), [117, 164, 78, 312, 78, 239, 239])
+  const again = await open((await v.save()).bytes)
+  near(await widths(again, 'ABCDEFG'), [117, 164, 78, 312, 78, 239, 239])
+  expect([...v.errors, ...again.errors]).toEqual([])
+})

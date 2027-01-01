@@ -486,8 +486,53 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs
+ *   are one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
+ *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
+ *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds
+ *   how it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or
+ *   to none (`RunSet`). A copy of before writes neither. A page break or a column break in a table cell of a document
+ *   is a character of its paragraph. It was none, and cut the paragraph in two: the places behind it in the operations
+ *   on that cell, and its paragraphs, are others. And the empty paragraph that ends a section has no list number and is
+ *   not counted. The data validations and conditional formats of whole columns or rows that a file writes without their
+ *   corners (`B:B`, `3:3`) are read, and follow their cells: a copy of before holds the workbook without the
+ *   validations, and leaves both where they were (each copy reads the upload itself). A PlantUML mind map or work
+ *   breakdown written as a Markdown list is drawn with its levels, where every box hung under the first (each copy
+ *   reads the upload itself, and the picture is part of the document that copies compare). More forms of a date in a
+ *   Mermaid Gantt chart are read (`hh:mm A`, `Do`, `Q`, a single `m` or `s`, a year before 100): its tasks are at their
+ *   dates, where each stood after the one before. A start or an end that cannot be read is named under the drawing
+ *   (each copy reads the upload itself, and the picture is part of the document that copies compare). A chart whose
+ *   dates are far apart now, with days left out, may be too large to draw: see `DRAWN_REV`. AGGREGATE 14 to 19 give a
+ *   result for each rank of an array (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with them: a copy of before has
+ *   the first one alone. A formula with IFERROR or IFNA around a constant list is saved as one that works on arrays.
+ *   DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of before
+ *   counts them (#NUM!), and gives an empty field as 0. TIME with an hour, minute or second above 32767 (or below
+ *   -32768) is #NUM!, as in Excel. A copy of before gives a time. One past 24 hours has other last digits. A column
+ *   deleted from a table that a query fills goes into the list of deleted fields of the query
+ *   (`queryTableDeletedFields`): the saved file of a copy of before has no such list. A copy of a shape, and a shape
+ *   put in, are over all others of the slide (before the slide's extension list); a shape that grows to its text gets
+ *   the size that takes after a format of the shape (operation `fit`, a part of the step before it) and with a new
+ *   width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every copy keeps the shape
+ *   and the way from its corner, and no new shape gets the id of a shape a comment goes with. A Visio drawing whose
+ *   text has a double line through it is converted with both lines, where it had one (each copy converts the upload
+ *   itself). Another layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of
+ *   before leaves it where it stands, and crops no picture that has a frame of its own. MATCH, XMATCH, VLOOKUP,
+ *   HLOOKUP, LOOKUP and XLOOKUP take two numbers for equal only when they are the same one to the last binary digit, as
+ *   Excel does: 0.1+0.2 is not found among 0.1, 0.2, 0.3. A copy of before finds it. So that they find what was typed,
+ *   7.2% typed or read from text is 0.072 (it was 0.07200000000000001), a day with its time is the sum of both, and
+ *   MROUND, FLOOR and CEILING (.MATH, .PRECISE, ISO.) give the multiple with all its digits. A series of days with a
+ *   time, and the dates and times of an .ods and a .numbers file, have all their digits too: the cells of a copy of
+ *   before hold other last digits, and its digest of such an opened file is another. Where rows are inserted or deleted
+ *   so that the cells of a conditional format or a validation read on in more ways than one, the formula is that of the
+ *   most of them: a copy of before takes the one of the first cell. A cell of an `.ods` file whose formula is none of
+ *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
+ *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
+ *   the upload itself)
+ * - 166: a table of HTML in a Markdown file that goes on over blank lines, as one with Markdown in its cells does, is one
+ *   table: a copy of before has an empty table there, and what the cells hold below it. Another document, so older
+ *   operations do not apply to the document of such a file: see `MARKDOWN_CELLS_REV`
  */
-export const OPS_REV = 164
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -511,12 +556,15 @@ export const MARKDOWN_ITEM_REV = 162
 /** the same for a Markdown file that begins with a rule (`OpenResult.firstRule`): the text down to the next rule is of the document since */
 export const MARKDOWN_RULE_REV = 164
 
+/** the same for one with a table of HTML that goes on over blank lines (`OpenResult.readCells`) */
+export const MARKDOWN_CELLS_REV = 166
+
 /**
  * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 165
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
@@ -537,7 +585,7 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; readCells?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
   const from = info?.imported
   return Math.max(
     info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
@@ -546,6 +594,7 @@ export const needsRev = (info: { imported?: string; kind?: string; readAnew?: bo
     info?.readHtml ? MARKDOWN_HTML_REV : 0,
     info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
     info?.firstRule ? MARKDOWN_RULE_REV : 0,
+    info?.readCells ? MARKDOWN_CELLS_REV : 0,
     from === 'markdown' ? MARKDOWN_REV : 0,
     from === 'graphviz' ? DIAGRAM_REV : 0,
     from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,

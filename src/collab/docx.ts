@@ -31,7 +31,7 @@ import { notElsewhere } from '../react/docx/tables'
 import { wholeBlocks, wholeParas, type Part } from '../react/docx/whole'
 import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, stable, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
-import type { Adapter, ApplyResult } from './session'
+import type { Adapter, ApplyResult, Resting } from './session'
 import { applyComment, isCommentUndo, type CommentOp } from './comments'
 import { withReviews, type ReviewOp } from './docx-moves'
 import { checkScope, scopePast, type ReviewScope } from './docx-scope'
@@ -1310,7 +1310,7 @@ export class DocxCollab implements Adapter<DocxOp> {
    * All the worker is waited for is done here: the ops are then made, and those of ours not sequenced yet taken back and
    * put back, in one go. (A key pressed in the middle of that was an edit of a document nobody else had.)
    */
-  async prepare(ops: DocxOp[], later: DocxOp[]) {
+  async prepare(ops: DocxOp[], later: DocxOp[], resting: Resting = async (p) => p) {
     // (what a review did is written here when it is applied, never taken as sent)
     for (const op of ops)
       if (op?.t === 'review') {
@@ -1319,7 +1319,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       }
     await this.inTurn(() => this.runCalls(ops, later))
     // never rebuild paragraphs under an active IME composition
-    while (this.host?.editor.input.isComposing) await new Promise((r) => setTimeout(r, 50))
+    while (this.host?.editor.input.isComposing) await resting(new Promise((r) => setTimeout(r, 50)))
     // (the caret is remembered when the first of them is made: what else the session waits for may go on, and typing with it)
   }
 

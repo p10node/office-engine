@@ -233,9 +233,8 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
   if (!day || !time || time.serial >= 1 || !/y/.test(day.fmt) || (ctx.year === 0 && /[ap]/i.test(m[2]))) return undefined
   const [hm, ampm] = [time.fmt.replace(' AM/PM', ''), time.fmt.endsWith('AM/PM')]
   const local = s !== NONE && ctx.year !== 0 && day.fmt === s.short
-  // (counted in milliseconds from the day: the same serial, to the last bit, as was always stored for one)
-  const epoch = 25569 - (ctx.date1904 ? 1462 : 0)
-  const serial = ((day.serial - epoch) * 86400000 + Math.round(time.serial * 86400) * 1000) / 86400000 + epoch
+  // (the day and the part of it, as Excel adds them up: a lookup compares to the last bit)
+  const serial = day.serial + Math.round(time.serial * 86400) / 86400
   return { serial, fmt: `${day.fmt} ${local ? hm : 'h' + hm}${ampm ? ' AM/PM' : ''}` }
 }
 

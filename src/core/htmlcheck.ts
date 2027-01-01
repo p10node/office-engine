@@ -91,8 +91,8 @@ interface Said {
   p: Paragraph
 }
 
-/** the paragraphs in reading order, those of table cells with their cell */
-function paragraphs(blocks: Block[]): Said[] {
+/** the paragraphs in reading order, those of table cells with their cell; `each`: those of a cell that look alike too */
+function paragraphs(blocks: Block[], each = false): Said[] {
   const out: Said[] = []
   // (a paragraph of a table is one of its cell: the row, the cell and what it spans)
   const walk = (bs: Block[], cell = '') => {
@@ -105,7 +105,7 @@ function paragraphs(blocks: Block[]): Said[] {
         const head = x.said.slice(0, cell.length + (x.head ?? 0))
         // (a cell's paragraphs that look alike are written as its lines, and read as one paragraph with line breaks: the
         // page shows the same)
-        if (cell && x.said && last && last.p.pid !== b.pid && last.said.slice(0, cell.length + (last.head ?? 0)) === head) last.said += `\n{}${x.said.slice(head.length)}`
+        if (!each && cell && x.said && last && last.p.pid !== b.pid && last.said.slice(0, cell.length + (last.head ?? 0)) === head) last.said += `\n{}${x.said.slice(head.length)}`
         else
         // (the parts of a paragraph on two pages share its id)
         if (last && b.pid !== undefined && last.p.pid === b.pid) last.said += x.said.slice(x.said.lastIndexOf('|') + 1)
@@ -138,8 +138,8 @@ export function plainer(edited: Block[], reopened: Block[]): Paragraph[] {
     }
     return out
   }
-  const want = paragraphs(edited).map((x) => x.p)
-  const have = paragraphs(reopened).map((x) => x.p)
+  const want = paragraphs(edited, true).map((x) => x.p)
+  const have = paragraphs(reopened, true).map((x) => x.p)
   const m = matchItems(have.map(words), want.map(words))
   return want.filter((p, k) => m[k] >= 0 && looks(p) !== looks(have[m[k]]))
 }

@@ -181,6 +181,12 @@ export function resizeBox(b: Box, handle: Handle, dx: number, dy: number, keep: 
   return out
 }
 
+/**
+ * `b` as it is seen in a mirror: a shape is flipped first and turned after that, so what is turned one way is turned as
+ * far the other way (PowerPoint saves 270° for 90°). A group too: what it holds goes with it.
+ */
+export const flipBox = (b: Box, side: 'flipH' | 'flipV'): Box => ({ ...b, [side]: !b[side], ...(b.rot ? { rot: (360 - (b.rot % 360)) % 360 } : {}) })
+
 /** `b` turned on by `by` degrees, in whole degrees, or in steps of `step` of them */
 export function turnBox(b: Box, by: number, step = 1): Box {
   const rot = (Math.round(((b.rot ?? 0) + by) / step) * step) % 360

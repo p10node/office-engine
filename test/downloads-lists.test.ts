@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { listPlaces } from '../src/core/docx/structure'
 import type { Block, ListMarker } from '../src/core/docx/types'
 import { unitsOfSource } from '../src/core/markdown/held'
-import { anchorBlock } from '../src/react/docx/anchors'
+import { anchorPlace } from '../src/react/docx/anchors'
 import { docxToHtml, docxToMarkdown } from '../src/react/file/text'
 import { bareDocx, para, wordPart } from './docx-builder'
 import { closeAll, open } from './odt-check'
@@ -125,7 +125,7 @@ describe('links to places in the document, in Markdown', () => {
     expect(links).toEqual(['[There](#how-to-get-there)', '[Costs](#costs)', '[Costs again](#costs-1)', '[Terms](#1-terms--größe)', '[After it](#last-one)', 'table', '[gone](#nowhere)', 'up'])
     // the file opened here: each of them goes to its heading
     const again = (await open(new Blob([md]), {}, 'a.md')).st
-    const goes = links.flatMap((l) => (/#([^)]*)/.exec(l) ? [anchorBlock(again.blocks, /#([^)]*)/.exec(l)![1])] : []))
+    const goes = links.flatMap((l) => (/#([^)]*)/.exec(l) ? [Number(anchorPlace(again.blocks, /#([^)]*)/.exec(l)![1]) ?? -1)] : []))
     const text = (i: number) => (again.blocks[i] as unknown as { runs: { text: string }[] } | undefined)?.runs.map((r) => r.text).join('')
     expect(goes.map((i) => text(i))).toEqual(['How to get there?', 'Costs', 'Costs', '1. Terms & Größe', 'Last one', undefined])
     expect(goes[1]).toBeLessThan(goes[2])

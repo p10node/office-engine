@@ -14,8 +14,16 @@ const has = (b: Block, name: string): boolean =>
 /** the name GitHub and this viewer give a heading by its words */
 export const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '').replace(/ /g, '-')
 
-/** index of the block of `blocks` that `name` (without its `#`) is in, or -1 */
-export function anchorBlock(blocks: Block[], name: string): number {
+/** the headings of `blocks` with the paths of their paragraphs, those in the cells of its tables too */
+export const headingsIn = (blocks: Block[], at = ''): { pa: string; p: Paragraph }[] =>
+  blocks.flatMap((b, i) => {
+    if (b.t === 'p') return b.ps.outline === undefined ? [] : [{ pa: `${at}${i}`, p: b }]
+    // (a table in a cell is not written in: no path leads there)
+    return b.t === 'tbl' && !at ? b.rows.flatMap((r, y) => r.cells.flatMap((c, x) => headingsIn(c.blocks, `${i}.${y}.${x}.`))) : []
+  })
+
+/** the path of the paragraph `name` (without its `#`) leads to, or only of the table a bookmark is in; undefined: nowhere */
+export function anchorPlace(blocks: Block[], name: string): string | undefined {
   let decoded = name
   try {
     decoded = decodeURIComponent(name)
@@ -24,15 +32,14 @@ export function anchorBlock(blocks: Block[], name: string): number {
   }
   // (Word takes bookmark names without their case; `_top` is its name for the start of the document)
   const want = decoded.toLowerCase()
-  if (want === '_top') return blocks.length ? 0 : -1
+  if (want === '_top') return blocks.length ? '0' : undefined
   const bm = blocks.findIndex((b) => has(b, want))
-  if (bm >= 0) return bm
+  if (bm >= 0) return String(bm)
   const seen = new Map<string, number>()
-  return blocks.findIndex((b) => {
-    if (b.t !== 'p' || b.ps.outline === undefined) return false
-    const s = slug(shownText(b))
+  return headingsIn(blocks).find(({ p }) => {
+    const s = slug(shownText(p))
     const n = seen.get(s) ?? 0
     seen.set(s, n + 1)
     return (n ? `${s}-${n}` : s) === want
-  })
+  })?.pa
 }

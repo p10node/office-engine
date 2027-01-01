@@ -172,6 +172,8 @@ export interface OpenResult {
   firstRule?: true
   /** a Markdown or HTML file with a block of Mermaid or PlantUML, drawn or not (see `DRAWN_REV`) */
   umlBlocks?: true
+  /** a Markdown file with a table of HTML that goes on over blank lines, as one with Markdown in its cells does (see `MARKDOWN_CELLS_REV`) */
+  readCells?: true
   /**
    * A CSV / TSV file with columns read as dates: 'file' where the file itself says how, 'order' where
    * `OpenParams.dateOrder` decided for one of them (see `DATES_REV`)

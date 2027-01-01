@@ -23,7 +23,7 @@ import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
 import { acrossOf, flowOf, spacedAbove, STACKED_GAP, uprightBox } from './direction'
-import { firstIndent, firstLead, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { firstIndent, firstLead, frameOfText, heightFor, lineFits, spaceAbove, spaceBelow, wordEnds, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -277,7 +277,9 @@ class SlideDrawer {
     if (fill.t === 'img') {
       const file = await this.image(fill.target)
       if (!file) return []
-      const image = fill.fx ? await this.recolored(file, fill.fx) : file
+      let image = fill.fx ? await this.recolored(file, fill.fx) : file
+      // (a JPEG made gray alone: nothing is laid over a fill, see `picture`)
+      if (fill.fx?.gray && image === file && file.type === 'image/jpeg') image = { ...file, recolor: { gray: true, levels: [] }, ...(file.key ? { key: `${file.key}\ngray` } : {}) }
       const tiles = fill.tile ? this.tiles(image, fill.tiling, clip, box) : null
       const at = fill.at ?? [0, 0, 1, 1]
       const item: DrawItem = { t: 'group', clip, ...(rule ? { clipRule: rule } : {}), items: tiles ?? [await this.picItem(image, box.x + at[0] * box.w, box.y + at[1] * box.h, at[2] * box.w, at[3] * box.h)] }
@@ -492,7 +494,7 @@ class SlideDrawer {
     return effects?.glow ? { c: effects.glow.c, blur: 2 * effects.glow.r, dx: 0, dy: 0 } : null
   }
 
-  /** the picture's pixels changed as the viewer's filter changes them: a PNG or GIF can be unpacked to do it */
+  /** the picture in the colors the viewer's filter gives it: the pixels of a PNG or GIF are changed, a JPEG says them */
   private recolored(image: ImageData, fx: PicFx): Promise<ImageData> {
     const steps = pictureSteps(fx)
     if (!steps) return Promise.resolve(image)
@@ -501,8 +503,8 @@ class SlideDrawer {
     let p = key ? this.share.painted.get(key) : undefined
     if (!p) {
       p = recolorImage(image, steps, key).then((out) => {
-        // (a gray JPEG is made so by what is drawn over it)
-        if (out === image && !(image.type === 'image/jpeg' && fx.gray && !fx.duotone && fx.biLevel === undefined && !fx.lum && !fx.change)) this.warnOnce('A recolored picture that is not a PNG or GIF is drawn in its own colors in a PDF')
+        if (out === image && image.type !== 'image/jpeg') this.warnOnce('A recolored picture that is not a PNG, GIF or JPEG is drawn in its own colors in a PDF')
+        else if (image.type === 'image/jpeg' && steps.change) this.warnOnce('A color of a JPEG picture that is made transparent or another one is drawn as it is in a PDF')
         return out
       })
       if (key) this.share.painted.set(key, p)
@@ -526,10 +528,7 @@ class SlideDrawer {
         // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
         if (cell.hidden || !t || t.vert) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
-        const paras = await this.paras(t)
-        // (the space after the last paragraph of a cell takes no room)
-        if (paras.length) paras[paras.length - 1].after = 0
-        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) }))
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, await this.paras(t), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) }))
       }
     }
     const heights = rowHeights(rows, (ri, ci) => {
@@ -659,11 +658,11 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
+    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i, t))
     return out
   }
 
-  private async para(p: TextBody['paras'][number], i: number): Promise<ParaSpec> {
+  private async para(p: TextBody['paras'][number], i: number, t: TextBody): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
     const style = (r: Omit<TRun, 'text'>): RunStyle => ({
       // (a symbol font after the text's own: for the pictures that have no Unicode character)
@@ -681,6 +680,7 @@ class SlideDrawer {
       ...(r.u && r.uStyle ? ((x) => ({ ...(x.style === 'solid' ? {} : { underlineStyle: x.style }), ...(x.heavy ? { underlineHeavy: true } : {}) }))(underlineOf(r.uStyle)) : {}),
       ...(r.spc ? { spacing: r.spc * PT } : {}),
       ...(r.strike ? { strike: true } : {}),
+      ...(r.dstrike ? { strikeDouble: true } : {}),
       ...(r.baseline ? { baseline: r.baseline } : {}),
       ...(r.caps ? { caps: true } : {}),
       ...(openHref(r.href) ? { href: openHref(r.href)! } : {}),
@@ -736,16 +736,16 @@ class SlideDrawer {
       // (PowerPoint's stops are counted from the text box's left, a tab without them goes to the next inch)
       tabDef: p.tabDef ?? 96,
       ...(p.tabs ? { tabs: p.tabs } : {}),
-      align: p.algn,
+      ...(p.algn === 'dist' ? { align: 'justify', distribute: 'letters' } : { align: p.algn }),
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       ...(p.marR ? { marR: p.marR } : {}),
       // (that of a list item is where its mark is, see `markPlace`)
       indent: bullet && mark ? p.indent : firstIndent(p),
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
-      before: spaceAbove(p, i),
-      after: p.spcAft,
-      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
+      before: spaceAbove(p, i, t),
+      after: spaceBelow(p, i, t),
+      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.dstrike ? { strikeDouble: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
     }
   }
@@ -781,8 +781,9 @@ class SlideDrawer {
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
     const paras = await this.paras(t)
-    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
-    const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room, back) : back ? columns(out, 1, 0, Infinity, back) : { items: out.items, height: out.height })
+    const lay = async (k: number, reduce: number, ps = paras, width = colW) => ({ ...(await layoutParagraphs(this.opts.fonts, ps.map((p) => scaled(p, k, reduce)), width, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
+    /** (`last`: the last line that is shown) */
+    const flow = (out: LaidOut, last?: number) => (cols ? columns(out, cols.n, colW + cols.spc, room, back, last) : back ? columns(out, 1, 0, Infinity, back, last) : last === undefined ? { items: out.items, height: out.height } : upTo(out, last))
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
     const fits = (o: LaidOut, f: { height: number }) => f.height <= room + 1 && o.width <= colW + 1
@@ -817,14 +818,28 @@ class SlideDrawer {
         laid = best.laid
       }
     }
+    // the lines there is no room for are left out, where the shape says so (one that grows to its text has room for all)
+    let shown = paras
+    let last: number | undefined
+    if (t.over && t.autofit !== 'shape' && room > 0) {
+      last = lastLine(out, cols?.n ?? 1, room)
+      if (last !== undefined && t.over === 'ellipsis') {
+        const k = out.scale
+        const cut = await this.dotted(paras, out, last, (ps) => lay(k[0], k[1], ps))
+        shown = cut.paras
+        out = cut.out
+      }
+      if (last !== undefined) laid = flow(out, last)
+    }
     // the block as wide as its widest line, in the middle: laid out again at that width, so that each paragraph is
     // aligned inside the block
     let dx = 0
-    if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
-      const block = Math.ceil(out.width * 100) / 100 + 0.02
+    const widest = last === undefined ? out.width : Math.max(...out.lines!.slice(0, last + 1).map((l) => l.width))
+    if (t.anchorCtr && !vertical && !cols && widest > 0 && widest < colW) {
+      const block = Math.ceil(widest * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: k }
-      laid = flow(out)
+      out = await lay(k[0], k[1], shown, block)
+      laid = flow(out, last)
       dx = (colW - block) / 2
     }
     const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : (t.anchor === 'b') !== back ? room - laid.height : 0
@@ -834,10 +849,49 @@ class SlideDrawer {
     if (turn % 360) m = multiply(m, rotate(turn, w / 2, h / 2))
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + t.ins[1] + t.ins[3], vertical }
   }
+
+  /** `paras`, laid out as `out`, up to its line `last`, with a … after the last word there that leaves room for it */
+  private async dotted<T extends LaidOut>(paras: ParaSpec[], out: T, last: number, lay: (paras: ParaSpec[]) => Promise<T>): Promise<{ paras: ParaSpec[]; out: T }> {
+    const { para, from, stop } = out.lines![last]
+    // (capitals are counted as they are laid out: more than the letters of the file, where one has none of its own)
+    const runs = paras[para].runs.map((r) => (r.style.caps ? { ...r, text: r.text.toUpperCase() } : r))
+    /** the line's text, a character for each of its runs' */
+    const line = runs.slice(from.run, stop.run + 1).map((r, i) => r.text.slice(i ? 0 : from.at, i + from.run === stop.run ? stop.at : undefined)).join('')
+    const upto = (n: number): ParaSpec[] => {
+      const kept = runs.slice(0, from.run)
+      let left = n
+      // (a run the line begins inside: what the lines before have of it)
+      for (let k = from.run; k < runs.length && (left > 0 || (k === from.run && from.at > 0)); k++) {
+        const own = k === from.run ? from.at : 0
+        const text = runs[k].text.slice(0, own + left)
+        left -= text.length - own
+        kept.push({ ...runs[k], text })
+      }
+      // (none of the line: the line before ends in a break or in spaces)
+      const style = kept.at(-1)?.style ?? runs[0]?.style ?? { ...(paras.flatMap((p) => p.runs)[0]?.style ?? { font: this.opts.defaultFont ?? 'sans-serif', color: BLACK }), size: paras[para].emptySize }
+      return [...paras.slice(0, para), { ...paras[para], runs: [...kept, { text: '…', style }] }]
+    }
+    // (the longest that takes no line more)
+    const ends = [...wordEnds(line), 0]
+    let best = upto(ends[ends.length - 1])
+    let bestOut: T | undefined
+    let lo = 0
+    let hi = ends.length - 1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const ps = upto(ends[mid])
+      const o = await lay(ps)
+      if (o.lines!.length <= last + 1) (best = ps), (bestOut = o), (hi = mid - 1)
+      else lo = mid + 1
+    }
+    return { paras: best, out: bestOut ?? (await lay(best)) }
+  }
 }
 
 async function recolorImage(image: ImageData, steps: PictureSteps, key: string | undefined): Promise<ImageData> {
   const kind = sniffImage(image.bytes)
+  // (one that is made gray and nothing else is left: it is so by what is drawn over it)
+  if (kind === 'jpeg' && steps.levels.length) return { bytes: image.bytes, type: image.type, recolor: { gray: steps.gray, levels: steps.levels }, ...(key ? { key } : {}) }
   if (kind !== 'png' && kind !== 'gif') return image
   let px
   try {
@@ -986,13 +1040,35 @@ function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
   }
 }
 
+/** the last line there is room for in `n` columns `room` high, the first one always; undefined: all are shown */
+function lastLine(out: LaidOut, n: number, room: number): number | undefined {
+  const lines = out.lines ?? []
+  let col = 0
+  let top = 0
+  for (let i = 1; i < lines.length; i++) {
+    const { top: y, bottom, own } = lines[i]
+    // (columns are filled as a browser fills them: a line is in one as a whole)
+    if (n === 1 ? lineFits(y, bottom, room, own) : bottom - top <= room + 0.5 || lines[i - 1].top < top) continue
+    if (col === n - 1) return i - 1
+    col++
+    top = y
+  }
+  return undefined
+}
+
+/** the lines of `out` up to `last` */
+function upTo(out: LaidOut, last: number): { items: DrawItem[]; height: number } {
+  const line = out.lines?.[last]
+  return line ? { items: out.items.slice(0, line.end), height: line.bottom } : out
+}
+
 /**
  * Lines flowed into `n` columns `step` px apart, each as high as the box's `room`, or as much higher as the text needs
  * to fit in them (as `fitColumns` does on the screen): a line goes to the next column when it would end below the
  * column, unless it is the column's first. `back`: the last line of each column first
  */
-function columns(out: LaidOut, n: number, step: number, room: number, back = false): { items: DrawItem[]; height: number } {
-  const lines = out.lines ?? []
+function columns(out: LaidOut, n: number, step: number, room: number, back = false, last?: number): { items: DrawItem[]; height: number } {
+  const lines = (out.lines ?? []).slice(0, last === undefined ? undefined : last + 1)
   if (!lines.length) return { items: out.items, height: out.height }
   /** the lines of each column when columns are `tall`, and the height of the highest */
   const flow = (tall: number) => {
@@ -1010,10 +1086,10 @@ function columns(out: LaidOut, n: number, step: number, room: number, back = fal
       height = Math.max(height, ln.bottom - top)
     }
     // (the last paragraph's space after is the last column's)
-    return { at, height: Math.max(height, out.height - top) }
+    return { at, height: last === undefined ? Math.max(height, out.height - top) : height }
   }
   let laid = flow(room)
-  if (laid.height > room + 0.5) {
+  if (last === undefined && laid.height > room + 0.5) {
     // the least height they all fit in: the whole text's does
     let lo = Math.max(0, room)
     let hi = out.height

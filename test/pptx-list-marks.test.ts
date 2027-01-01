@@ -287,3 +287,22 @@ test('a picture as the mark of a struck-through item is not struck through in th
   }
   expect([await paths(false), await paths(true)]).toEqual([1, 0])
 })
+
+test('the text of an item stands in a box of its own, so that no line ends behind its mark; while it is edited also that of an item without text', () => {
+  const mark = { text: '•', sz: 15 }
+  const html = (p: object, edit = false, wrap = true) => {
+    const para = { algn: 'left', marL: 40, indent: -40, spcBef: 0, spcAft: 0, endSz: 15, k: 0, runs: [], ...p }
+    return renderToStaticMarkup(createElement(TextView, { text: { paras: [para], ins: [0, 0, 0, 0], anchor: 't', wrap } as unknown as TextBody, ...(edit ? { edit: { root: () => {} } } : {}) }))
+  }
+  const boxed = /white-space:nowrap[^>]*>(?:<span class="de-bul"[^>]*>•<\/span>)?<span style="white-space:pre-wrap">/
+  const runs = [{ text: 'a', sz: 15 }]
+  for (const edit of [false, true]) {
+    expect(html({ runs, bullet: mark }, edit)).toMatch(boxed)
+    expect(html({ runs }, edit)).not.toMatch(boxed)
+    expect(html({ runs, bullet: mark }, edit, false)).not.toMatch(boxed)
+  }
+  // (what is typed there is then in the same box as later)
+  expect(html({ emptyBullet: mark }, true)).toMatch(boxed)
+  expect(html({ bullet: mark }, true)).toMatch(boxed)
+  expect(html({ emptyBullet: mark })).not.toMatch(boxed)
+})

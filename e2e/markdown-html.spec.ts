@@ -153,6 +153,101 @@ test('typed in <details> and in the HTML table: only those words change', async 
   expect(v.errors).toEqual([])
 })
 
+const COLUMNS = `# Kites
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### Red
+
+Folds in **one** minute.
+
+- light
+- small
+
+</td>
+<td width="50%" valign="top">
+
+### Blue
+
+\`\`\`js
+fold(2)
+\`\`\`
+
+</td>
+</tr>
+</table>
+
+The end.
+`
+
+test('a table with Markdown in its cells: the cells side by side, edited, found in the outline; only those lines change', async () => {
+  const v = await viewer({ src: `data:text/markdown;base64,${Buffer.from(COLUMNS).toString('base64')}`, name: 'README.md', editable: true, onSave: true })
+  await v.page.locator('.de-page-inner', { hasText: 'Kites' }).first().waitFor()
+  await shot(v, 'columns')
+  const box = async (text: string) => (await v.page.locator('.de-page-inner td [data-pa]', { hasText: text }).first().boundingBox())!
+  const [red, blue, code] = [await box('Red'), await box('Blue'), await box('fold(2)')]
+  expect(Math.abs(red.y - blue.y)).toBeLessThan(2)
+  expect(blue.x).toBeGreaterThan(red.x + red.width)
+  expect(code.y).toBeGreaterThan(blue.y)
+  expect(await saved(v)).toBe(COLUMNS)
+
+  await v.btn('Document outline').click()
+  const items = v.page.locator('.de-outline-item')
+  await v.selectText('one', 'end')
+  await v.page.keyboard.type('and a half')
+  await v.selectText('small', 'end')
+  await v.page.keyboard.press('Enter')
+  await v.page.keyboard.type('quiet')
+  await v.selectText('fold', 'end')
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.press('Enter')
+  await v.page.keyboard.type('fly()')
+  await v.page.waitForTimeout(200)
+  expect(await saved(v)).toBe(COLUMNS.replace('**one**', '**oneand a half**').replace('- small', '- small\n- quiet').replace('fold(2)', 'fold(2)\nfly()'))
+
+  expect(await items.allTextContents()).toEqual(['Kites', 'Red', 'Blue'])
+  await items.nth(2).click()
+  await v.page.waitForFunction(() => getSelection()?.anchorNode?.parentElement?.closest('[data-pa]')?.textContent === 'Blue')
+  expect(await v.page.locator('.de-outline-item.on').allTextContents()).toEqual(['Blue'])
+  await v.page.keyboard.type('Dark ')
+  await v.page.waitForTimeout(200)
+  expect(await saved(v)).toContain('\n### Dark Blue\n')
+  await undoAll(v)
+  expect(await saved(v)).toBe(COLUMNS)
+  expect(v.errors).toEqual([])
+})
+
+test('the outline goes to a heading far down a long table, which is pages away', async () => {
+  const row = (n: number) => `<tr>\n<td>\n\n## Kite ${n}\n\n</td>\n<td>\n\n- light\n- **small**\n\n</td>\n</tr>\n`
+  const md = `[to 90](#kite-90)\n\n<table>\n${Array.from({ length: 120 }, (_, k) => row(k + 1)).join('')}</table>\n`
+  const v = await viewer({ src: `data:text/markdown;base64,${Buffer.from(md).toString('base64')}`, name: 'README.md', editable: true, onSave: true })
+  await v.page.locator('.de-page-inner', { hasText: 'Kite 1' }).first().waitFor()
+  await v.btn('Document outline').click()
+  const there = (name: string) =>
+    v.page.waitForFunction((name) => {
+      const p = getSelection()?.anchorNode?.parentElement?.closest('[data-pa]')
+      const [at, box] = [p?.getBoundingClientRect(), document.querySelector('.de-scroll')?.getBoundingClientRect()]
+      return p?.textContent === name && at && box && at.top >= box.top && at.bottom <= box.bottom
+    }, name)
+  for (const n of [110, 3, 64]) {
+    await v.page.locator('.de-outline-item', { hasText: new RegExp(`^Kite ${n}$`) }).click()
+    await there(`Kite ${n}`)
+    await v.page.locator('.de-outline-item.on', { hasText: new RegExp(`^Kite ${n}$`) }).waitFor()
+  }
+  await v.page.keyboard.type('Old ')
+  await v.page.waitForTimeout(200)
+  expect(await saved(v)).toBe(md.replace('## Kite 64\n', '## Old Kite 64\n'))
+  expect(v.errors).toEqual([])
+
+  // and a link does, in a file that is only read
+  const r = await viewer({ src: `data:text/markdown;base64,${Buffer.from(md).toString('base64')}`, name: 'README.md' })
+  await r.page.locator('a[data-anchor="kite-90"]').click()
+  await r.page.waitForFunction(() => [...document.querySelectorAll('[data-pa]')].some((p) => p.textContent === 'Kite 90' && p.getBoundingClientRect().top > 0 && p.getBoundingClientRect().bottom < innerHeight))
+  expect(r.errors).toEqual([])
+})
+
 test('two editors of one room: a cell of the HTML table and a paragraph with a comment', async () => {
   const id = 'e2e-mdhtml' + Math.random().toString(36).slice(2, 8)
   await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: README, headers: { 'X-File-Name': 'a.md' } })

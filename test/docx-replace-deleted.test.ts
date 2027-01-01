@@ -31,6 +31,7 @@ async function load(src: Blob) {
       ed.replaceText(String(i), a, b, by)
     },
     all: (q: string, by: string) => st.blocks.forEach((_, i) => findLive(p(i).runs, q, Infinity).reverse().forEach(([a, b]) => ed.replaceText(String(i), a, b, by))),
+    every: () => st.blocks.flatMap((_, i) => p(i).runs),
     runs: () => p(0).runs.flatMap((r) => (r.t === 'text' ? [r] : [])),
     text: () => st.blocks.map((b) => shown(b as Paragraph)),
     saved: async () => {
@@ -107,6 +108,26 @@ describe('Find and Replace beside tracked deletions (#743)', () => {
     }
     expect(await looks(del('x'))).toEqual(await looks(''))
   })
+
+  // (Bold pressed with nothing selected is for what is typed there next)
+  for (const tracking of [false, true])
+    test(`a format picked at the caret is not that of the new text${tracking ? ', as a change' : ''} (#1595)`, async () => {
+      for (const all of [true, false])
+        for (const [pa, o] of [['0', 0], ['0', 2], ['0', 6], ['1', 7]] as const) {
+          const x = await open(p(run('We pay five')), p(run('five of '), run('five', '<w:i/>')))
+          x.ed.setTracking(tracking)
+          x.ed.input.lastSel = { a: { pa, o }, f: { pa, o } }
+          x.ed.toggle('b')
+          x.ed.setFont('Georgia')
+          if (all) x.all('five', 'ten')
+          else x.one('five', 'ten')
+          const looks = (y: typeof x) => y.every().flatMap((r) => (r.t === 'text' ? [[r.text, !!r.s.b, !!r.s.i, r.s.font === 'Georgia', r.tc?.k]] : []))
+          expect(looks(x).filter(([, b, , font]) => b || font)).toEqual([])
+          expect(looks(x).filter(([text]) => String(text).includes('ten')).length).toBeGreaterThan(0)
+          x.ed.undo()
+          expect(x.text().join('|').replace(/\[|\]|del /g, '')).toContain('five of')
+        }
+    })
 
   test('where the matches are, among objects, deletions at the ends and moved text', () => {
     const t = (text: string, k?: 'ins' | 'del') => ({ t: 'text', text, s: {}, ...(k ? { tc: { k } } : {}) }) as Inline

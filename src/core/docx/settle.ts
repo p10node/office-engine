@@ -101,6 +101,8 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
         pidOf.set(node, pid)
         const xml = serialize(node)
         was.set(pid, xml)
+        const pPr = kidOf(node, 'pPr')
+        if (kidOf(pPr, 'pPrChange')) doc.changedPPr.set(pid, clone(pPr!))
         const own = doc.origLoc.get(pid)?.read.held
         if (own) for (const [k, r] of collectRunsRaw(node).entries()) if (own.includes(k)) held.add(r)
         for (const k of afterMarks(node)) step.looks.push(`${pid}:${k}`)

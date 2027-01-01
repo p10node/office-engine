@@ -11,9 +11,11 @@ import { hash128, hexOf } from '../hash'
 import { dataPicture } from '../htmlimport'
 import { bare, safeHref } from '../url'
 import { parseSource, type Source } from './blocks'
-import { normalizeLabel } from './inline'
+import { normalizeLabel, type References } from './inline'
 import { alignmentIn, takeAround, type Around, BOLD, CODE, HIGHLIGHT, ITALIC, MAX_WRAPS, readTag, SMALL, STRIKE, SUB, SUP, UNDER, grantedBits, wrapId } from './inlinehtml'
-import { htmlBlock, type HtmlBlock } from './htmlblock'
+import { cellsBlock, htmlBlock, type HtmlBlock } from './htmlblock'
+import { MAX_WITHIN, quotesWithin } from './quotebar'
+import type { Lost } from './save'
 import type { Block, Construct, Inline } from './tree'
 
 export { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER } from './inlinehtml'
@@ -92,6 +94,11 @@ export type SourceUnit = Unit & {
   broke?: boolean
   /** an item whose first line is also the first line of the block it begins with (`- ```sh`) */
   shares?: boolean
+  /**
+   * An item that begins with a block of code or a quote, whose paragraph has the item's bullet or number: the item is no
+   * paragraph of its own, and its `pid` is `ITEM_PID` before that one's. How many quotes begin in the item.
+   */
+  leads?: number
   /** an item: the list it is one of */
   listId?: object
   /** an item of a numbered list: the number its list starts at */
@@ -110,6 +117,17 @@ export type SourceUnit = Unit & {
 
 /** the deepest quote a document can say (see QUOTE_SPACE: a border's space ends at 31 points) */
 const MAX_QUOTE = 25
+
+/** see `leads` */
+export const ITEM_PID = 0.5
+
+/** how many quotes begin in an item before its first paragraph or its first block of code, when that can have the item's marker */
+function leadsOf(head: Block | undefined, quotes = 0): number | undefined {
+  if (head?.t === 'quote') return quotes < MAX_WITHIN ? leadsOf(head.children[0], quotes + 1) : undefined
+  // (a diagram is a picture)
+  if (head?.t === 'code') return FENCE_LANG[head.lang] ? undefined : quotes
+  return quotes && (head?.t === 'paragraph' || head?.t === 'heading') ? quotes : undefined
+}
 
 /** a raster picture of a data: URL: the only kind a document is given */
 export const DATA_PICTURE = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,/i
@@ -273,7 +291,8 @@ export function key(u: Unit, numbers = true): string {
   const at = `${u.k} ${u.q} ${u.depth} `
   if (u.k === 'text') return at + `${u.h} ${u.list} ${numbers && u.list === 2 ? u.num : 0} ${runKey(u.runs)}`
   if (u.k === 'code') return at + JSON.stringify([u.lang, u.text])
-  if (u.k === 'html') return at + u.text
+  // (the spaces of a blank line are not there again when the block stands in an item or a quote)
+  if (u.k === 'html') return at + u.text.replace(/^[ \t]+$/gm, '')
   if (u.k === 'table') return at + JSON.stringify(u.align) + u.rows.map((r) => r.map(runKey).join()).join(';')
   return at
 }
@@ -333,9 +352,25 @@ const TAGS: Record<string, number> = { strong: BOLD, em: ITALIC, del: STRIKE, su
 /** what a document can say of the look of a footnote's mark, which is raised by itself */
 const ofNote = (m: number) => m & (BOLD | ITALIC | STRIKE)
 
-/** the units of a Markdown text, in the order of the document it opens as */
-export function unitsOfSource(md: string): SourceUnits {
-  const source = parseSource(md, true)
+/** tables of HTML one in another that are shown as such, at most; the cells of a deeper one stand one after the other */
+const MAX_TABLES = 4
+
+/** what a part of a text (the Markdown in a cell, see htmlcells.ts) is read with */
+export interface Whole {
+  /** the link definitions and footnotes of the text */
+  refs: References
+  /** see `SourceUnits`: its constructs get their marks in the order of the text */
+  marked: Map<string, Construct>
+  notes: SourceNote[]
+  /** how what is around the part aligns it */
+  al: SourceUnit['al'] | ''
+  /** in how many tables of the text the part stands */
+  deep: number
+}
+
+/** the units of a Markdown text, in the order of the document it opens as; `whole`: the text is a part of that one */
+export function unitsOfSource(md: string, whole?: Whole): SourceUnits {
+  const source = parseSource(md, true, whole?.refs, (whole?.deep ?? 0) < MAX_TABLES)
   let units: SourceUnit[] = []
   let pid = 1
   // (those named by an address are numbered by it, as a document's are; each of the others has a number of its own, as
@@ -346,14 +381,15 @@ export function unitsOfSource(md: string): SourceUnits {
   let chain = ''
   // the marks of the file's constructs, the same for every reading of one text: which in order, and how it is written.
   // (Text pasted from another document can then name only a construct that is written as its own was.)
-  const marked = new Map<string, Construct>()
+  const marked = whole?.marked ?? new Map<string, Construct>()
   const mark = (c: Construct): string | undefined => {
     // (what the document says by itself needs no mark: a formula, a picture it holds; `<b>…</b>` is its bold)
     if (c.kind === 'math' || (c.kind === 'picture' && /^data:/i.test(c.target ?? '') && !c.lit.startsWith('<')) || c.kind === 'tag') return undefined
     if (!c.id) marked.set((c.id = wrapId(`${hexOf(hash128(c.lit), 8)}.${marked.size + 1}`, c.kind === 'wrap' ? (c.bits ?? 0) : 0)), c)
     return c.id
   }
-  const notes = source.notes.map((n, k): SourceNote => {
+  // (a part has the footnotes of the whole, and of their marks its own)
+  const notes = whole ? whole.notes.map((n): SourceNote => ({ ...n, marks: [] })) : source.notes.map((n, k): SourceNote => {
     const lit = `[^${n.label}]`
     const id = `${hexOf(hash128(lit), 8)}.n${k + 1}`
     marked.set(id, { kind: 'footnote', lit, shown: lit, id })
@@ -371,7 +407,7 @@ export function unitsOfSource(md: string): SourceUnits {
     const shown = extra.html?.paras
     if (afterTable && (u.k === 'table' || !!shown?.[0].table)) pid++
     afterTable = u.k === 'table' || !!shown?.[shown.length - 1].table
-    units.push({ ...u, q: Math.min(u.q, MAX_QUOTE), from, to, pid, paras, made: [], around: chain, ...extra } as SourceUnit)
+    units.push({ ...u, q: Math.min(u.q, MAX_QUOTE), from, to, pid: paras ? pid : pid - ITEM_PID, paras, made: [], around: chain, ...extra } as SourceUnit)
     pid += paras
   }
 
@@ -651,10 +687,26 @@ export function unitsOfSource(md: string): SourceUnits {
     )
   }
 
+  /** (nothing of a footnote's text is a mark of one) */
+  let inNote = false
+  const known = new Map<Block, HtmlBlock | undefined>()
+  /** what a block of HTML shows, a table with Markdown in its cells too */
+  const shownOf = (b: Block & { t: 'html' }, al: SourceUnit['al']): HtmlBlock | undefined => {
+    if (!b.cells) return htmlBlock(b.text)
+    if (!known.has(b)) known.set(b, cellsBlock(b.cells, al ?? '', (text, side) => unitsOfSource(text, { refs: inNote ? { ...source.refs, notes: undefined } : source.refs, marked, notes, al: side, deep: (whole?.deep ?? 0) + 1 })))
+    return known.get(b)
+  }
+  /** the blocks of an item; a table at its start that cannot be shown as one is its pieces, the first of them the item's first */
+  const inItem = (blocks: Block[], al: SourceUnit['al']): Block[] => {
+    const [head] = blocks
+    return head?.t === 'html' && head.cells && !shownOf(head, al) ? [...head.cells.blocks, ...blocks.slice(1)] : blocks
+  }
   const walk = (blocks: Block[], q: number, depth: number, around: [number, number], outer = '') => {
     // (opened in this container and not ended in it: they end with it)
     const open: Around = []
-    for (const b of blocks) {
+    const todo = blocks.slice().reverse()
+    while (todo.length) {
+      const b = todo.pop()!
       const [from, to] = lines(b, around)
       const al = alignmentIn(open, outer)
       const aligned = al ? { al } : {}
@@ -663,9 +715,14 @@ export function unitsOfSource(md: string): SourceUnits {
       else if (b.t === 'rule') add({ k: 'rule', q, depth }, from, to)
       else if (b.t === 'html') {
         // (one that shows nothing, as a comment, is no unit: its lines stay in the file as blank ones do)
-        const shown = htmlBlock(b.text)
+        const shown = shownOf(b, al)
+        // (a table that cannot be shown as one: its pieces, one after the other)
+        if (!shown && b.cells) {
+          for (let k = b.cells.blocks.length - 1; k >= 0; k--) todo.push(b.cells.blocks[k])
+          continue
+        }
         if (shown) add({ k: 'html', q, depth, text: b.text }, from, to, { html: shown, ...aligned }, shown.count)
-        takeAround(b.text, open)
+        takeAround(shown?.filled?.html ?? b.text, open)
       }
       else if (b.t === 'code') {
         const lang = FENCE_LANG[b.lang]
@@ -692,7 +749,8 @@ export function unitsOfSource(md: string): SourceUnits {
         b.items.forEach((item, n) => {
           const [first, last] = lines(item, [from, to])
           const own: Item = { list: b.ordered ? 2 : 1, num: b.ordered ? b.start + n : 0, start: b.ordered ? b.start : 1, listId, checked: item.checked }
-          const [head, ...rest] = item.children
+          const children = inItem(item.children, al)
+          const [head, ...rest] = children
           // (a heading is the item's own text as a paragraph is: `- ## Fruit`)
           const text = head?.t === 'paragraph' || head?.t === 'heading'
           if (text) {
@@ -701,21 +759,35 @@ export function unitsOfSource(md: string): SourceUnits {
           } else {
             // (a block of HTML that shows nothing, as a comment, is no unit that could write the item's line with its
             // own: its lines are the item's)
-            const [a, z] = head ? lines(head, [first + 1, last]) : [0, 0]
-            const silent = head?.t === 'html' && a === first && !htmlBlock(head.text)
-            textUnit([], 0, q, depth + 1, first, silent ? z : first, al, own)
-            if (silent) units[units.length - 1].hides = true
-            else if (head && a === first) units[units.length - 1].shares = true
+            const [a] = head ? lines(head, [first + 1, last]) : [0]
+            // (in a quote too)
+            let lead: Block | undefined = head
+            while (lead?.t === 'quote') lead = inItem(lead.children, al)[0]
+            const silent = lead?.t === 'html' && a === first && !shownOf(lead, al)
+            const z = silent ? lines(lead, [first, last])[1] : first
+            textUnit([], 0, q, depth + 1, first, z, al, own)
+            const mine = units[units.length - 1]
+            if (silent) mine.hides = true
+            else if (head && a === first) mine.shares = true
+            const leads = item.checked === undefined && q + 1 < MAX_QUOTE - MAX_WITHIN ? leadsOf(head) : undefined
+            if (leads !== undefined) {
+              mine.leads = leads
+              mine.paras = 0
+              mine.pid -= ITEM_PID
+              pid--
+            }
           }
           chain += 'l'
-          walk(text ? rest : item.children, q, depth + 1, [first, last], al)
+          walk(text ? rest : children, q, depth + 1, [first, last], al)
           chain = chain.slice(0, -1)
         })
       }
     }
   }
-  walk(source.blocks, 0, 0, [0, source.lines.length - 1])
+  walk(source.blocks, 0, 0, [0, source.lines.length - 1], whole?.al)
+  if (whole) return { units, source, marked, notes }
   const all = units
+  inNote = true
   source.notes.forEach((n, k) => {
     units = notes[k].units
     pid = 1
@@ -752,8 +824,15 @@ export type DocUnit = Unit & {
   noted?: number[]
   /** text with a rule under it (typed on a rule, or joined to one): a file says it as the paragraph and then a rule */
   ruled?: boolean
+  /** an item whose marker the paragraph of the block behind it has: see `SourceUnit` */
+  leads?: number
   /** a block of HTML: what a save of it could not keep, by its first words */
   unkept?: string[]
+  /** (of one with Markdown in its cells) what the save of that could not keep */
+  lost?: Lost[]
+  /** and what it says (see `innerKey` of cellsave.ts), and the footnotes with a mark in it */
+  inner?: string
+  cites?: number[]
   /** (of a block of HTML) a link in it has a title that is not written */
   untitled?: boolean
 }
@@ -861,8 +940,7 @@ export function unitsOfDoc(blocks: (DocBlock | { html: DocUnit })[], images: Map
       items = b.html.depth
     } else if (b.t === 'tbl') {
       out.push(tableUnit(b, shown))
-    } else if (b.t === 'p') {
-      const u = paraUnit(b, shown)
+    } else if (b.t === 'p') for (const u of paraUnits(b, shown)) {
       if (!u || nothing(u)) continue
       if (u.k !== 'table') {
         // (a file says an indent only by the list around: an item is one level under the one above, at most)
@@ -937,7 +1015,8 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
       // (a cell's background, its borders and where its text stands in it: a file's table has none of them to say)
       if (c.shd || (c.vAlign && c.vAlign !== 'top') || (c.set?.borders && !asPutIn && [c.borders.t, c.borders.r, c.borders.b, c.borders.l].some((b) => b !== FILE_BORDER))) extra.add('format')
       // (a line drawn under an empty cell's paragraph comes along with the paragraph a table is put in beside)
-      if (paras.some((p) => (p.runs.some((r) => r.t !== 'text' || !!r.text.trim()) && (p.ps.bBottom || p.ps.bTop)) || (!y && takenOff(p.runs, BOLD)))) extra.add('format')
+      const says = paras.some((p) => p.runs.some((r) => r.t !== 'text' || !!r.text.trim()))
+      if (paras.some((p) => (says && (p.ps.bBottom || p.ps.bTop || p.code !== undefined)) || (!y && takenOff(p.runs, BOLD)))) extra.add('format')
       // (the lines of a cell are one in a file)
       const runs = paras.flatMap((p, k) => {
         const { runs: read, extra: look } = docRuns(p.runs, true, shown, pictures)
@@ -951,7 +1030,7 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
   )
   // (a file aligns whole columns, and gives them one width each)
   if (t.rows.some((r) => r.cells.some((c, x) => c.blocks.some((p) => p.t === 'p' && p.runs.length > 0 && (p.ps.align ?? 'left') !== (align[x] || 'left'))))) extra.add('format')
-  if (!t.fit && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
+  if ((!t.fit || t.fit.grid) && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
   const shownAl = align.map((a) => (a === 'left' ? '' : a)).join()
   return { k: 'table', q: 0, depth: 0, align, rows, pid, shownAl, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
 }
@@ -964,9 +1043,23 @@ const NEW_BORDER = '0.5pt solid #000000'
 /** points between a quote's bar and its text, before the quote's depth: see the writer of the document */
 export const QUOTE_SPACE = 6
 
+/** the quotes around a paragraph of the document */
+const quotesOf = ({ ps }: Paragraph): number => (ps.bLeft?.space === undefined ? 0 : Math.max(0, Math.round(ps.bLeft.space) - QUOTE_SPACE))
+
+/** the units of a paragraph: an item that begins with a block of code or a quote is a unit before that block's, see `leads` */
+function paraUnits(p: Paragraph, shown: Shown): (DocUnit | null)[] {
+  const q = quotesOf(p)
+  const within = Math.min(q, quotesWithin(p.ps.bLeft?.color))
+  if (!p.lst || (p.code === undefined && !within)) return [paraUnit(p, shown)]
+  const depth = (p.ilvl ?? 0) + 1
+  const list = p.lst === 'number' ? 2 : 1
+  // (how the paragraph is aligned is for the block to say)
+  const item: DocUnit = { q: q - within, depth, pid: (p.pid ?? 0) - ITEM_PID, ...(p.from !== undefined && p.from !== p.pid ? { from: p.from - ITEM_PID } : {}), k: 'text', h: 0, list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs: [], leads: within }
+  return [item, paraUnit({ ...p, lst: undefined, ilvl: undefined, marker: undefined, ps: { ...p.ps, indL: depth * 36 + q * 18 } }, shown)]
+}
+
 function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
-  const space = p.ps.bLeft?.space
-  const q = space === undefined ? 0 : Math.max(0, Math.round(space) - QUOTE_SPACE)
+  const q = quotesOf(p)
   const list = p.lst === 'number' ? 2 : p.lst === 'bullet' ? 1 : 0
   const depth = list ? (p.ilvl ?? 0) + 1 : Math.max(0, Math.round(((p.ps.indL ?? 0) - q * 18) / 36))
   const base = { q, depth, pid: p.pid ?? 0, ...(p.from !== undefined && p.from !== p.pid ? { from: p.from } : {}) }

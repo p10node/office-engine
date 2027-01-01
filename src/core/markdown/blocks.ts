@@ -9,6 +9,7 @@
 import { displayEnd } from '../math/scan'
 import type { MathMode } from './inline'
 import { destination, labelEnd, linkTitle, normalizeLabel, parseInline, unescapeText, type References } from './inline'
+import { cutUp, OpenTables, SOME_TAG, type LeafText } from './opentables'
 import type { Align, Block, Construct, Inline, ListItem, NoteText } from './tree'
 
 /**
@@ -26,6 +27,12 @@ const MAX_FILLED_CELLS = 500_000
 /** what the uses of link definitions may write, at least; a longer text may have ten times its length */
 const MIN_REFERENCE_BUDGET = 1_000_000
 
+/**
+ * Tables that turn out to have text in no cell, at most, in one quote or item: each was read to that text, so of more of
+ * them the time would go with the square of the file. The others are read as blocks of their own.
+ */
+const MAX_BROKEN_TABLES = 50
+
 /** the lines a block is on: what tells whether a list has blank lines between its parts */
 interface Span {
   start: number
@@ -39,8 +46,11 @@ type Leaf = Span &
     | { t: 'rule' }
     | { t: 'fence'; mark: string; indent: number; lang: string; lines: string[] }
     | { t: 'indented'; lines: string[] }
-    /** a block of HTML, known only where its lines are asked for (see `htmlBlockLines`); `end`: what ends it (none: a blank line) */
-    | { t: 'html'; until?: RegExp; lines: string[] }
+    /**
+     * a block of HTML, known only where its lines are asked for (see `htmlBlockLines`); `end`: what ends it (none: a blank
+     * line); `within`: the containers it stands in, the document first
+     */
+    | { t: 'html'; until?: RegExp; lines: string[]; within: Container[] }
     | { t: 'table'; align: Align[]; head: string[]; rows: string[][] }
   )
 
@@ -168,6 +178,12 @@ class Cursor {
   }
 }
 
+/** the texts of a block in which a tag of HTML may stand, in their order, and '' for its code; lines are counted from `from` */
+function leavesOf(n: Node, from: number, out: LeafText[]): void {
+  if ('children' in n) for (const c of n.children) leavesOf(c, from, out)
+  else out.push({ text: n.t === 'paragraph' ? n.lines[0] : n.t === 'heading' ? n.text : n.t === 'html' ? n.lines.join('\n') : '', html: n.t === 'html', line: n.start - from, ...(n.t === 'table' ? { rows: true as const } : {}) })
+}
+
 class Parser {
   private doc: Container = { t: 'document', children: [], start: 0, end: 0 }
   /** the containers the next line may go on in, the document first */
@@ -178,7 +194,7 @@ class Parser {
   private depth = 0
   /** where the quotes among the open containers are, the outermost first */
   private quotes: number[] = []
-  private refs: References = { defs: new Map(), left: 0 }
+  private refs: References
   private ln = 0
   private filled = 0
   /** where the nodes of the tree stand, when that is asked for (see `parseSource`) */
@@ -208,8 +224,17 @@ class Parser {
     private lines: string[],
     private math: MathMode,
     budget: number,
+    /** of the text this one is a part of: all definitions are in them */
+    private part?: References,
+    /** see `OpenTables` */
+    private nest = true,
   ) {
-    this.refs.left = budget
+    this.refs = part ?? { defs: new Map(), left: budget }
+  }
+
+  /** what the marks and the links by reference of the text are read with */
+  known(): References {
+    return { ...this.refs, notes: new Map(this.noted.map((n) => [normalizeLabel('^' + n.note.label), n.note])) }
   }
 
   parse(): Block[] {
@@ -419,7 +444,7 @@ class Parser {
           interrupt()
           const until = HTML_BLOCKS[kind][1]
           this.mark(c.pos)
-          this.add({ t: 'html', until, lines: [c.rest()], start: this.ln, end: this.ln })
+          this.add({ t: 'html', until, lines: [c.rest()], within: this.open.slice(), start: this.ln, end: this.ln })
           this.html.add(this.ln)
           if (until?.test(s)) this.closeLeaf()
           return
@@ -638,7 +663,7 @@ class Parser {
     const titled = end >= 0
     if (!titled) end = lineEnd(d.end)
     if (end < 0) return -1
-    if (!this.refs.defs.has(label)) this.refs.defs.set(label, { href: unescapeText(d.url), title: titled ? unescapeText(title!.title) : undefined })
+    if (!this.part && !this.refs.defs.has(label)) this.refs.defs.set(label, { href: unescapeText(d.url), title: titled ? unescapeText(title!.title) : undefined })
     return end
   }
 
@@ -651,8 +676,20 @@ class Parser {
       if (made?.length) this.constructs!.set(nodes, made)
       return nodes
     }
-    for (const n of nodes) {
+    let broken = 0
+    for (let k = 0; k < nodes.length; k++) {
+      const n = nodes[k]
       const had = out.length
+      if (n.t === 'html' && this.at && broken < MAX_BROKEN_TABLES) {
+        const found = this.tableFrom(nodes, k)
+        if (found) {
+          out.push(found.block)
+          k = found.last
+          this.at.set(found.block, [n.start, found.end])
+          continue
+        }
+        if (found === null) broken++
+      }
       if (n.t === 'paragraph') {
         // (nothing is left of one that was definitions)
         if (n.lines[0]) out.push({ t: 'paragraph', children: inline(n.lines[0]) })
@@ -671,17 +708,120 @@ class Parser {
         })
         out.push({ t: 'table', align: n.align, head, rows })
       } else if (n.t === 'quote') out.push({ t: 'quote', children: this.blocks(n.children) })
-      else if (n.t === 'html') {
-        // (blank lines at its end are of what follows)
-        let k = n.lines.length
-        while (k && !/[^ \t]/.test(n.lines[k - 1])) k--
-        out.push({ t: 'html', text: n.lines.slice(0, k).join('\n') })
-      }
+      else if (n.t === 'html') out.push(this.html_(n))
       else if (n.t === 'list') out.push(this.list(n))
       // (a footnote's text is not where it is defined: see `notes`)
       if (this.at && out.length > had) this.at.set(out[had], [n.start, n.end])
     }
     return out
+  }
+
+  /**
+   * The table that begins in the block of HTML at `k` and goes on behind it: the last of the nodes it takes, and the block
+   * of them all. Undefined: that block leaves no table open; null: something of it stands in no cell, or it has an end
+   * that the Markdown before it cannot be cut off from.
+   */
+  private tableFrom(nodes: Node[], k: number): { last: number; end: number; block: Block } | undefined | null {
+    const first = nodes[k] as Leaf & { t: 'html' }
+    const text = first.lines.join('\n')
+    if (!/<table/i.test(text)) return undefined
+    const t = new OpenTables(this.nest)
+    let fine = t.html(text, !!first.until)
+    if (t.ended) return undefined
+    let last = k
+    let next = first.end + 1
+    while (fine && !t.ended && last < nodes.length - 1) {
+      const n = nodes[last + 1]
+      // (what a footnote says is not of the text it is defined in)
+      if (n.t === 'note') break
+      const between = this.raw(next, n.t === 'html' ? n.start - 1 : n.end, first.within)
+      t.between('\n')
+      next = Math.max(next, n.end + 1)
+      if (n.t === 'html') {
+        // (lines that are no more blank are link definitions, as everywhere)
+        if (between.length) (between.some((l) => /[^ \t]/.test(l)) ? t.markdown(between.join('\n'), false) : t.between(between.join('\n'))), t.between('\n')
+        fine = t.html(n.lines.join('\n'), !!n.until)
+      } else {
+        let a = 0
+        while (a < between.length && !/[^ \t]/.test(between[a])) a++
+        if (a) t.between(between.slice(0, a).join('\n') + '\n')
+        const lines = between.slice(a)
+        const shown = n.t !== 'paragraph' || !!n.lines[0]
+        if (!shown) t.markdown(lines.join('\n'), false)
+        else {
+          const leaves: LeafText[] = []
+          if (!t.inCell) return null
+          const all = lines.join('\n')
+          if (SOME_TAG.test(all)) leavesOf(n, n.end - lines.length + 1, leaves)
+          const pieces = leaves.length ? cutUp(lines, leaves) : undefined
+          if (pieces === null) return null
+          for (const p of pieces ?? [{ md: true, text: all }]) {
+            if (!p.md) fine = t.html(p.text) && fine
+            else if (t.inCell) t.markdown(p.text, true)
+            else return null
+          }
+        }
+      }
+      last++
+    }
+    if (!fine) return null
+    if (last === k) return undefined
+    const all = nodes.slice(k, last + 1)
+    // (none of them is the first of others: they are read as they are)
+    const pieces = () => {
+      const out: Block[] = []
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i]
+        if (n.t === 'html') {
+          const b = this.html_(n)
+          this.at!.set(b, [n.start, n.end])
+          out.push(b)
+          continue
+        }
+        let to = i
+        while (to < all.length && all[to].t !== 'html') to++
+        out.push(...this.blocks(all.slice(i, to)))
+        i = to - 1
+      }
+      return out
+    }
+    const cells = t.cells(pieces)
+    return { last, end: first.start + cells.text.split('\n').length - 1, block: { t: 'html', text: cells.text, cells } }
+  }
+
+  /** the lines `from` to `to` without the marks of the containers `within` */
+  private raw(from: number, to: number, within: Container[]): string[] {
+    const out: string[] = []
+    for (let y = from; y <= to; y++) out.push(this.inside(this.lines[y], within))
+    return out
+  }
+
+  /** a line that is not the first in the containers `within`, without their marks */
+  private inside(line: string, within: Container[]): string {
+    const c = new Cursor(line)
+    for (const box of within) {
+      const { at, indent, blank } = c.next()
+      if (box.t === 'quote') {
+        // (a line that goes on with a paragraph without the mark)
+        if (indent > 3 || c.line[at] !== '>') break
+        c.skip()
+        c.columns(1)
+        if (isSpaceOrTab(c.line[c.pos])) c.columns(1)
+      } else if (box.t === 'item' || box.t === 'note') {
+        const width = box.t === 'item' ? box.width : 4
+        if (blank) c.skip()
+        else if (indent < width) break
+        else c.columns(width)
+      }
+    }
+    return c.rest()
+  }
+
+  private html_(n: Leaf & { t: 'html' }): Block {
+    // (blank lines at its end are of what follows)
+    let k = n.lines.length
+    while (k && !/[^ \t]/.test(n.lines[k - 1])) k--
+    return { t: 'html', text: n.lines.slice(0, k).join('\n') }
   }
 
   private list(list: Container & { t: 'list' }): Block {
@@ -725,6 +865,7 @@ function numberNotes(blocks: Block[], out: NoteText[]): void {
       else if (b.t === 'quote') walk(b.children)
       else if (b.t === 'list') for (const item of b.items) walk(item.children)
       else if (b.t === 'table') for (const row of [b.head, ...b.rows]) row.forEach(inline)
+      else if (b.t === 'html' && b.cells) walk(b.cells.blocks)
     }
   }
   walk(blocks)
@@ -845,21 +986,32 @@ export interface Source {
   lines: string[]
   /** lines of front matter at the start, which are no part of the tree */
   front: number
+  /** the link definitions and footnotes of the text, which a part of it is read with */
+  refs: References
 }
 
-/** `parseMarkdown` with the places; front matter is left out of the tree */
-export function parseSource(md: string, math: boolean): Source {
+/**
+ * `parseMarkdown` with the places; front matter is left out of the tree. `refs`: the text is a part of another one (the
+ * content of a cell, see `Cells`), whose link definitions and footnotes these are; `nest`: see `OpenTables`
+ */
+export function parseSource(md: string, math: boolean, refs?: References, nest?: boolean): Source {
   const lines = linesOf(md)
-  const front = frontLines(lines)
+  const front = refs ? 0 : frontLines(lines)
   const constructs = new Map<Inline[], Construct[]>()
-  const { parser, blocks } = readNotes(md, () => {
-    const parser = new Parser(front ? lines.map((l, k) => (k < front ? '' : l)) : lines, math, budget(md))
+  const make = () => {
+    const parser = new Parser(front ? lines.map((l, k) => (k < front ? '' : l)) : lines, math, budget(md), refs, nest)
     parser.at = new Map()
     parser.html = new Set()
     parser.tags = true
     parser.constructs = constructs
     parser.cut = new Int32Array(lines.length).fill(-1)
     return parser
-  })
-  return { blocks, at: parser.at!, cut: parser.cut!, constructs, notes: parser.notes, lines, front }
+  }
+  const read = () => {
+    const parser = make()
+    parser.footnotes = true
+    return { parser, blocks: parser.parse() }
+  }
+  const { parser, blocks } = refs ? read() : readNotes(md, make)
+  return { blocks, at: parser.at!, cut: parser.cut!, constructs, notes: parser.notes, lines, front, refs: refs ?? { ...parser.known(), left: budget(md) } }
 }

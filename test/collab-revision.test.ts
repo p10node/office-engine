@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
-import { CSV_REV, DIAGRAM_REV, DRAWN_REV, HTML_REV, MARKDOWN_HTML_REV, MARKDOWN_ITEM_REV, MARKDOWN_REV, MARKDOWN_RULE_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
+import { CSV_REV, DIAGRAM_REV, DRAWN_REV, HTML_REV, MARKDOWN_CELLS_REV, MARKDOWN_HTML_REV, MARKDOWN_ITEM_REV, MARKDOWN_REV, MARKDOWN_RULE_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import { MemoryTransport } from '../src/collab/transport'
 import { docxHost } from '../src/collab/docx-host'
@@ -258,6 +258,11 @@ describe('the documents a diagram is drawn into', () => {
     ['a.md', '\uFEFF---\r\na\r\n...\r\n\r\nb\r\n', MARKDOWN_RULE_REV],
     ['a.md', '---\ntitle: a\n---\n\nb\n', MARKDOWN_REV],
     ['a.md', '---\n\na\n\nb\n', MARKDOWN_REV],
+    ['a.md', 'a[^1]\n\n[^1]: note\n\n    - ## b\n', MARKDOWN_ITEM_REV],
+    ['a.md', '<table><tr><td>\n\n**a**\n\n</td></tr></table>\n', MARKDOWN_CELLS_REV],
+    ['a.md', '- ## b\n\n<table><tr><td>\n\n- ## a\n\n```mermaid\ngraph TD\nA-->B\n```\n\n</td></tr></table>\n', MARKDOWN_CELLS_REV],
+    ['a.md', '---\n\n<table><tr><td>\n\na\n\n</td></tr></table>\n\n---\n', MARKDOWN_CELLS_REV],
+    ['a.md', '<table><tr><td>\na\n</td></tr></table>\n', MARKDOWN_HTML_REV],
     ['a.html', '<p>a</p><pre class="mermaid">sequenceDiagram\ndestroy Ann</pre><p>b</p>', DRAWN_REV],
     ['a.html', "<p>a</p><pre><code class='x language-plantuml'>@startuml\ncreate Ann\n@enduml</code></pre><p>b</p>", DRAWN_REV],
     ['a.html', '<p>a</p><pre><code class=lang-uml>create Ann</code></pre>', DRAWN_REV],

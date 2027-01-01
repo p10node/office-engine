@@ -4,7 +4,7 @@ import { markdownParas } from '../src/core/plain'
 import { anchorName, openHref, safeHref } from '../src/core/url'
 import { cleanName } from '../src/core/names'
 import type { Block } from '../src/core/docx/types'
-import { anchorBlock } from '../src/react/docx/anchors'
+import { anchorPlace } from '../src/react/docx/anchors'
 
 describe('safeHref', () => {
   test('web, mail, phone, FTP, relative and in-document links are kept as they are', () => {
@@ -81,7 +81,7 @@ describe('openHref: what a view follows', () => {
     const p = (text: string, more: { bm?: string[]; outline?: number } = {}) => ({ t: 'p', ps: { outline: more.outline }, runs: [{ t: 'text', text, s: {} }], bm: more.bm }) as unknown as Block
     const cell = { t: 'tbl', rows: [{ cells: [{ blocks: [p('x', { bm: ['InCell'] })] }] }] } as unknown as Block
     const blocks = [p('Getting started', { outline: 0 }), p('body', { bm: ['_Toc1'] }), cell, p('Getting started', { outline: 1 }), p('Été & 2!', { outline: 1 })]
-    const at = (n: string) => anchorBlock(blocks, n)
+    const at = (n: string) => Number(anchorPlace(blocks, n) ?? -1)
     expect([at('_toc1'), at('InCell'), at('getting-started'), at('getting-started-1'), at('%C3%A9t%C3%A9--2'), at('_top'), at('body'), at('%')]).toEqual([1, 2, 0, 3, 4, 0, -1, -1])
   })
 })

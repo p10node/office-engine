@@ -24,6 +24,7 @@ import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
 import { ruledFront } from './markdown/blocks'
 import { titlesOf } from './markdown/titles'
+import { filledParas } from './markdown/htmlcells'
 import { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -348,20 +349,30 @@ function markdownDocument({ units, notes }: SourceUnits): ImportPara[] {
 /** a paragraph of a block of HTML, or the cells of a table of one, aligned as what is around it in the file says */
 function aligned(p: ImportPara, al: NonNullable<SourceUnit['al']>): ImportPara {
   if (p.table) return { ...p, table: { ...p.table, rows: p.table.rows.map((r) => r.map((c) => ({ ...c, paras: c.paras.map((q) => aligned(q, al)) }))) } }
-  return p.align || p.rule ? p : { ...p, align: al }
+  // (code stands at the left wherever it is)
+  return p.align || p.rule || p.code !== undefined ? p : { ...p, align: al }
+}
+
+/** paragraphs of Markdown in a cell that is aligned to the left, in a block that is not: they say it, or they would be as the block is */
+function toTheLeft(p: ImportPara): ImportPara {
+  if (p.table) return { ...p, table: { ...p.table, rows: p.table.rows.map((r) => r.map((c) => ({ ...c, paras: c.paras.map(toTheLeft) }))) } }
+  return p.align || p.rule ? p : { ...p, align: 'left' }
 }
 
 /** `notes`: the text of each footnote, by its number */
-function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
+export function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   const begun = new Set<object>()
-  return units.flatMap((u): ImportPara | ImportPara[] => {
+  return units.flatMap((u, at): ImportPara | ImportPara[] => {
+    // (the block behind it is a paragraph with its marker)
+    if (u.leads !== undefined) return []
     if (u.k === 'html') {
       // (in a quote or an item all of it stands in as far as they do)
       const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth ? { indent: u.depth } : {}) }
       // (GitHub draws lines between the cells of every table)
-      const paras = u.html!.paras.map((p) => (u.al ? aligned(p, u.al) : p)).map((p) => (p.table ? { ...p, table: { ...p.table, borders: true } } : p))
+      const { paras: own, filled } = u.html!
+      const paras = (filled && (u.al || notes.length) ? filledParas(filled, (s) => unitParas(s.read.units, notes).map((p) => (s.al === 'left' && u.al ? toTheLeft(p) : p))) : own).map((p) => (u.al ? aligned(p, u.al) : p)).map((p) => (p.table ? { ...p, table: { ...p.table, borders: true } } : p))
       // (an indent of its own comes on top: replaced, the save would take it out of the file)
-      return u.q || u.depth ? paras.map((p) => (p.table || p.list ? p : { ...p, ...place, ...(u.depth ? { indent: (p.indent ?? 0) + u.depth } : {}) })) : paras
+      return u.q || u.depth ? paras.map((p) => (p.table || p.list ? p : { ...p, ...place, ...(p.quote ? { quote: u.q + p.quote } : {}), ...(u.depth ? { indent: (p.indent ?? 0) + u.depth } : {}) })) : paras
     }
     if (u.k === 'table') {
       const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y, notes), ...(u.align[x] || u.al ? { align: (u.align[x] || u.al) as 'left' } : {}) }] })))
@@ -369,33 +380,41 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
     }
     const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth && !(u.k === 'text' && u.list) ? { indent: u.depth } : {}) }
     if (u.k === 'rule') return { runs: [], rule: true, ...place }
-    if (u.k === 'code') return { runs: u.text ? [{ text: u.text }] : [], code: u.lang, ...place }
+    const item = units[at - 1]?.leads !== undefined ? units[at - 1] : u
+    const first = item.listId && !begun.has(item.listId)
+    if (item.listId) begun.add(item.listId)
+    const marker = item.k === 'text' && item.list ? { list: item.list === 2 ? ('number' as const) : ('bullet' as const), level: item.depth - 1, listId: item.listId, ...(first && item.list === 2 && item.start !== 1 ? { start: item.start } : {}), ...(item.leads ? { quoteIn: item.leads } : {}) } : {}
+    if (u.k === 'code') return { runs: u.text ? [{ text: u.text }] : [], code: u.lang, ...marker, ...place }
     if (u.image) return { runs: [], align: 'center', image: { ...u.image, alt: u.runs[0].alt }, ...place }
-    const first = u.listId && !begun.has(u.listId)
-    if (u.listId) begun.add(u.listId)
     return {
       runs: importRuns(u.runs, u.pictures, false, notes),
       ...(u.h ? { heading: u.h } : {}),
-      ...(u.list ? { list: u.list === 2 ? ('number' as const) : ('bullet' as const), level: u.depth - 1, listId: u.listId } : {}),
-      ...(first && u.list === 2 && u.start !== 1 ? { start: u.start } : {}),
+      ...marker,
       ...(u.al ? { align: u.al } : {}),
       ...place,
     }
   })
 }
 
-/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, and that text between two rules at the start shows (see `OpenResult.itemHeads`, `OpenResult.firstRule`) */
+/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, that text between two rules at the start shows, and that a table of HTML in it goes on over blank lines (see `OpenResult.itemHeads`, `OpenResult.firstRule`, `OpenResult.readCells`) */
 export interface MarkdownSays {
   titles?: Record<string, string>
   itemHeads?: true
   firstRule?: true
+  readCells?: true
 }
 
 /** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
 export function markdownParas(md: string, says?: (of: MarkdownSays) => void): ImportPara[] {
   const read = unitsOfSource(heldText(md).text)
   const titles = says && titlesOf(read.marked)
-  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}), ...(!read.source.front && ruledFront(read.source.lines) ? { firstRule: true } : {}) })
+  const any = (is: (u: SourceUnit) => boolean) => [read.units, ...read.notes.map((n) => n.units)].some((units) => units.some(is))
+  says?.({
+    ...(titles ? { titles } : {}),
+    ...(any((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}),
+    ...(!read.source.front && ruledFront(read.source.lines) ? { firstRule: true } : {}),
+    ...(any((u) => !!u.html?.apart) ? { readCells: true } : {}),
+  })
   return markdownDocument(read)
 }
 

@@ -87,13 +87,31 @@ export type Block =
   | { t: 'heading'; level: number; children: Inline[] }
   | { t: 'rule' }
   /** a block of HTML, its lines without the marks of quotes and items (the viewer's reading only) */
-  | { t: 'html'; text: string }
+  | { t: 'html'; text: string; cells?: Cells }
   /** `lang`: the first word after the fence, lower-cased ('' for none and for indented code); each line ends in `\n` */
   | { t: 'code'; lang: string; text: string; fenced: boolean }
   | { t: 'quote'; children: Block[] }
   | { t: 'list'; ordered: boolean; start: number; tight: boolean; items: ListItem[] }
   /** every row has at most as many cells as the header */
   | { t: 'table'; align: Align[]; head: Inline[][]; rows: Inline[][][] }
+
+/**
+ * A block of HTML that goes on over blank lines, because a `<table>` begins in it: what stands between is the content of
+ * its cells, HTML and Markdown (CommonMark ends a block of HTML at a blank line, a page only ends the table at its end)
+ */
+export interface Cells {
+  /** all its text, without the marks of the quotes and items around it */
+  text: string
+  /** its lines, those with Markdown and HTML on them cut in two (or more) */
+  lines: string[]
+  /**
+   * the stretches of `lines` that are Markdown; `silent`: one of nothing but link definitions, which may stand anywhere;
+   * `begins`, `ends`: HTML stands on the same line before it, behind it
+   */
+  runs: { from: number; to: number; silent: boolean; begins?: true; ends?: true }[]
+  /** the blocks CommonMark has there, one after the other (read when they are asked for) */
+  blocks: Block[]
+}
 
 export interface ListItem {
   /** a task list item: whether it is ticked */
