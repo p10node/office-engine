@@ -276,14 +276,19 @@ describe('charts', () => {
   const chart = (series: string, said = '') =>
     parseXml(`<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${said}${series}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`)
   const theme = { colors: { accent1: '#4472c4', accent2: '#ed7d31', tx1: '#000000', dk1: '#000000' }, major: '', minor: '', fillStyles: [], bgFillStyles: [], lineStyles: [] } as never
-  const read = async (root: XEl, slides: boolean) => (await readSavedChart(root, { theme, slides }))!
+  const read = async (root: XEl, left: boolean) => (await readSavedChart(root, { theme, slides: true, left }))!
 
-  test('a bar chart of one series that says nothing varies its colors and inverts negative bars on a slide (#1344)', async () => {
+  test('a bar chart that says nothing varies the colors of its one series and inverts negative bars on a slide (#1344)', async () => {
     const on = await read(chart(ser(0)), true)
     expect([on.groups[0].varyColors, on.groups[0].series[0].invertIfNegative]).toEqual([true, true])
     expect(renderChart(on, 400, 300)).toContain('fill="#ffffff" stroke="#000000"')
-    for (const m of [await read(chart(ser(0)), false), await read(chart(ser(0).replace('<c:val>', '<c:invertIfNegative val="0"/><c:val>'), '<c:varyColors val="0"/>'), true)])
-      expect([m.groups[0].varyColors, m.groups[0].series[0].invertIfNegative]).toEqual([false, false])
+    const said = ser(0).replace('<c:val>', '<c:invertIfNegative val="0"/><c:val>')
+    // (in a file of Office 2007 neither is on; of several series the colors are one for each)
+    const cases: [XEl, boolean, boolean][] = [[chart(ser(0)), false, false], [chart(ser(0) + ser(1)), true, true], [chart(said, '<c:varyColors val="0"/>'), true, false]]
+    for (const [root, left, inverts] of cases) {
+      const { varyColors, series } = (await read(root, left)).groups[0]
+      expect([varyColors, series[0].invertIfNegative]).toEqual([false, inverts])
+    }
   })
 })
 

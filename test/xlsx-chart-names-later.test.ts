@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { renderChart } from '../src/core/xlsx/chart-svg'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { of2007 } from './office-2007'
 import { book, openBook, rows, type Opened } from './xlsx-builder'
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -23,7 +24,7 @@ const ANCHOR =
 /** Limit and Cash in B and C; in A three months, in D three dates (serials), in E two years over them */
 const open = async (plot: string) =>
   openBook(
-    await book({
+    await of2007(await book({
       sheets: [
         {
           name: 'S',
@@ -40,7 +41,7 @@ const open = async (plot: string) =>
       types:
         '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
         '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
-    }),
+    })),
   )
 const modelOf = async (o: Opened): Promise<ChartModel> => ((await o.engine.call('xlsx.drawings', [0])) as SheetDrawing[])[0].model!
 const texts = (m: ChartModel) => [...renderChart(m, 500, 300).matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)].map((x) => x[1].replace(/<[^>]*>/g, ''))

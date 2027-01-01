@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { renderChart } from '../src/core/xlsx/chart-svg'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { of2007 } from './office-2007'
 import { book, openBook, rows, type Opened } from './xlsx-builder'
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -36,7 +37,7 @@ const open = async (plot: string, o: Shown = {}) => {
   const hide = [...(o.hide ?? '')].map((c) => 'ABCD'.indexOf(c) + 1)
   const cells = rows([['Month', 'Plan', 'Actual', 'Last'], ['Jan', 40, 38, 30], ['Feb', 42, 44, 31], ['Mar', 45, 43, 32]])
   return openBook(
-    await book({
+    await of2007(await book({
       sheets: [
         {
           name: 'S',
@@ -54,7 +55,7 @@ const open = async (plot: string, o: Shown = {}) => {
       types:
         '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
         '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
-    }),
+    })),
   )
 }
 const modelOf = async (o: Opened): Promise<ChartModel> => ((await o.engine.call('xlsx.drawings', [0])) as SheetDrawing[])[0].model!

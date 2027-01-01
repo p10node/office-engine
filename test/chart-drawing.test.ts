@@ -1056,7 +1056,8 @@ describe('the color chosen for negative bars (#1612)', () => {
   test('a point has its own word, and its own color', async () => {
     const point = (own: string, ext = '') => `${blue}<c:invertIfNegative val="1"/><c:dPt><c:idx val="1"/>${own}<c:spPr><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></c:spPr>${ext}</c:dPt>`
     const fill = async (before: string, after = chosen(red)) => (await drawn(after, before)).fills[1]
-    expect(await fill(point(''))).toBe('#ff0000')
+    // (one that says nothing is not inverted, as in Excel)
+    expect(await fill(point(''))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="0"/>'))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="1"/>', chosen(red.replace('FF0000', 'FFC000'))))).toBe('#ffc000')
     // (the series is not inverted, the point is)
