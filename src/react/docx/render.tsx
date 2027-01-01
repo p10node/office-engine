@@ -19,7 +19,7 @@ import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../cor
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
 import { lineRatio } from './line-height'
-import { markAttr, tabPieces, tabsAttr } from './tabs'
+import { inWords, markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
 import { anchorName, openHref } from '../../core/url'
@@ -276,11 +276,11 @@ function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
 
 /**
  * The text of a run with the characters of other scripts in their fonts and sizes: the style of all of it, and what
- * goes in it. `show` draws a stretch of it (`alone`: all of it).
+ * goes in it. `show` draws a stretch of it, which begins at `from` (`alone`: all of it).
  */
-function inScripts(text: string, s: RunStyle, show: (text: string, alone?: boolean) => ReactNode = (t) => t, exact?: boolean): [RunStyle, ReactNode] {
+function inScripts(text: string, s: RunStyle, show: (text: string, alone: boolean, from: number) => ReactNode = (t) => t, exact?: boolean): [RunStyle, ReactNode] {
   const parts = scriptParts(text, s)
-  if (!parts || parts.length === 1) return [parts?.[0].s ?? s, show(text, true)]
+  if (!parts || parts.length === 1) return [parts?.[0].s ?? s, show(text, true, 0)]
   return [
     s,
     parts.map((p, i) => {
@@ -294,7 +294,7 @@ function inScripts(text: string, s: RunStyle, show: (text: string, alone?: boole
         ...(!p.s.b !== !s.b ? { fontWeight: p.s.b ? 700 : 400 } : {}),
         ...(!p.s.i !== !s.i ? { fontStyle: p.s.i ? 'italic' : 'normal' } : {}),
       }
-      const drawn = show(text.slice(p.from, p.to))
+      const drawn = show(text.slice(p.from, p.to), false, p.from)
       return <Fragment key={i}>{Object.keys(css).length ? <span style={css}>{drawn}</span> : drawn}</Fragment>
     }),
   ]
@@ -874,6 +874,19 @@ function tabsLaidOut(p: Paragraph): boolean {
   return !!p.ps.tabs?.length || (p.code === undefined && (line || !!p.ps.indL || (p.ps.indFirst ?? 0) < 0))
 }
 
+/** where the last tab of a justified paragraph is: a line of it is stretched only behind its last tab (see `keepWords` in tabs.ts) */
+function lastTab(p: Paragraph): number | undefined {
+  if ((p.ps.align !== 'justify' && p.ps.align !== 'distribute') || p.code !== undefined) return undefined
+  let o = 0
+  let last: number | undefined
+  for (const x of p.runs) {
+    const at = x.t === 'text' || x.t === 'ref' ? x.text.lastIndexOf('\t') : -1
+    if (at >= 0) last = o + (x.t === 'text' ? at : 1)
+    o += x.t === 'text' ? x.text.length : 1
+  }
+  return last
+}
+
 /**
  * The text of a run as the elements it is drawn in: each tab one, and the text between them up to each line break, where
  * text can stand at a stop past the edge of the paragraph (it is moved there, see tabs.ts); else one.
@@ -927,7 +940,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, words = 0, box, exact, bare, later }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; /** how much of it stands before the last tab of a justified paragraph (see `lastTab`) */ words?: number; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = bare ? {} : {
@@ -944,7 +957,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
   switch (x.t) {
     case 'text': {
       const tc = x.tc
-      const [s, text] = inScripts(x.text, x.s, tabs ? (t) => tabPieces(t) : undefined, exact)
+      const [s, text] = inScripts(x.text, x.s, tabs ? (t, _, from) => tabPieces(t, undefined, undefined, false, words - from) : undefined, exact)
       const span = (
         <span
           data-o={o}
@@ -973,14 +986,15 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
         <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
-          {letters(s, String(v), exact)}
+          {letters(s, words > 0 ? inWords(String(v)) : String(v), exact)}
         </span>
       )
     }
     case 'ref': {
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s, ctx.sz)} sz={x.s.sz} exact={exact} />
       // (tabs of its own are counted over all of its text; text beside a tab is in an element, which can be moved to a stop past the edge)
-      const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined, exact)
+      const before = words > 0 ? Infinity : 0
+      const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true, before)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true, before) : <span>{before ? inWords(t) : t}</span>) : undefined, exact)
       // what the mark of a note says of it to a screen reader, on the link to it while reading
       const named =
         x.note && x.text && ctx.noteId !== undefined && !ctx.repeat
@@ -1259,6 +1273,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
+  const still = lastTab(p)
   // (the lines of a number at the decimal tab stop of its cell: each in elements of its own, see `layoutDecimals`)
   const dec = ctx.cell ? cellDecimal(p) : undefined
   // (a paragraph split across pages is one heading, or one item, at its first part)
@@ -1294,7 +1309,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
-      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} later={!first} />)
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs || still !== undefined} words={(still ?? 0) - a} box={box} exact={exact} later={!first} />)
       else {
         // (one link around them, not one each)
         const href = shown.t === 'text' ? shown.href : undefined
@@ -1302,7 +1317,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         const views = parts.map((text, k) => {
           // (one box around them)
           const sides = box === undefined ? undefined : `${k || box.includes('l') ? 'l' : ''}${k < parts.length - 1 || box.includes('r') ? 'r' : ''}`
-          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs box={sides} exact={exact} />
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs words={(still ?? 0) - at} box={sides} exact={exact} />
           at += text.length
           return view
         })

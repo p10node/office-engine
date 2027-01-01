@@ -20,18 +20,46 @@ type AbsTab = { a: string; indent?: boolean; ld?: string }
 /**
  * Text with each of its tabs an element of its own, given its width by `layoutTabs`. An absolute position tab says
  * where it goes: `ptab` is the first tab's, `tabs` each one's when there are several (null: a tab to the next stop).
- * `apart`: the text between them is in elements too.
+ * `apart`: the text between them is in elements too. `words`: so many of its characters stand before the last tab of a
+ * justified paragraph, each word of them in an element (see `keepWords`).
  */
-export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[], apart = false): ReactNode {
-  if (!text.includes('\t')) return text
+export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[], apart = false, words = 0): ReactNode {
+  if (!text.includes('\t')) return words > 0 ? inWords(text) : text
   const out: ReactNode[] = []
+  let at = 0
   text.split('\t').forEach((part, i) => {
     if (i > 0) {
       const abs = tabs ? tabs[i - 1] : i === 1 ? ptab : undefined
       out.push(createElement('span', { key: i, className: 'de-tabchar', 'data-ptab': abs?.a, 'data-rel': abs?.indent ? 'indent' : undefined, 'data-ld': abs?.ld }, '\t'))
     }
-    if (part) out.push(apart ? createElement('span', { key: `t${i}` }, part) : part)
+    const shown = at < words ? inWords(part) : part
+    if (part) out.push(apart ? createElement('span', { key: `t${i}` }, shown) : shown)
+    at += part.length + 1
   })
+  return out
+}
+
+/**
+ * Where a justified line can be stretched: at its spaces, and between East Asian letters. Each match ends at such a
+ * place; the last kind is a word with none behind it (without it, a long one would be tried from each of its letters).
+ */
+const STRETCHED = /([\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]\p{M}*|[^\s\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]*\s+)|[^\s\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef\u{20000}-\u{3ffff}]+/gu
+
+/** signs beside which a browser stretches a line as beside East Asian letters: numbers in circles, squares, stars, emoji */
+const SIGNS = /[\u02c7-\u02d9\u2020-\u2bff\u{1f000}-\u{1faff}]/u
+
+/** the words of `text` with the spaces behind each, in elements; what has nothing to be stretched in is as it was */
+export function inWords(text: string): ReactNode {
+  const out: ReactNode[] = []
+  let at = 0
+  for (const m of text.matchAll(STRETCHED)) {
+    if (!m[1] && !SIGNS.test(m[0])) continue
+    if (m.index > at) out.push(text.slice(at, m.index))
+    out.push(createElement('span', { key: m.index, className: 'de-word' }, m[0]))
+    at = m.index + m[0].length
+  }
+  if (!out.length) return text
+  if (at < text.length) out.push(text.slice(at))
   return out
 }
 /** where a tab goes without a stop set, in a document that does not say: the next half inch */
@@ -196,8 +224,11 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // (between two words of the other direction the gap of a tab would be a space of theirs: the columns of a header are
   // held apart by a mark of the paragraph's direction. Not with ordinary tabs, where the caret has to pass it)
   const dir = tabs.some((t) => t.dataset.ptab) ? (rtl ? 'rtl' : 'ltr') : undefined
+  // (the lines of a justified paragraph are read before they are stretched)
+  const spread = doc && pel.style.textAlign === 'justify' ? pel.style.textAlignLast : undefined
   yield () => {
-    if (align !== undefined) pel.style.textAlign = 'start'
+    if (align !== undefined || spread !== undefined) pel.style.textAlign = 'start'
+    if (spread) pel.style.textAlignLast = 'auto'
     for (const t of tabs) {
       t.dataset.on = ''
       if (dir) t.dataset.dir = dir
@@ -318,6 +349,12 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     }
   }
   if (align !== undefined) yield () => (pel.style.textAlign = align)
+  if (spread !== undefined) {
+    yield () => {
+      pel.style.textAlign = 'justify'
+      pel.style.textAlignLast = spread
+    }
+  }
 }
 
 /**
@@ -625,6 +662,51 @@ export function layoutTabs(root: ParentNode | null | undefined) {
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
   layoutParas(paras)
   for (const pel of apart) layoutParas([pel])
+  // (it moves no line break: nothing to do for a text that is only measured)
+  if (!(root as Element).matches?.('.de-measure')) keepWords(root)
+}
+
+/**
+ * A justified line is stretched behind its last tab only, as in the PDF: the words that stand before it on that line are
+ * kept as they are (`data-still`; the tabs always are, see the style sheet). That moves no line break and changes no
+ * height, so all paragraphs are read together, and only what changed is written.
+ */
+function keepWords(root: ParentNode) {
+  const paras = new Set(Array.from(root.querySelectorAll<HTMLElement>('.de-word'), (word) => word.closest<HTMLElement>('.de-p')!))
+  // (a turned text box is read upright)
+  const turns = new Map<HTMLElement, string>()
+  for (const pel of paras) {
+    const frame = pel.closest<HTMLElement>('.de-tframe')
+    if (frame?.style.transform) turns.set(frame, frame.style.transform)
+  }
+  for (const frame of turns.keys()) frame.style.transform = ''
+  const writes: [HTMLElement, boolean][] = []
+  for (const pel of paras) {
+    // (the lines of a cell or a text box can run up or down: the next one is beside this one)
+    const box = pel.closest('.de-turn, .de-tframe')
+    const beside = !!box && (box.ownerDocument.defaultView ?? window).getComputedStyle(box).writingMode !== 'horizontal-tb'
+    const still = new Set<HTMLElement>()
+    /** the words of the line so far, and from where to where that goes */
+    let line: HTMLElement[] = []
+    let [top, bottom] = [Infinity, -Infinity]
+    const all = Array.from(pel.querySelectorAll<HTMLElement>('.de-word, .de-tabchar')).filter((el) => el.closest('.de-p') === pel)
+    for (const el of all) {
+      for (const r of el.getClientRects()) {
+        const [a, b] = beside ? [r.left, r.right] : [r.top, r.bottom]
+        // (the next line is below this one, in the next column above it; beside it on either side)
+        if ((a + b) / 2 > bottom || (beside ? (a + b) / 2 : b) < top) (line = []), ([top, bottom] = [a, b])
+        else [top, bottom] = [Math.min(top, a), Math.max(bottom, b)]
+      }
+      if (el.classList.contains('de-word')) line.push(el)
+      else {
+        for (const word of line) still.add(word)
+        line = []
+      }
+    }
+    for (const el of all) if (still.has(el) !== el.hasAttribute('data-still')) writes.push([el, still.has(el)])
+  }
+  for (const [frame, turn] of turns) frame.style.transform = turn
+  for (const [el, on] of writes) el.toggleAttribute('data-still', on)
 }
 
 /** `k` shares of the paragraph's width and `c` px */

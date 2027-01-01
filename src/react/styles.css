@@ -554,6 +554,8 @@
 /* a justified paragraph going on on the next page: its last line here is not its last, it is justified (an empty
    line after it takes the place of the last; the part's height is set, that line is outside it) */
 .de-p.de-just::after { content: ''; display: inline-block; width: 100%; }
+/* a justified line is stretched behind its last tab only, as in the PDF: not at a tab, nor at the words before it (docx/tabs.ts) */
+.de-tabchar, .de-word[data-still] { text-justify: none; }
 .de-marker-box { display: inline-block; text-indent: 0; white-space: pre; }
 /* a line may end after such a box, and does before a word it has no room for. Not where that word is longer than a
    line (docx/tabs.ts): it begins beside the number, as in a paragraph without one */
