@@ -8,6 +8,7 @@ import { diagramElements } from '../pptx/parser'
 import type { Box, SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { chartTheme } from '../xlsx/chart-theme'
+import { fraction } from '../color'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, SKIP_EXT, type Rels } from '../opc'
@@ -473,14 +474,14 @@ function anchorFloat(a: XEl): Float {
     const off = kid(e, 'posOffset')
     const al = kid(e, 'align')
     const pct = kid(e, tag === 'positionH' ? 'pctPosHOffset' : 'pctPosVOffset')
-    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined, pct: pct ? (Number(pct.t.trim()) || 0) / 100000 : undefined }
+    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined, pct: pct ? (fraction(pct.t.trim()) ?? 0) : undefined }
   }
   const h = pos('positionH')
   const v = pos('positionV')
-  // (in thousandths of a percent; 0: none is said, and `wp:extent` is the size)
+  // (0: none is said, and `wp:extent` is the size)
   const share = (tag: string, of: string, from: string): Share | undefined => {
     const e = kid(a, tag)
-    const n = Number(kid(e, of)?.t.trim()) / 100000
+    const n = fraction(kid(e, of)?.t.trim()) ?? 0
     return n > 0 ? [Math.min(n, 100), e!.a.relativeFrom ?? from] : undefined
   }
   const [sw, sh] = [share('sizeRelH', 'pctWidth', 'margin'), share('sizeRelV', 'pctHeight', 'margin')]
@@ -1561,7 +1562,7 @@ export class Converter {
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
       const sr = desc(gd, 'srcRect')
-      const cut = (v: string | undefined) => Math.max(0, Math.min(num(v, 0)! / 100000, 1))
+      const cut = (v: string | undefined) => Math.max(0, Math.min(fraction(v) ?? 0, 1))
       const crop = sr && cropOf([cut(sr.a.l), cut(sr.a.t), cut(sr.a.r), cut(sr.a.b)])
       const pic = hidden ? undefined : (node ?? kid(gd, 'pic'))
       const drawn = pic && this.drawnPicture(read(pic), target)

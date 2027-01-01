@@ -3,6 +3,7 @@
  * text takes: the side the text is anchored to stays where it is on the slide, and the groups around the shape go on
  * holding what they hold. Text that shrinks to fit its shape (`normAutofit`) is given the scale it needs.
  */
+import { percentage } from '../color'
 import { el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, setAttr, setOrdered, type RChild, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
 import { acrossOf } from './direction'
@@ -184,9 +185,9 @@ export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid:
 
 /**
  * Writes the scale `size.shrink` of text that shrinks to fit its shape (`normAutofit`) into the shape's own body
- * properties, unless the text is drawn by it already. Returns whether it did.
+ * properties, unless the text is drawn by it already. Returns whether it did. `strict`: as such a file has it.
  */
-export function shrinkText(shape: RNode, model: SlideModel, sid: number, size: TextSize): boolean {
+export function shrinkText(shape: RNode, model: SlideModel, sid: number, size: TextSize, strict: boolean): boolean {
   const text = model.els.find((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)?.text
   const [scale, reduce] = Array.isArray(size.shrink) ? size.shrink : []
   // (the numbers come from the client: what is not a share is none)
@@ -196,8 +197,8 @@ export function shrinkText(shape: RNode, model: SlideModel, sid: number, size: T
   if (!body) return false
   const A = prefixOf(body.q)
   const fit = el(`${A}normAutofit`, {
-    ...(scale! < 1 ? { fontScale: String(Math.round(scale! * 100000)) } : {}),
-    ...(reduce! > 0 ? { lnSpcReduction: String(Math.round(reduce! * 100000)) } : {}),
+    ...(scale! < 1 ? { fontScale: percentage(scale!, strict) } : {}),
+    ...(reduce! > 0 ? { lnSpcReduction: percentage(reduce!, strict) } : {}),
   })
   body.c = body.c.filter((c) => !(isNode(c) && /^(noAutofit|normAutofit|spAutoFit)$/.test(local(c.q))))
   setOrdered(body, fit, 'normAutofit', ['prstTxWarp', 'noAutofit', 'normAutofit', 'spAutoFit', 'scene3d', 'sp3d', 'flatTx', 'extLst'])
