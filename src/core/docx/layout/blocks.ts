@@ -8,6 +8,7 @@ import type { DrawItem, Matrix, Rgba, TagNode } from '../../draw/types'
 import { parseLine } from '../border-lines'
 import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
 import { spaceOf } from '../spacing'
+import { repeatsHead } from '../keep-rows'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { CHANGED_FILL, shownIn } from '../spec'
@@ -868,7 +869,8 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         top.push(y + rest)
         continue
       }
-      const forced = !!how.force && y === 0
+      // (below all of the header rows at the top of a page too: the next page, where they stand again, has no more room)
+      const forced = !!how.force && (y === 0 || (ri === head && !at.ri && !at.used && !foot && repeatsHead(y, room)))
       for (const c of row.cells) open.set(c, k)
       // does the row go in whole? (a cell merged down to it may need more of it, for what the pages before left)
       let h = rest
@@ -931,7 +933,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         // (every cell that starts in the row shows its first line with the others, or the row is not cut here)
         let each = true
         for (const [c, s] of open) {
-          const v = cellPart(c, s, y + avail, { force: force && s === 0 })
+          const v = cellPart(c, s, y + avail, { force: force && (s === 0 || s === k) })
           takes.push([c, s, v])
           if (!v) continue
           if (!v.part.none) {

@@ -286,6 +286,12 @@ function flowSections(input: FlowInput): Section[] {
   })
 }
 
+/** the last paragraph of a chain of keep-with-next ones too long for a page, from `i` on: all of it is let go */
+function chainEnd(blocks: Block[], i: number): number {
+  for (let n = blocks[i + 1]; n?.t === 'p' && n.ps.keepNext; n = blocks[i + 1]) i++
+  return i
+}
+
 class Flow {
   pages: PageState[] = []
   page!: PageState
@@ -710,13 +716,22 @@ class Flow {
     return this.bottom - this.page.y
   }
 
+  /** the height a page has for text: what does not fit this one, above its footnotes or below another section, may fit the next */
+  private get pageH(): number {
+    return this.page.bottom - this.page.top
+  }
+
+  /** nothing of the text is placed yet in a column that starts at the top of the page */
+  private get begins(): boolean {
+    return !this.footOf(this.page).full && this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01
+  }
+
   /**
-   * Nothing is placed yet in a column that starts at the top of the page: what does not fit goes on it anyway (in a
-   * column a continuous section begins lower down, it goes on in the next column or page instead)
+   * Nothing at all is: what does not fit goes on it anyway (not where a footnote goes on, nor in a column a continuous
+   * section begins lower down: it goes on in the next column or page instead)
    */
   private get atTop(): boolean {
-    const foot = this.footOf(this.page)
-    return !foot.carried && !foot.full && this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01
+    return this.begins && !this.footOf(this.page).carried
   }
 
   // ---- floats -------------------------------------------------------------------
@@ -778,7 +793,7 @@ class Flow {
     const page = this.page
     let need = 0
     let end = from
-    const limit = this.bottom - frame.top
+    const limit = this.pageH
     // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
     let memo = this.chain
     if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
@@ -829,7 +844,10 @@ class Flow {
         done = true
         break
       }
-      if (need > limit) break
+      if (need > limit + 0.01) {
+        end = chainEnd(blocks, end)
+        break
+      }
     }
     // (the chain ended within the page: each paragraph of it knows what follows it)
     if ((done || end >= blocks.length) && need <= limit) {
@@ -867,7 +885,7 @@ class Flow {
   /** whether a floating table as laid out floats: one higher than a page or with a footnote call is in the flow */
   private floats(tb: TBox): boolean {
     const h = tb.rows.reduce((a, r) => a + r.h, 0)
-    return floatsTable(h, this.bottom - this.frame.top) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
+    return floatsTable(h, this.pageH) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
   }
 
   /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
@@ -971,17 +989,17 @@ class Flow {
           continue
         }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
-        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
+        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)) {
           const { need, end } = await this.chainNeed(blocks, i, i, pb)
-          if (need > this.bottom - frame.top) (this.loose = end), (this.looseIn = blocks)
-          else if (need > this.room + 0.01) {
+          if (need > this.pageH + 0.01) (this.loose = end), (this.looseIn = blocks)
+          else if (!this.atTop && need > this.room + 0.01) {
             unplace()
             await this.advance()
             continue
           }
         }
         // keep lines together: the whole paragraph on the next page when it fits one
-        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && whole <= this.bottom - frame.top) {
+        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && whole <= this.pageH) {
           unplace()
           await this.advance()
           continue
@@ -1259,14 +1277,14 @@ class Flow {
       else lines.set(n.y, [n.ref])
     }
     let h = 0
-    let last = false
     const counted = new Set<string>()
-    for (const refs of lines.values()) {
+    for (const [, refs] of [...lines].sort((a, b) => a[0] - b[0])) {
       const one = this.notesRoom(refs, more || h > 0, counted)
       h += one.h
-      last ||= !!one.last
+      // (the notes after one that goes on wait for the next pages: they take no room here)
+      if (one.last) return { h, last: true }
     }
-    return { h, last }
+    return { h }
   }
 
   /**
@@ -1391,16 +1409,14 @@ class Flow {
       const page = this.page
       const frame = this.frame
       const sink = this.sinkOf(page)
-      // the header rows again at the top of each page the table goes on on (when they leave room for a row)
-      let headed = false
-      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && repeatsHead(headH, this.bottom - frame.top) && this.atTop) {
-        // (the repeated rows are read once, where the table begins)
-        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH + tb.headLine(at?.ri ?? 0)))
-        headed = true
-      }
-      // (a page holding only the repeated header rows is a page the table starts on: what does not fit goes on it)
-      const top = page.y
-      const atTop = this.atTop || (headed && page.y <= top + 0.01)
+      const from = at?.ri ?? 0
+      const used = at?.used ?? 0
+      const limit = this.pageH
+      const atTop = this.atTop
+      const heads = tb.head && repeatsHead(headH, limit) ? tb.head : 0
+      // the header rows again at the top of each page the table goes on on, above the rest of a footnote too
+      const again = continued && heads && from >= heads && this.begins ? headH + tb.headLine(from) : 0
+      const room = this.room - again
       // (the notes of its cells laid out, so that the rows can be tried with them)
       // (the rows this page can reach, and those that reach down to them: no more, so as not to walk the table again
       // for each of its pages)
@@ -1410,9 +1426,6 @@ class Flow {
         this.notesLaid.add(tb.rows[r])
       }
       // rows that keep with the next are not parted from it: the part ends before the first of them that do not fit
-      const from = at?.ri ?? 0
-      const used = at?.used ?? 0
-      const limit = this.bottom - frame.top
       // (a chain too long for a page, the table in it, is cut as any text)
       const loose = this.looseIn === blocks && i <= this.loose
       const keeps = loose ? [] : this.keptOf(t, tb, limit)
@@ -1420,16 +1433,20 @@ class Flow {
       const after = keeps[n - 1] && i + 1 < blocks.length ? (await this.chainNeed(blocks, i + 1, i)).need : 0
       /** the next row that begins a page: the part ends above it at the latest */
       const stop = breaks.find((r) => r > from)
-      const fit = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
+      let fit = keepBreak(keeps, left, from, room, atTop, after <= limit ? after : 0)
+      // (the header rows a page begins with are not parted, nor left alone on it)
+      if (fit !== undefined && atTop && fit > from && fit <= heads) fit = undefined
       const upto = stop !== undefined && !(fit !== undefined && fit < stop) ? stop : fit
       if (upto === from) {
         await this.advance()
         continue
       }
-      const part = tb.take(at, this.room, { force: atTop, upto }, tb.head, this.tableNotes)
+      const part = tb.take(at, room, { force: atTop, upto }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
       const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0) && part.next.ri !== stop
       if (!part.none && !headOnly) {
+        // (the repeated rows are read once, where the table begins, and their headings are in the outline once)
+        if (again) page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined, heading: () => {} }), again))
         // (in text columns, row by row for the balancing; the rows of a merged cell together)
         if (page.frames.length > 1)
           for (const [a, b] of part.joined) {
