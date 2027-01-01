@@ -32,14 +32,14 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook, TableFit,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
 import { headerRows, spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
 import { dict } from '../dict'
-import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
+import { leastWidth, noGrid, saidFit, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList, partLines } from './hf-fields'
 import { BoundText } from './bound'
@@ -213,6 +213,8 @@ export interface ConvHooks {
   decided?: Set<string>
   /** registers a table of the body (not one in a cell or a text box); returns what names it */
   table?(el: XEl): number
+  /** the widths such a table goes by instead of its grid */
+  fit?(table: number, fit: TableFit): void
   /** comment ranges in the body: the thread root of a w:id (undefined: not a known comment) */
   comment?(num: string | undefined): string | undefined
   /** a thread's range or reference is met in the body for the first time */
@@ -1759,6 +1761,7 @@ export class Converter {
     try {
       const t = this.tableInner(el)
       if (id !== undefined) t.item = id
+      if (id !== undefined && t.fit) this.hooks.fit?.(id, t.fit)
       return t
     } finally {
       this.tableDepth--
@@ -1878,7 +1881,11 @@ export class Converter {
       }
       return row
     })
-    const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
+    const said = saidWidth(kid(tblPr, 'tblW'))
+    const fixed = kid(tblPr, 'tblLayout')?.a.type === 'fixed'
+    const fit = hasGrid
+      ? saidFit(cols, grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said, least: () => leastWidth(c.blocks, this.styles.docRs.sz ?? 10) + 10.8 }))), said, fixed, 6 * (saidWidth(kid(tblPr, 'tblCellSpacing')).pt ?? 0))
+      : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], said, fixed, this.room)
     const alt = kid(tblPr, 'tblDescription')?.a.val || kid(tblPr, 'tblCaption')?.a.val
     return dressTable({
       t: 'tbl',
@@ -2098,6 +2105,8 @@ export class DocxDocument {
   cmSeen = new Map<string, number>()
   /** the tables of each body item, in order: what names each (`tableId`), and its paragraphs (their ords: `from` up to `to`) */
   tables = new Map<number, { id: number; from: number; to: number }[]>()
+  /** the widths tables of the body go by instead of their grids, by what names the table */
+  tableFits = new Map<number, TableFit>()
   /** tables of the file replaced by the editor, by what names them (regenerated; '' = deleted): each in its place in its item */
   itemXml = new Map<number, string>()
   /**
@@ -2506,6 +2515,7 @@ export class DocxDocument {
         list.push({ id, from, to: from + paras.length })
         return id
       },
+      fit: (id, fit) => this.tableFits.set(id, fit),
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
         if (pid !== undefined) sectHf.push({ from: pid, hf: sectExtra(sectPr).hf })

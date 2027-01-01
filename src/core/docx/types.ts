@@ -971,6 +971,12 @@ export interface TableFit {
   pt?: number
   pct?: number
   cols: number[]
+  /** the grid of the file counts where the table would not be much wider or narrower than that, or too narrow for its words (pt): see `fitIn` */
+  grid?: { least: number }
+  /** the width of the grid (pt): the table is as wide as that where it says about the same */
+  wide?: number
+  /** how much more than usual these two may differ, for the room between the cells (pt) */
+  room?: number
 }
 
 export interface Table {
@@ -992,7 +998,7 @@ export interface Table {
   cols: number[]
   /** what names each column, as `TableRow.id` */
   ids?: number[]
-  /** the widths to go by instead of `cols`, where the grid of the file holds only placeholders (see `tableFit`) */
+  /** the widths to go by instead of `cols`, where the grid of the file is not as the table and its cells say (see `tableFit`, `saidFit`) */
   fit?: TableFit
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'

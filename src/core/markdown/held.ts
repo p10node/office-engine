@@ -951,7 +951,7 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
   )
   // (a file aligns whole columns, and gives them one width each)
   if (t.rows.some((r) => r.cells.some((c, x) => c.blocks.some((p) => p.t === 'p' && p.runs.length > 0 && (p.ps.align ?? 'left') !== (align[x] || 'left'))))) extra.add('format')
-  if (!t.fit && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
+  if ((!t.fit || t.fit.grid) && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
   const shownAl = align.map((a) => (a === 'left' ? '' : a)).join()
   return { k: 'table', q: 0, depth: 0, align, rows, pid, shownAl, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
 }

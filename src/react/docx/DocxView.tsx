@@ -51,7 +51,7 @@ import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
 import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
-import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
+import { BlockView, ctxIn, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
@@ -2463,7 +2463,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
-                      ctx={at.widths ? inLineMeasureCtx : measureCtx}
+                      ctx={ctxIn(at.widths ? inLineMeasureCtx : measureCtx, w ?? at.width)}
                       {...spaceIn(i)}
                       gone={gone(st.blocks, i)}
                       frame={frameOf(st.blocks, i)}
@@ -2485,7 +2485,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           <div ref={hfRef} className="de-measure de-doc" style={docStyle}>
             {hfWanted.map(({ part, w, past }, i) => (
               <div key={i} style={{ display: 'flow-root', width: `${w}pt`, '--docx-past': `${past}pt` } as CSSProperties}>
-                <HFBlocks blocks={unfloated(pageBlocks(part))} ctx={measureCtx} />
+                <HFBlocks blocks={unfloated(pageBlocks(part))} ctx={ctxIn(measureCtx, w)} />
               </div>
             ))}
           </div>
@@ -2812,7 +2812,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   const onFooter = onHF && editFooter ? () => onHF(fk) : undefined
   // each column's blocks; a block split across pages (or columns) shows the lines / rows it has here
   const endsAt = notes?.state.footnotes?.ends
-  const columns = columnsOf(slice).map((c) => {
+  const columns = columnsOf(slice).map((c, k) => {
+    const width = section.widths?.[k] ?? section.width
     const items: ReactNode[] = []
     /** the blocks of the endnote being gathered */
     let endnote: { key: string; first: boolean; items: ReactNode[] } | undefined
@@ -2867,7 +2868,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}${cutAt}`}
           block={noteNums && note === undefined ? numberedBlock(b, noteNums) : b}
           // (an endnote is text of the body in the PDF: its floats stand where they do there)
-          ctx={note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }}
+          ctx={ctxIn(note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }, width)}
           pa={note === undefined && (editable(b) || b.t === 'tbl') ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
           gone={gone(blocks, i)}
@@ -2904,7 +2905,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {onFooter && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
           <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}h` })} contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
-            <HFBlocks blocks={header} ctx={hfCtx} />
+            <HFBlocks blocks={header} ctx={ctxIn(hfCtx, page.w - own.ml - own.mr)} />
           </div>
         )}
         {box && pb && (
@@ -2946,11 +2947,11 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           // (each column's under it)
           cols.map((c, k) => {
             const own = slice.notes?.filter((n) => (n.col ?? 0) === k)
-            return !!own?.length && <PageFoot key={k} notes={own} view={notes} ctx={noteCtx} style={{ bottom: `${mb}pt`, left: `${page.ml + c.x}pt`, width: `${c.w}pt`, ...pastCss(section, page) }} />
+            return !!own?.length && <PageFoot key={k} notes={own} view={notes} ctx={ctxIn(noteCtx, c.w)} style={{ bottom: `${mb}pt`, left: `${page.ml + c.x}pt`, width: `${c.w}pt`, ...pastCss(section, page) }} />
           })}
         {footer && (
           <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}f` })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
-            <HFBlocks blocks={footer} ctx={hfCtx} />
+            <HFBlocks blocks={footer} ctx={ctxIn(hfCtx, page.w - own.ml - own.mr)} />
           </div>
         )}
       </div>

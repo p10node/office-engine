@@ -4170,7 +4170,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const pid of want) set.add(pid)
       return
     }
-    const spec = tableSpec(t)
+    // (a change undone brings back the table of the file, which may not be shown as its grid says)
+    const spec = tableSpec(this.gridded(t, bi))
     const pids = spec.rows.flatMap((r) => r.cells.flatMap((c) => c.paras.map((p) => p.pid)))
     const wanted = want.length ? new Set(want) : undefined
     const convert = pids.filter((pid) => wanted?.has(pid) || this.stale.has(pid))

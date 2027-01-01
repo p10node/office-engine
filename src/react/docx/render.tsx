@@ -13,7 +13,7 @@ import { markOnly } from '../../core/docx/sections'
 import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
 import { beside, spaceOf } from '../../core/docx/spacing'
-import { columnWidths } from '../../core/docx/table-fit'
+import { columnWidths, fitIn } from '../../core/docx/table-fit'
 import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
 import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
@@ -86,6 +86,8 @@ export interface RenderCtx {
   inLine?: boolean
   /** in a table cell: how wide its text is (px), for the floats placed by the cell */
   cellWidth?: number
+  /** outside a cell, on pages: how wide the text is (px), for a table that is a share of it */
+  textWidth?: number
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -639,7 +641,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         return (
           <span key={k} className="de-tframe" style={style}>
             {x.blocks.slice(from, at).map((b, i, all) => (
-              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
+              <BlockView key={from + i} block={b} ctx={b.t === 'tbl' && width !== undefined ? ctxIn(ctx, (f.vert ? area.height - it - ib : width - il - ir) / PX) : ctx} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
             ))}
           </span>
         )
@@ -659,7 +661,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
   const named = labelOf(x.alt, ...(x.alts ?? []))
   const attrs = { ...obj, ...(named ? { role: 'group', 'aria-label': named } : {}) }
   const blocks = (from: number, n: number, width: number) => {
-    const inner: RenderCtx = { ...ctx, cellWidth: width, flow: { ...ctx.flow!, width } }
+    const inner: RenderCtx = { ...ctx, textWidth: undefined, cellWidth: width, flow: { ...ctx.flow!, width } }
     return x.blocks.slice(from, from + n).map((b, i, all) => <BlockView key={from + i} block={b} ctx={inner} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />)
   }
   const drawing = x.drawing && (
@@ -1408,6 +1410,24 @@ function crossed(c: TableCell): string | undefined {
   return bands.length ? bands.join(', ') : undefined
 }
 
+const sized = new WeakMap<RenderCtx, Map<number, RenderCtx>>()
+/** `ctx` where the text is `width` pt wide (the same one each time: what is drawn with it is not drawn again) */
+export function ctxIn(ctx: RenderCtx, width: number): RenderCtx {
+  let all = sized.get(ctx)
+  if (!all) sized.set(ctx, (all = new Map()))
+  let own = all.get(width)
+  if (!own) all.set(width, (own = { ...ctx, textWidth: width * PX }))
+  return own
+}
+
+/** how wide the text is where `ctx` draws (px), where that is known */
+const widthIn = (ctx: RenderCtx) => ctx.textWidth ?? ctx.cellWidth ?? ctx.flow?.width
+/** the widths a table goes by instead of its grid, where it stands (not known how wide that is: its grid) */
+const fitHere = (t: Table, ctx: RenderCtx) => {
+  const width = widthIn(ctx)
+  return width === undefined && t.fit?.grid ? undefined : fitIn(t, (width ?? 0) / PX)
+}
+
 /**
  * A table, or the rows [from, to) of one split across pages. A part after the first starts with copies of the header
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
@@ -1416,16 +1436,18 @@ function crossed(c: TableCell): string | undefined {
 function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
-  const { fit } = t
+  const fit = fitHere(t, ctx)
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
-  /** a width of the columns in CSS: those of `fit` are shares of the table's */
-  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
-  const shown = fit?.cols ?? t.cols
-  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   const gap = t.look?.gap ?? 0
+  // (shares hold no room between the cells: in points, where it is known how wide the text is)
+  const sizes = gap && fit && !ctx.flow && (fit.pt || widthIn(ctx)) ? columnWidths({ cols: t.cols, fit }, (widthIn(ctx) ?? 0) / PX) : undefined
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit && !sizes ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = sizes ?? fit?.cols ?? t.cols
+  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   // (in a page that reflows the columns are shares of the table, which is as wide as there is room)
   const colW = (w: number, i: number) => {
-    const own = fit || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
+    const own = (fit && !sizes) || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
     return ctx.flow && !fit && total ? `${+((own / total) * 100).toFixed(3)}%` : css(own)
   }
   const frame = tableFrame(t)
@@ -1462,11 +1484,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
    * What a cell of a row cut by a page shows here: its blocks from the break the row goes on from (`start`) down to the
    * one it ends at here (`end`), the paragraph cut as one of the body is
    */
-  /** how wide the text of a cell is (px), where a float of the cell asks: as its columns say */
+  /** how wide the text of a cell is (px), where a float or a table in the cell asks: as its columns say */
   const textWidthOf = (c: TableCell) => {
-    if (!c.blocks.some((b) => b.t === 'p' && b.runs.some(wrapsText))) return undefined
+    if (!c.blocks.some((b) => (b.t === 'p' ? b.runs.some(wrapsText) : b.t === 'tbl' && (b.fit?.grid || b.fit?.wide)))) return undefined
     const g = gridCached(t).cells.find((x) => x.cell === c)?.g
-    return g === undefined ? undefined : (t.cols.slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
+    return g === undefined ? undefined : (columnWidths({ cols: t.cols, fit: widthIn(ctx) === undefined && !fit?.pt ? undefined : fit }, (widthIn(ctx) ?? 0) / PX).slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
   }
   const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
     const blocks = shownIn(t.rows, ri, c)
@@ -1498,7 +1520,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
           // (turned text: its floats stay in the line)
-          ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
+          ctx={{ ...ctx, cell: true, cellWidth: textWidth, textWidth: undefined, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
           frame={frameOf(blocks, i)}
@@ -1611,7 +1633,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     e.stopPropagation()
     // (the widths of `fit`, in points of the page: its width there is not that on the screen, which is zoomed)
     const wide = fit ? parseFloat(getComputedStyle(tbl).width) * 0.75 : total
-    const from = fit ? columnWidths(t, wide / (fit.pct ?? 1)) : t.cols
+    const from = fit ? columnWidths({ cols: t.cols, fit }, wide / (fit.pct ?? 1)) : t.cols
     const ptPerPx = wide / tbl.getBoundingClientRect().width
     const x0 = e.clientX
     const handle = e.currentTarget
@@ -1629,7 +1651,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     }
     const move = (ev: PointerEvent) => {
       const cols = widths(ev.clientX - x0)
-      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && !fit ? colW(cols[k], k) : `${cols[k]}pt`))
+      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && (!fit || sizes) ? colW(cols[k], k) : `${cols[k]}pt`))
       tbl.style.width = `${cols.reduce((a, b) => a + b, 0)}pt`
     }
     const up = (ev: PointerEvent) => {
@@ -1695,7 +1717,7 @@ function FlowTable({ t, ctx }: { t: Table; ctx: RenderCtx }) {
         {table}
       </div>
     )
-  const width = (ctx.cellWidth ?? flow.width) * (t.fit?.pct ?? 0) || t.cols.reduce((a, b) => a + b, 0) * PX
+  const width = (ctx.cellWidth ?? flow.width) * (fitHere(t, ctx)?.pct ?? 0) || t.cols.reduce((a, b) => a + b, 0) * PX
   return (
     <FlowFloat fl={t.fl} w={width} h={0} f={{ ...flow, width: ctx.cellWidth ?? flow.width, cell: ctx.cell }} sz={ctx.sz}>
       <span className="de-flow-scroll">{table}</span>
