@@ -916,3 +916,27 @@ describe('formulas that read another file (.ods)', () => {
     expect(await target('', false, 'Ann&apos;s.ods')).toBe("file:///home/me/Ann's.ods")
   })
 })
+
+describe('rows and columns repeated on each page (.ods)', () => {
+  const cols = (n = 1) => `<table:table-column table:number-columns-repeated="${n}"/>`
+  const head = (kind: 'columns' | 'rows', x: string) => `<table:table-header-${kind}>${x}</table:table-header-${kind}>`
+  const line = rowXml(cellXml('office:value-type="string"', 'x'))
+  const titles = async (body: string) => {
+    const part = await converted(await ods(`<table:table table:name="My plan">${body}</table:table>`))
+    return /<definedName name="_xlnm.Print_Titles" localSheetId="0">(.*?)<\/definedName>/.exec(await part('xl/workbook.xml'))?.[1]
+  }
+
+  test('are the print titles of the sheet', async () => {
+    expect(await titles(cols() + head('columns', cols(2)) + cols(5) + line + head('rows', line + line) + line)).toBe("'My plan'!$B:$C,'My plan'!$2:$3")
+    expect(await titles(head('columns', cols()) + cols(5) + line)).toBe("'My plan'!$A:$A")
+    expect(await titles(cols(6) + head('rows', line) + line)).toBe("'My plan'!$1:$1")
+    expect(await titles(cols(6) + line)).toBeUndefined()
+  })
+
+  test('go from the first to the last of them where an outline group breaks them', async () => {
+    const group = (kind: 'column' | 'row', x: string) => `<table:table-${kind}-group>${x}</table:table-${kind}-group>`
+    const columns = head('columns', cols()) + group('column', head('columns', cols(2)) + cols()) + cols(3)
+    const rows = head('rows', line) + group('row', head('rows', line) + line) + line
+    expect(await titles(columns + rows)).toBe("'My plan'!$A:$C,'My plan'!$1:$2")
+  })
+})

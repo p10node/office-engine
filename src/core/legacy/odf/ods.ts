@@ -208,9 +208,11 @@ class OdsConverter {
 
   private colStyles = new Map<string, { width?: number; pageBreak: boolean }>()
 
-  private columns(table: ONode): ColRun[] {
-    const out: ColRun[] = []
+  /** the columns, and those repeated on each page, the first and the last: an outline group among them breaks their element */
+  private columns(table: ONode): { cols: ColRun[]; header?: [number, number] } {
+    const cols: ColRun[] = []
     let c = 0
+    let header: [number, number] | undefined
     const walk = (n: ONode, level: number, depth: number) => {
       if (depth > 32) return
       for (const k of children(n)) {
@@ -225,16 +227,21 @@ class OdsConverter {
             this.colStyles.set(sn, st)
           }
           const vis = k.attrs['table:visibility']
-          out.push({ start: c, end: c + count, width: st.width, hidden: !!vis && vis !== 'visible', style: k.attrs['table:default-cell-style-name'], level, pageBreak: st.pageBreak })
+          cols.push({ start: c, end: c + count, width: st.width, hidden: !!vis && vis !== 'visible', style: k.attrs['table:default-cell-style-name'], level, pageBreak: st.pageBreak })
           c += count
         } else if (k.name === 'table:table-column-group') walk(k, level + 1, depth + 1)
-        else if (k.name === 'table:table-header-columns' || k.name === 'table:table-columns') walk(k, level, depth + 1)
+        else if (k.name === 'table:table-header-columns') {
+          const from = c
+          walk(k, level, depth + 1)
+          if (c > from) header = [header?.[0] ?? from, c - 1]
+        } else if (k.name === 'table:table-columns') walk(k, level, depth + 1)
       }
     }
     walk(table, 0, 0)
-    return out
+    return { cols, header }
   }
 
+  /** the rows, and those repeated on each page, as of the columns */
   private rows(table: ONode): { recs: RowRec[]; header?: [number, number] } {
     const recs: RowRec[] = []
     let r = 0
@@ -253,7 +260,7 @@ class OdsConverter {
         else if (k.name === 'table:table-header-rows') {
           const from = r
           walk(k, level, depth + 1)
-          if (r > from) header = [from, r - 1]
+          if (r > from) header = [header?.[0] ?? from, r - 1]
         } else if (k.name === 'table:table-rows') walk(k, level, depth + 1)
       }
     }
@@ -457,8 +464,8 @@ class OdsConverter {
     const odfName = table.attrs['table:name'] ?? ''
     const tableStyle = this.pkg.styles.get('table', table.attrs['table:style-name'])
     const tp = this.pkg.styles.props('table', table.attrs['table:style-name'])['style:table-properties'] ?? {}
-    const cols = this.columns(table)
-    const { recs, header } = this.rows(table)
+    const { cols, header: titleCols } = this.columns(table)
+    const { recs, header: titleRows } = this.rows(table)
     const fmts = this.fmts
     // (a width in the file counts digits of the workbook's font)
     const digit = digitPx(fmts.base.name, fmts.base.sz)
@@ -685,7 +692,8 @@ class OdsConverter {
       .filter((r): r is { sheet?: string; range: string } => !!r)
       .map((r) => `${quoteSheet(name)}!${abs(r.range)}`)
     if (printRanges.length) local('_xlnm.Print_Area', printRanges.join(','))
-    if (header) local('_xlnm.Print_Titles', `${quoteSheet(name)}!$${header[0] + 1}:$${header[1] + 1}`)
+    const titles = [titleCols?.map((c) => `$${colName(c)}`), titleRows?.map((r) => `$${r + 1}`)].filter((x) => !!x).map((x) => `${quoteSheet(name)}!${x.join(':')}`)
+    if (titles.length) local('_xlnm.Print_Titles', titles.join(','))
     let filter = ''
     for (const db of descendants(child(this.body, 'table:database-ranges'), 'table:database-range')) {
       if (db.attrs['table:display-filter-buttons'] !== 'true') continue
