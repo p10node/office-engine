@@ -5,12 +5,13 @@
 import {
   EvalSignal,
   evaluate,
+  evaluateAreas,
   evaluateArray,
   evaluateDynamic,
-  evaluateRange,
   FormulaError,
   isVolatile,
   movedBy,
+  readsAnywhere,
   readsOn,
   readsSheetOrder,
   namesIn,
@@ -616,10 +617,12 @@ export class Calc {
 
   /**
    * Every cell and range the formula at (sheet, key) reads: those it names, and those the defined names, tables and
-   * structured references it uses stand for. `volatile` is set when one of them is computed at every change.
+   * structured references it uses stand for. `volatile` is set when one of them is computed at every change, `anywhere`
+   * when one may read any sheet.
    */
-  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; ordered: boolean } = { refs: [], volatile: false, ordered: false }, depth = 0, past = true) {
+  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; anywhere: boolean; ordered: boolean } = { refs: [], volatile: false, anywhere: false, ordered: false }, depth = 0, past = true) {
     if (isVolatile(a)) acc.volatile = true
+    if (readsAnywhere(a)) acc.anywhere = true
     if (readsSheetOrder(a)) acc.ordered = true
     for (const ref of references(a)) acc.refs.push(ref)
     // (`past`: with the cells read past a range of results; not where only the size of what is named is asked for)
@@ -862,15 +865,21 @@ export class Calc {
    * OFFSET, INDIRECT). Undefined when it gives no cells, or does not read.
    */
   cellsOf(sheet: number, text: string, r: number, c: number): { sheet: number; r0: number; c0: number; r1: number; c1: number } | undefined {
+    const all = this.areasOf(sheet, text, r, c)
+    return all?.length === 1 ? all[0] : undefined
+  }
+
+  /** the same where it may name several areas (`(A1:B9,D1:E9)`, a name for such a list): all of them */
+  areasOf(sheet: number, text: string, r: number, c: number): { sheet: number; r0: number; c0: number; r1: number; c1: number }[] | undefined {
     const prev = this.cur
     this.cur = sheet
     // (a list's source is asked for once a cell of its rule: what it reads is kept until the next recalculation, or
     // the index is built anew, as every change of cells ends in one of them)
     this.passing = true
     try {
-      const rg = evaluateRange(parseFormula(text, undefined, this.wb.callable), { provider: this.provider(new Set(), new Map()), sheet: this.wb.sheets[sheet]?.name, r, c })
-      const s = rg ? this.sheetIndex(rg.sheet, sheet) : -1
-      return rg && s >= 0 ? { sheet: s, r0: rg.r0, c0: rg.c0, r1: rg.r1, c1: rg.c1 } : undefined
+      const all = evaluateAreas(parseFormula(text, undefined, this.wb.callable), { provider: this.provider(new Set(), new Map()), sheet: this.wb.sheets[sheet]?.name, r, c })
+      const areas = all?.map((g) => ({ ...g, sheet: this.sheetIndex(g.sheet, sheet) }))
+      return areas?.every((g) => g.sheet >= 0) ? areas : undefined
     } catch {
       return undefined
     } finally {
@@ -1721,12 +1730,12 @@ export class Calc {
   private cur = 0
 
   /**
-   * The sheets `a` reads at a cell, that of the cell included: all of them when it calls a function that may work out
-   * where it reads (INDIRECT, OFFSET; any that is computed at every change).
+   * The sheets `a` reads at a cell, that of the cell included: all of them when it calls a function that may read any
+   * (INDIRECT).
    */
   sheetsRead(sheet: number, key: number, a: Ast): number[] {
-    const { refs, volatile } = this.refs(a, sheet, key)
-    if (volatile) return this.wb.sheets.map((s) => s.index)
+    const { refs, anywhere } = this.refs(a, sheet, key)
+    if (anywhere) return this.wb.sheets.map((s) => s.index)
     return [...new Set([sheet, ...refs.flatMap((r) => this.sheetsOf(r.sheet, sheet))])]
   }
 

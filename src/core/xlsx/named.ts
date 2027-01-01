@@ -2,7 +2,6 @@
  * The Name box: the place a text typed there names (`B7`, `A1:C9`, `'Sheet 2'!A:A`, a defined name, a table), and the
  * name of the cells selected.
  */
-import { ANY_NAME, parseFormula, type Ast } from './formula'
 import type { Range } from './types'
 import { colIndex, MAX_COL, MAX_ROWS, type XlsxWorkbook } from './workbook'
 
@@ -54,40 +53,9 @@ export function nameOf(wb: XlsxWorkbook, sheet: number, at: Range): string | und
  */
 export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: number, c: number): (Range & { sheet: number; more?: Range[] }) | undefined {
   const t = text.trim().replace(/^=/, '')
-  if (!t) return undefined
-  const all = (text: string, depth: number): ReturnType<typeof placeOfText> => {
-    const parts = areasIn(text)
-    if (parts.length < 2) return undefined
-    const [head, ...others] = parts.map((p) => first(p, depth + 1))
-    if (!head || others.includes(undefined)) return undefined
-    const more = others.flatMap((o) => (o && o.sheet === head.sheet ? [{ r0: o.r0, c0: o.c0, r1: o.r1, c1: o.c1 }, ...(o.more ?? [])] : []))
-    return { ...head, more: [...(head.more ?? []), ...more] }
-  }
-  const first = (t: string, depth: number): ReturnType<typeof placeOfText> => {
-    let ast: Ast
-    try {
-      ast = parseFormula(t, undefined, wb.callable)
-    } catch {
-      return undefined
-    }
-    if (ast.type === 'name' && depth < 8) {
-      const defs = wb.names.get(ast.name.toLowerCase())
-      const def = defs?.find((n) => n.local === sheet) ?? defs?.find((n) => n.local === undefined)
-      if (def && /,/.test(def.text)) return all(def.text, depth) ?? wb.calc.cellsOf(sheet, t, r, c)
-    }
-    return wb.calc.cellsOf(sheet, t, r, c)
-  }
-  return all(t, 0) ?? first(t, 0)
-}
-
-/** the parts of a list of areas, at the commas that are not in the name of a sheet or inside parentheses */
-function areasIn(text: string): string[] {
-  let ast: Ast
-  try {
-    ast = parseFormula(`(${text})`, undefined, ANY_NAME)
-  } catch {
-    return []
-  }
-  if (ast.type !== 'union') return []
-  return text.match(/(?:'(?:[^']|'')*'|\([^()]*\)|[^',()])+/g) ?? []
+  // (several areas are a union, which only parses inside parentheses)
+  const [head, ...others] = (t && wb.calc.areasOf(sheet, `(${t})`, r, c)) || []
+  if (!head) return undefined
+  const more = others.filter((o) => o.sheet === head.sheet).map(({ r0, c0, r1, c1 }) => ({ r0, c0, r1, c1 }))
+  return { ...head, ...(others.length ? { more } : {}) }
 }

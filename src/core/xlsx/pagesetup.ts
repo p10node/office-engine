@@ -194,6 +194,9 @@ export function nameAreas(text: string): Merge[] {
   return out
 }
 
+/** an address as a print area is written with, its sheet before it or not (a space in its name without quotes too); any other text is a formula (`OFFSET(…)`, a name) */
+const ADDRESS = /^(?:(?:'(?:[^']|'')*'|[^'!(),":]*)!)?\$?(?:[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|[A-Z]{1,3}:\$?[A-Z]{1,3}|\d+:\$?\d+)$/i
+
 /** the parts of a list separated by commas, not those inside quotes */
 function splitTop(text: string): string[] {
   const out: string[] = []
@@ -237,9 +240,10 @@ function areaOf(ref: string): Merge | undefined {
 
 /**
  * The print area and titles of a sheet, from the workbook's `<definedNames>`. `localSheetId` counts every sheet the
- * workbook lists (chart sheets too), so the sheet is found by its name among them.
+ * workbook lists (chart sheets too), so the sheet is found by its name among them. `areasOf`: the cells a formula
+ * gives now, for an area that grows with the sheet (`OFFSET(…,COUNTA(…),…)`); undefined where it cannot be read.
  */
-export function printNames(workbook: XEl | undefined, sheetName: string): PrintNames {
+export async function printNames(workbook: XEl | undefined, sheetName: string, areasOf?: (formula: string) => Promise<Merge[] | undefined>): Promise<PrintNames> {
   const listed = kids(kid(workbook, 'sheets'), 'sheet').map((s) => (s.a.name ?? '').toLowerCase())
   const at = listed.indexOf(sheetName.toLowerCase())
   const out: PrintNames = {}
@@ -247,14 +251,16 @@ export function printNames(workbook: XEl | undefined, sheetName: string): PrintN
   for (const n of kids(kid(workbook, 'definedNames'), 'definedName')) {
     if (n.a.localSheetId === undefined || Number(n.a.localSheetId) !== at) continue
     const name = (n.a.name ?? '').toLowerCase()
+    if (name !== '_xlnm.print_area' && name !== '_xlnm.print_titles') continue
     const text = n.t.trim()
     // a name that no longer points anywhere (#REF!) prints nothing of its own
     if (!text || /#REF!/i.test(text)) continue
+    const formula = !splitTop(text).every((part) => ADDRESS.test(part))
+    const areas = (formula && (await areasOf?.(text))) || nameAreas(text)
     if (name === '_xlnm.print_area') {
-      const areas = nameAreas(text)
-      if (areas.length) out.areas = areas
-    } else if (name === '_xlnm.print_titles') {
-      for (const a of nameAreas(text)) {
+      if (areas.length) out.areas = areas.slice(0, MAX_PRINT_AREAS)
+    } else {
+      for (const a of areas) {
         if (a.c0 === 0 && a.c1 === MAX_COL - 1) out.titleRows = [a.r0, a.r1]
         else if (a.r0 === 0 && a.r1 === MAX_ROWS - 1) out.titleCols = [a.c0, a.c1]
       }

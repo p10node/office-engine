@@ -30,6 +30,7 @@ describe('#420 the Name box', () => {
     // (of several areas, the first)
     expect(await place(o, 'Multi')).toBe('1 1 1 1 1')
     expect(await place(o, 'B2,A1')).toBe('0 1 1 1 1')
+    expect(await call(o, 'xlsx.placeOf', 0, 'OFFSET(A1,0,0,COUNTA(A1:A9),2),D5', at('A1'))).toEqual({ sheet: 0, r0: 0, c0: 0, r1: 2, c1: 1, more: [{ r0: 4, c0: 3, r1: 4, c1: 3 }] })
     // a name of one sheet is known there
     expect(await place(o, 'Own', 1)).toBe('1 0 0 0 0')
     for (const none of ['', '  ', 'Nope', 'Five', '5', 'A0', 'A1048577', 'XFE1', 'Gone!A1', 'Lost', 'SUM(A1:A2)', '"x"', 'B7 B8', '((', '=']) expect([none, await place(o, none)]).toEqual([none, undefined])

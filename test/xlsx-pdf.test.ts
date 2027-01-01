@@ -95,7 +95,7 @@ describe('page setup', () => {
     expect(s.colBreaks).toEqual([4])
   })
 
-  test('print areas and titles from the workbook\'s names, local to the sheet by its place among all the sheets', () => {
+  test('print areas and titles from the workbook\'s names, local to the sheet by its place among all the sheets', async () => {
     expect(nameAreas("'My sheet'!$A$1:$C$9,'My sheet'!$E$2")).toEqual([
       { r0: 0, c0: 0, r1: 8, c1: 2 },
       { r0: 1, c0: 4, r1: 1, c1: 4 },
@@ -108,8 +108,8 @@ describe('page setup', () => {
         '<definedName name="_xlnm.Print_Area" localSheetId="0">Chart!$A$1:$B$2</definedName>' +
         '</definedNames></workbook>',
     )
-    expect(printNames(wb, 'data')).toEqual({ areas: [{ r0: 0, c0: 0, r1: 19, c1: 3 }], titleRows: [0, 1], titleCols: [0, 0] })
-    expect(printNames(wb, 'Other')).toEqual({})
+    expect(await printNames(wb, 'data')).toEqual({ areas: [{ r0: 0, c0: 0, r1: 19, c1: 3 }], titleRows: [0, 1], titleCols: [0, 0] })
+    expect(await printNames(wb, 'Other')).toEqual({})
     expect(nameAreas('#REF!')).toEqual([])
     expect(nameAreas('Data!$A$1:$XFE$2')).toEqual([])
     void MAX_COL
@@ -216,6 +216,58 @@ describe('pages of a sheet', () => {
     const page = await d.page(0, { number: 1, total: 1, nth: 0 })
     const t = texts(page)
     expect(t.map((x) => x.text).join('')).toBe('c'.repeat(7))
+  })
+})
+
+// (Excel works out the name as it prints: an area that grows with its list is `OFFSET(…,COUNTA(…),…)`, or a name for that)
+describe('a print area or titles that are a formula', () => {
+  // column A is filled to row 8, the others to row 12
+  const LIST = Array.from({ length: 12 }, (_, i) => row(i + 1, [i < 8 ? `a${i + 1}` : null, `b${i + 1}`, `c${i + 1}`])).join('')
+  const SHEETS = [{ name: 'Plan, 1', rows: LIST }, { name: 'Set', rows: row(1, [3]) + row(2, ['x']) }]
+  const P = "'Plan, 1'!"
+  const GROWS = `OFFSET(${P}$A$1,0,0,COUNTA(${P}$A:$A),2)`
+  const name = (n: string, of: string, local?: number) => `<definedName name="${n}"${local === undefined ? '' : ` localSheetId="${local}"`}>${of.replace(/"/g, '&quot;')}</definedName>`
+  const ref = ({ r0, c0, r1, c1 }: { r0: number; c0: number; r1: number; c1: number }) => `${colName(c0)}${r0 + 1}:${colName(c1)}${r1 + 1}`
+  type Wb = Awaited<ReturnType<typeof open>>['wb']
+  const printed = async (wb: Wb) => (await SheetDrawer.open(wb, 0, opts())).plan.pages.map((p) => ref(p.area))
+  const area = async (of: string, more = '') => printed((await open(SHEETS, name('_xlnm.Print_Area', of, 0) + more)).wb)
+
+  test('is the cells it gives now', async () => {
+    expect(await area(GROWS)).toEqual(['A1:B8'])
+    expect(await area(`${P}$A$1:INDEX(${P}$C:$C,COUNTA(${P}$A:$A))`)).toEqual(['A1:C8'])
+    expect(await area(`INDIRECT("${P}A1:B"&amp;COUNTA(${P}$A:$A))`)).toEqual(['A1:B8'])
+    expect(await area(`OFFSET(${P}$B:$B,0,0,,2)`)).toEqual(['B1:C12'])
+    expect(await area(`${P}$A$1:${P}$B$4`)).toEqual(['A1:B4'])
+    expect(await printed((await open([{ name: 'My plan', rows: LIST }], name('_xlnm.Print_Area', 'My plan!$A$1:$B$4,My plan!$C$5', 0))).wb)).toEqual(['A1:B4', 'C5:C5'])
+    // (by a sheet that is not read yet)
+    expect(await area(`OFFSET(${P}$A$1,0,0,Set!$A$1,2)`)).toEqual(['A1:B3'])
+    expect(await area(`OFFSET(${P}$A$1,0,0,INDIRECT("Set!A1"),2)`)).toEqual(['A1:B3'])
+  })
+
+  test('a name, of the sheet before one of the workbook, and several areas', async () => {
+    expect(await area('Printed', name('Printed', GROWS))).toEqual(['A1:B8'])
+    expect(await area('PA', name('PA', `${P}$A$1:$B$2`) + name('PA', `${P}$C$1:$C$5`, 0))).toEqual(['C1:C5'])
+    expect(await area(`${P}$C$1:$C$2,${GROWS},Printed`, name('Printed', `${P}$B$3,${P}$B$5`))).toEqual(['C1:C2', 'A1:B8', 'B3:B3', 'B5:B5'])
+    expect(await area(`(${P}$A$1:$A$2,${P}$C$1:$C$2)`)).toEqual(['A1:A2', 'C1:C2'])
+  })
+
+  test('the sheet is printed whole where it gives no cells of it', async () => {
+    for (const of of [`OFFSET(${P}$A$1,0,0,COUNTA(${P}$Z:$Z),2)`, 'Nothing', 'SUM(1,2)', `OFFSET(Set!$A$1,0,0,2,2)`, `OFFSET(${P}#REF!,0,0,2,2)`]) expect([of, await area(of)]).toEqual([of, ['A1:C12']])
+  })
+
+  test('follows the cells typed and the rows inserted', async () => {
+    const { engine, wb } = await open(SHEETS, name('_xlnm.Print_Area', GROWS, 0))
+    await engine.call('xlsx.load', [0])
+    await engine.call('xlsx.set', [0, [{ r: 8, c: 0, input: 'a9' }]])
+    expect(await printed(wb)).toEqual(['A1:B9'])
+    await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 2 }])
+    expect(await printed(wb)).toEqual(['A3:B11'])
+  })
+
+  test('the rows and columns repeated on each page', async () => {
+    const { wb } = await open(SHEETS, name('_xlnm.Print_Area', `${P}$B$5:$C$6`, 0) + name('_xlnm.Print_Titles', `Side,OFFSET(${P}$1:$1,0,0,2)`, 0) + name('Side', `${P}$A:$A`))
+    const d = await SheetDrawer.open(wb, 0, opts())
+    expect(texts(await d.page(0, { number: 1, total: 1, nth: 0 })).map((t) => t.text).sort()).toEqual([1, 2, 5, 6].flatMap((r) => [`a${r}`, `b${r}`, `c${r}`]).sort())
   })
 })
 
