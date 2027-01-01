@@ -218,6 +218,23 @@ describe('color scales, data bars, icon sets', () => {
     expect(await colors(scale([cfvo('formula', '10+15'), cfvo('num', '$B$1')], ['#000000', '#ffffff']), [[0, 75], [25], [50]], 'A1:A3')).toEqual(['#000000', '#000000', '#808080'])
   })
 
+  test('limits that are equal, reversed or beyond the values: from low to high, the last color at the highest (#1609)', async () => {
+    const [R, Y, G] = ['#f8696b', '#ffeb84', '#63be7b']
+    const six = column([12, 18, 25, 33, 41, 56])
+    // the columns of the issue: a midpoint above the highest value, one value, all equal, reversed
+    const mid = await colors(scale([cfvo('min'), cfvo('num', 100), cfvo('max')], [R, Y, G]), six, 'A1:A6')
+    expect([mid[0], mid[5]]).toEqual([R, Y])
+    expect(await colors(scale([cfvo('min'), cfvo('max')], [R, G]), column([50]), 'A1')).toEqual([G])
+    expect(await colors(scale([cfvo('min'), cfvo('percentile', 50), cfvo('max')], [R, Y, G]), column([7, 7, 7]), 'A1:A3')).toEqual([G, G, G])
+    const given = await colors(scale([cfvo('num', 15), cfvo('num', 50)], [R, G]), six, 'A1:A6')
+    expect(await colors(scale([cfvo('num', 50), cfvo('num', 15)], [R, G]), six, 'A1:A6')).toEqual(given)
+    expect([given[0], new Set(given).size, given[5]]).toEqual([R, 6, G])
+    // a midpoint below the lowest value is the lowest limit; two of three equal, at the top and at the bottom
+    expect(await colors(scale([cfvo('min'), cfvo('num', 0), cfvo('max')], ['#000000', '#808080', '#ffffff']), column([10, 20]), 'A1:A2')).toEqual(['#808080', '#ffffff'])
+    expect(await colors(scale([cfvo('min'), cfvo('percentile', 50), cfvo('max')], [R, Y, G]), column([1, 5, 5, 5]), 'A1:A4')).toEqual([R, G, G, G])
+    expect(await colors(scale([cfvo('min'), cfvo('percentile', 50), cfvo('max')], [R, Y, G]), column([1, 1, 1, 5]), 'A1:A4')).toEqual([R, R, R, G])
+  })
+
   const set = async (r: string, grid = column([0, 33, 34, 67, 100]), ref = 'A1:A5') => {
     const l = await looks(await open(grid, cf(ref, r)))
     return grid.map((_, i) => l[`A${i + 1}`]?.icon?.i)

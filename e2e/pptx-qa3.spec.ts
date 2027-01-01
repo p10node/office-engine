@@ -105,7 +105,7 @@ const looks = (v: Viewer) =>
     const left = box.getBoundingClientRect().left
     return [...box.querySelectorAll('.de-txt > div')].map((p) => {
       const bullet = p.querySelector('.de-bul')
-      const text = [...p.children].filter((c) => c !== bullet)
+      const text = [...p.querySelectorAll('[data-r], [data-o]')]
       return {
         // (a box being edited says its mark on the paragraph, see `EditPara`)
         bullet: bullet?.textContent ?? p.getAttribute('data-bul') ?? '',
@@ -219,7 +219,7 @@ describe('text being typed on a slide looks as the slide shows it', () => {
     v.page.waitForFunction(
       ([text, size, bullet]) =>
         [...document.querySelector('.de-thumb [data-top="900"]')!.querySelectorAll('.de-txt > div')].some((p) => {
-          const last = p.lastElementChild!
+          const last = [...p.querySelectorAll('[data-r]')].at(-1)!
           return last.textContent === text && getComputedStyle(last).fontSize === size && !!p.querySelector('.de-bul') === bullet
         }),
       [text, size, bullet] as const,

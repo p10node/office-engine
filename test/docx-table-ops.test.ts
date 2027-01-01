@@ -106,14 +106,14 @@ describe('table cell formatting survives save + reopen', () => {
     return { engine, blocks }
   }
 
-  test('a table inside a cell, and a paragraph a page break splits, are kept when the table around them is written again', async () => {
+  test('a table inside a cell, and a paragraph with a page break in it, are kept when the table around them is written again', async () => {
     const inner = table([['x', 'y']], { widths: [1000, 1000] })
     const broken = '<w:p><w:r><w:t>one</w:t><w:br w:type="page"/><w:t>two</w:t></w:r></w:p>'
     const outer = table([['a', 'b'], ['c', 'd'], ['e', 'f']]).replace(docxPara('d'), `${docxPara('before')}${inner}${docxPara('after')}`).replace(docxPara('e'), `${broken}<w:sdt><w:sdtContent>${inner.replace('>x<', '>z<')}</w:sdtContent></w:sdt>${docxPara('')}`)
     const { engine, blocks } = await open(await bareDocx(docxPara('top') + outer + docxPara('end')))
     const orig = blocks.find((b): b is Table => b.t === 'tbl')!
     const shape = (t: Table) => t.rows.map((r) => r.cells.map((c) => c.blocks.map((b) => (b.t === 'tbl' ? `[${b.rows[0].cells.map(cellText).join(',')}]` : textOf(b))).join('|')))
-    expect(shape(orig)).toEqual([['a', 'b'], ['c', 'before|[x,y]|after'], ['one|two|[z,y]|', 'f']])
+    expect(shape(orig)).toEqual([['a', 'b'], ['c', 'before|[x,y]|after'], ['onetwo|[z,y]|', 'f']])
     // a line on a cell, then the first row merged: the table is written from the model each time
     let t: Table = { ...orig, tid: 9_100_002 }
     t = setBorders(t, { r0: 1, g0: 1, r1: 1, g1: 1 }, 'all', '2pt solid #0000ff')
@@ -125,7 +125,7 @@ describe('table cell formatting survives save + reopen', () => {
     const re = await open(saved)
     const r = re.blocks.find((b): b is Table => b.t === 'tbl')!
     // the merged cell has what both held, the table of the second where it was among its paragraphs
-    expect(shape(r)).toEqual([['a', 'b'], ['c|before|[x,y]|after'], ['one|two|[z,y]|', 'f']])
+    expect(shape(r)).toEqual([['a', 'b'], ['c|before|[x,y]|after'], ['onetwo|[z,y]|', 'f']])
     const xml = await (await ZipArchive.open(new BlobSource(saved))).text('word/document.xml')
     // the paragraph with the page break is there once, and every cell ends with a paragraph
     expect(xml.split('<w:br w:type="page"/>').length - 1).toBe(1)

@@ -5,7 +5,7 @@ import { INTERSECT } from './parser'
 import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
+import { ArrayV, bool, compareExact, hasWildcard, int, num, RangeV, RefsV, sameValue, str, UnionV, whole, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -34,7 +34,7 @@ function findExact({ list, kept }: Line, x: Value, wild: boolean, last = false):
     return findWhere(list, last, (v) => typeof v === 'string' && re.test(v))
   }
   const known = kept?.ready() ? kept.find(x, last) : undefined
-  return known ?? findWhere(list, last, (v) => valueEq(v, x))
+  return known ?? findWhere(list, last, (v) => sameValue(v, x))
 }
 
 /** the first text (the last, searching from the end) in which the regular expression `x` finds something; -1 if none */
@@ -61,7 +61,7 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    const c = compare(v, x)
+    const c = compareExact(v, x)
     if (c === 0) return i
     if (c < 0) break
     best = i
@@ -89,8 +89,8 @@ function findNear(of: Line, x: Value, dir: 1 | -1, last: boolean): number {
     const k = last ? list.length - 1 - n : n
     const v = list[k]
     if (v === null || v instanceof FormulaError) continue
-    const c = compare(v, x)
-    if (dir === 1 ? c > 0 && (best === null || compare(v, best) < 0) : c < 0 && (best === null || compare(v, best) > 0)) {
+    const c = compareExact(v, x)
+    if (dir === 1 ? c > 0 && (best === null || compareExact(v, best) < 0) : c < 0 && (best === null || compareExact(v, best) > 0)) {
       best = v
       i = k
     }

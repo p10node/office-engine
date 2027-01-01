@@ -369,12 +369,11 @@ describe('#1219: a comment that was not changed is written as the file has it', 
     expect(await written(d)).toContain(FIRST)
   })
 
-  test('a moved shape changes the anchor of its comment only; twice saved is once saved', async () => {
+  test('a moved shape takes its comment along, which stays as the file has it; twice saved is once saved', async () => {
     const d = await open(await commentDeck())
     await d.shapes(0, { op: 'xfrm', top: 2, box: { x: 300, y: 300, w: 90, h: 60 } })
     const xml = await written(d)
-    const was = FIRST.replace(SHAPE + '<p188:pos x="10" y="20"/>', '')
-    expect(xml.replace(/<pc:sldMkLst(?:(?!<\/pc:sldMkLst>)[\s\S])*<\/pc:sldMkLst><p188:pos[^>]*\/>(?=<p188:replyLst)/, '')).toContain(was)
+    expect(xml).toContain(FIRST)
     expect(await written(d)).toBe(xml)
     const re = await open(await d.save())
     await set(re, reply)

@@ -300,9 +300,9 @@ describe('chart axes: stacks', () => {
     }
   })
 
-  test('stacked lines by the points that are drawn, smooth ones with their turns', async () => {
+  test('stacked lines by the sums, an empty cell is zero there too; smooth ones with their turns', async () => {
     expect(await ends({ type: 'line', grouping: 'stacked', values: [[490, 500], [null, 10]], ...PLAIN })).toEqual([480, 515, 5])
-    expect(await ends({ type: 'line', grouping: 'stacked', values: [[null, 490], [500, 10]], ...PLAIN })).toEqual([484, 502, 2])
+    expect(await ends({ type: 'line', grouping: 'stacked', values: [[null, 490], [500, 10]], ...PLAIN })).toEqual([0, 600, 100])
     expect(await ends({ type: 'line', grouping: 'stacked', smooth: true, values: [[10, 60, 50, 10], [5, 35, 40, 5]], ...PLAIN })).toEqual([0, 120, 20])
   })
 
@@ -445,11 +445,11 @@ describe('chart axes: what is to be seen', () => {
     }
   })
 
-  test('but no bubble or stock mark is drawn for one', async () => {
-    for (const blanks of ['gap', 'zero'] as const) {
-      expect(await ends({ type: 'stock', values: [[490, null, 500], [480, null, 485], [485, null, 492]], blanks, ...PLAIN })).toEqual([470, 505, 5])
-      expect(await ends({ type: 'bubble', values: [[490, null, 500]], x: [1, 2, 3], blanks, ...PLAIN })).toEqual([488, 502, 2])
-    }
+  test('and on those of bubbles and stock charts', async () => {
+    const stock = { type: 'stock', values: [[490, null, 500], [480, null, 485], [485, null, 492]], ...PLAIN }
+    const bubble = { type: 'bubble', values: [[490, null, 500]], x: [1, 2, 3], ...PLAIN }
+    expect([await ends({ ...stock, blanks: 'gap' }), await ends({ ...bubble, blanks: 'gap' })]).toEqual([[470, 505, 5], [488, 502, 2]])
+    expect([await ends({ ...stock, blanks: 'zero' }), await ends({ ...bubble, blanks: 'zero' })]).toEqual([[0, 600, 100], [-100, 600, 100]])
   })
 
   test('nor is a line drawn to a zero that is not on its axis', async () => {

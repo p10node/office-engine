@@ -44,3 +44,24 @@ test('a line with tabs copied and pasted with the keys', async () => {
   expect(await saved(v)).toEqual(['Name:\tAlice\tSigned', 'Name:\tAlice\tSigned'])
   expect(v.errors).toEqual([])
 })
+
+test('white space of the source at a line break and between two pieces of text (#1597)', async () => {
+  const v = await serve(para('Above') + para('').repeat(2))
+  await paste(v, 1, '<p>12 Oak Street<br>\nSpringfield</p>\n<p><b>Name: </b> value</p>')
+  expect((await saved(v)).slice(0, 3)).toEqual(['Above', '12 Oak Street\nSpringfield', 'Name: value'])
+  expect(v.errors).toEqual([])
+})
+
+test('two spaces between a plain and a bold word stay two when they are copied and pasted (#1597)', async () => {
+  const v = await serve('<w:p><w:r><w:t xml:space="preserve">Name: </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> value</w:t></w:r></w:p>' + para(''))
+  await caret(v, 0)
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.press('Shift+End')
+  await v.page.waitForTimeout(150)
+  await v.page.keyboard.press('ControlOrMeta+c')
+  await caret(v, 1)
+  await v.page.keyboard.press('ControlOrMeta+v')
+  await v.page.waitForTimeout(300)
+  expect(await saved(v)).toEqual(['Name:  value', 'Name:  value'])
+  expect(v.errors).toEqual([])
+})

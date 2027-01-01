@@ -26,7 +26,11 @@ export const FMT = {
 
 /** iWork dates count seconds from 2001-01-01 UTC; Excel serials days from 1899-12-30 */
 const EPOCH_DAYS = 36892
-const dayOf = (seconds: number) => EPOCH_DAYS + seconds / 86400
+/** (the day and the part of it, as Excel adds them up: a lookup compares to the last digit) */
+const dayOf = (seconds: number) => {
+  const days = Math.floor(seconds / 86400)
+  return EPOCH_DAYS + days + (seconds - days * 86400) / 86400
+}
 
 /**
  * The serial Excel has for a date: from March 1900 the days since 1899-12-30, in January and February 1900 one less

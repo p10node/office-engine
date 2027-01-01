@@ -501,6 +501,78 @@ describe('ods → xlsx: formulas and number formats', () => {
     expect(excelFormula("of:=['Old name'.A1]", (s) => (s === 'Old name' ? 'New' : s))).toBe('New!A1')
   })
 
+  test('a formula that Excel does not take is left out, and one that it opens stays', () => {
+    // (what Excel says of a file with each of them: the second list makes it offer to repair the file)
+    const opens: [string, string][] = [
+      ['SUM(([.A2]~[.A2]+1))', 'SUM((A2,A2+1))'],
+      ['SUM((2*[.A2]~[.A3]))', 'SUM((2*A2,A3))'],
+      ['SUM((3+[.A2]~[.A3]+3))', 'SUM((3+A2,A3+3))'],
+      ['SUM(([.A2]~[.A3]%))', 'SUM((A2,A3%))'],
+      ['SUM(([.A2]~[.A3]=12))', 'SUM((A2,A3=12))'],
+      ['SUM(([.A2]~OFFSET([.A2];1;0)))', 'SUM((A2,OFFSET(A2,1,0)))'],
+      ['SUM(([.A2]~IF([.A2]>0;[.A3];[.A4])))', 'SUM((A2,IF(A2>0,A3,A4)))'],
+      ['SUM(([.A2]~#REF!))', 'SUM((A2,#REF!))'],
+      ['([.A2]~[.A3])+1', '(A2,A3)+1'],
+      ['ROWS([.A2]~[.A3])', '_xludf.ROWS(A2,A3)'],
+      ['[.A2]~[.A3]', 'A2,A3'],
+      ['SUM(([.B2]~[.A2]:INDEX([.A2:.A4];2)))', 'SUM((B2,A2:INDEX(A2:A4,2)))'],
+      // (names of LET and LAMBDA, and what a file has no sign for, as a file says them)
+      ['COM.MICROSOFT.LET(x;1;x+1)', '_xlfn.LET(_xlpm.x,1,_xlpm.x+1)'],
+      ['COM.MICROSOFT.LAMBDA(x;y;x+y)(1;2+1)', '_xlfn.LAMBDA(_xlpm.x,_xlpm.y,_xlpm.x+_xlpm.y)(1,2+1)'],
+      ['SUM(RANDARRAY()#)', 'SUM(_xludf.ANCHORARRAY(_xlfn.RANDARRAY()))'],
+      ['SUM(([.A2]#~[.B2]))', 'SUM((_xlfn.ANCHORARRAY(A2),B2))'],
+      ['_xlfn.byrow([.B2:.C4];_xleta.sum)', '_XLFN.BYROW(B2:C4,_xleta.sum)'],
+      ['COM.MICROSOFT.LET(x;[.B2:.C4];_xlfn.byrow(x;_xleta.sum))', '_xlfn.LET(_xlpm.x,B2:C4,_XLFN.BYROW(_xlpm.x,_xleta.sum))'],
+      // (as far as Excel's limits go)
+      [`LEN("${'x'.repeat(300)}")`, `LEN("${'x'.repeat(300)}")`],
+      [`SUM(${Array(255).fill(1).join(';')})`, `SUM(${Array(255).fill(1).join(',')})`],
+      ['ABS('.repeat(65) + '1' + ')'.repeat(65), 'ABS('.repeat(65) + '1' + ')'.repeat(65)],
+      [Array(70).fill('ABS(1)').join('+'), Array(70).fill('ABS(1)').join('+')],
+    ]
+    for (const [odf, xl] of opens) expect([odf, excelFormula(`of:=${odf}`)]).toEqual([odf, xl])
+    const refused = [
+      'SUM(([.A2]~3))',
+      'SUM(([.A2]~{1;2}))',
+      'COUNT(([.A2]~"x"))',
+      'SUM(([.A2]~TRUE()))',
+      'SUM(([.A2]~#N/A))',
+      'SUM(([.A2]~MAX([.A2:.A4])))',
+      'SUM(([.A2]~([.A2]+1)))',
+      'SUM(([.A2]~-[.A3]))',
+      'SUM(([.A2]+1~[.A3]))',
+      'SUM(([.A2]*2~[.A3]))',
+      'SUM(([.A2]~2+[.A3]))',
+      'SUM((([.A2]~[.A3]+-[.A4])~3))',
+      'SUM((([.A2]~3+1)+[.A4]~[.B2]))',
+      'SUM([.A2]:([.A2]+1))',
+      'SUM([.A2]:MAX([.A3]))',
+      'SUM([.A2:.A3]!MAX([.A2:.A3]))',
+      'COM.MICROSOFT.LET(x;1;x;2;x)',
+      '1E-310+1',
+      '[$S.$A$2]~3',
+      `SUM(${Array(256).fill(1).join(';')})`,
+      'ABS('.repeat(66) + '1' + ')'.repeat(66),
+    ]
+    for (const odf of refused) expect([odf, excelFormula(`of:=${odf}`)]).toEqual([odf, undefined])
+  })
+
+  test('a cell whose formula Excel does not take is saved with its value, the others with theirs', async () => {
+    const n = (v: number, formula = '') => cellXml(`${formula && `table:formula="of:=${formula}"`} office:value-type="float" office:value="${v}"`, String(v))
+    const book = await openBook(
+      await ods(
+        `<table:table table:name="S"><table:table-row>${n(5)}${n(8, 'SUM(([.A1]~3))')}</table:table-row><table:table-row>${n(7)}${n(12, 'SUM(([.A1]~[.A2]))')}</table:table-row>` +
+          `<table:table-row>${n(9)}${n(7, 'SUM([.A1:.A3]!3)')}</table:table-row></table:table><table:named-expressions>` +
+          `<table:named-expression table:name="Two" table:base-cell-address="$S.$A$1" table:expression="[$S.$A$1]~[$S.$A$2]"/>` +
+          `<table:named-expression table:name="Odd" table:base-cell-address="$S.$A$1" table:expression="[$S.$A$1]~3"/></table:named-expressions>`,
+      ),
+    )
+    const sheet = await book.sheet(0)
+    expect([0, 1, 2].map((r) => sheet.text(r, 1))).toEqual(['8', '12', '7'])
+    const saved = await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))
+    expect((await saved.text('xl/worksheets/sheet1.xml'))!.match(/<f>[^<]*/g)).toEqual(['<f>SUM((A1,A2))'])
+    expect((await saved.text('xl/workbook.xml'))!.match(/<definedName [^/]*/g)).toEqual(['<definedName name="Two">S!$A$1,S!$A$2<'])
+  })
+
   test('INDEX with a row number alone keeps the whole row, here and in the file saved (#1406)', async () => {
     const c = (v: number, more = '') => `<table:table-cell ${more} office:value-type="float" office:value="${v}"><text:p>${v}</text:p></table:table-cell>`
     const matrix = 'table:number-matrix-columns-spanned="2" table:number-matrix-rows-spanned="1"'
