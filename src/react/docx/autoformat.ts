@@ -1,5 +1,6 @@
 /**
- * What a document changes in the text as it is typed: a web or mail address becomes a link, straight quotes, `--`, `...`,
+ * What a document changes in the text as it is typed: a web or mail address becomes a link, a paragraph begun with `1. `
+ * or `- ` an item of a list, straight quotes, `--`, `...`,
  * `(c)`, `1/2` and `1st` what typography has for them. Read from the text before the caret; `DocxEditor.onTyped` puts it in.
  */
 import { findLinks, type TextLink } from '../../core/url'
@@ -82,6 +83,9 @@ export function typedLinks(text: string, markdown = false): TextLink[] {
     return at && (!markdown || bareAt(at, text)) ? [at] : []
   })
 }
+
+/** the list a paragraph is begun as, when the space just typed ends `1. `, `- ` or `* ` at its start: `text` is all before the caret */
+export const typedList = (text: string): 'bullet' | 'number' | undefined => (text === '1. ' ? 'number' : text === '- ' || text === '* ' ? 'bullet' : undefined)
 
 /** the quotes of a language: opening and closing double, opening and closing single; `''`: left as typed */
 const QUOTES: [langs: string, quotes: string][] = [

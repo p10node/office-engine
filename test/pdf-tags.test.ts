@@ -193,7 +193,8 @@ describe('a tagged PDF', () => {
     const run = (t: string, rPr: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r>`
     const ruby = `<w:r><w:rPr><w:lang w:val="fr-FR"/></w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>kana</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BASE</w:t></w:r></w:rubyBase></w:ruby></w:r>`
     const r = await read(await write(`<w:p>${run('shade', '<w:shadow/>')}${run('boxed', '<w:bdr w:val="single" w:sz="8" w:space="1" w:color="FF0000"/>')}${run('dots', '<w:em w:val="dot"/>')}${ruby}</w:p>`))
-    expect(r.pages).toEqual(['Document[P[shadeboxed dots Span[BASEkana]]]'])
+    // (the reader takes the room of the box for a space)
+    expect(r.pages).toEqual(['Document[P[shade boxed dots Span[BASEkana]]]'])
     expect([r.artifacts, r.langs]).toEqual(['', ['fr-FR']])
   })
 

@@ -1,5 +1,6 @@
 // The heights and breaks of lines and rows in the PDF of a document, as Word has them: superscript, the space of a line
-// spacing, the borders of a table, the spaces of a justified line. Measured in PDFs of Word: #1323 to #1326
+// spacing, the borders of a table, the spaces of a justified line, the marker of a list. Measured in PDFs of Word: #1323
+// to #1326, #1623
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
@@ -10,6 +11,7 @@ import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { bareDocx, para, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
+import { buildFont } from './font-tables'
 
 const EM = testFont({ family: 'Test Em', advance: 1000, space: 500 })
 /** at 12 pt: a character 16 px wide, a space 8 px, a line 16 px high */
@@ -19,9 +21,9 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const sect = (w: number, h: number, extra = '') =>
   `<w:pgSz w:w="${w * 15 + 2880}" w:h="${h * 15 + 2880}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${extra}`
 
-async function layout(body: string, parts: DocxParts = {}): Promise<Page[]> {
+async function layout(body: string, parts: DocxParts = {}, more: { family: string; src: Uint8Array<ArrayBuffer> }[] = []): Promise<Page[]> {
   const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { rPrDefault: RPR, ...parts }))))
-  return docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Test Em', src: EM }]), part: async () => null })
+  return docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Test Em', src: EM }, ...more]), part: async () => null })
 }
 
 type Text = Extract<DrawItem, { t: 'text' }>
@@ -71,6 +73,92 @@ describe('superscript and subscript leave the height of a line (#1323)', () => {
     const body = names(12).map((t) => `<w:p>${r(t)}${r('2', sup)}</w:p>`).join('')
     const got = await layout(body, { sectPr: sect(300, 160) })
     expect(got.map((p) => [...ys(p).keys()].filter((t) => t !== '2'))).toEqual([names(12).slice(0, 10), names(12).slice(10)])
+  })
+})
+
+describe('the fonts of a line and its height (#1623)', () => {
+  /** a font of boxes for `chars` that asks for these parts of an em above the baseline, below it and between lines */
+  const file = (family: string, chars: string, asc: number, desc: number, gap = 0) => {
+    const line: [number, number, number] = [asc * 1000, -desc * 1000, gap * 1000]
+    return { family, src: buildFont({ family, advances: [500, ...[...chars].map(() => 500)], chars: [...chars].map((c, i) => [c.codePointAt(0)!, i + 1]), hhea: line, typo: line, win: [asc * 1000, desc * 1000] }) }
+  }
+  const TALL = file('Tall', 'xo1.\uf0b7', 1.5, 0.8)
+  /** where a line of text, an item of a list (its text `item`) and a line after it stand; `font`, `sign`: of the marker */
+  const list = async (font: string, sign: string, spacing = '', { item = 'x', fmt = 'bullet', files = [TALL], look = '', more = '' } = {}) => {
+    const [p] = await layout(para('a', spacing) + `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${spacing}</w:pPr>${item && r(item)}${more}</w:p>` + para('b', spacing), {
+      files: { 'word/numbering.xml': wordPart('numbering', `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${sign}"/><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>${look}</w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`) },
+      rels: `<Relationship Id="rN" Type="${R}/numbering" Target="numbering.xml"/>`,
+      types: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+    }, files)
+    const drawn = texts(p.items)
+    const at = (text: string) => drawn.find((t) => t.text.trim() === text)!.y
+    const marker = drawn.find((t) => !['a', 'x', 'b'].includes(t.text.trim()))!
+    const px = (v: number) => Math.round(v * 100) / 100
+    return { heights: [px(marker.y - at('a')), px(at('b') - marker.y)], marker: [marker.text.trim(), typeof marker.font === 'string' || !('names' in marker.font) ? '' : marker.font.names.family] }
+  }
+
+  test('a marker asks for room above the text only', async () => {
+    expect((await list('Test Em', 'o')).heights).toEqual([16, 16])
+    // 1.5 em above the baseline where the text has 0.8; the 0.8 below it, where the text has 0.2, do not count
+    expect(await list('Tall', 'o')).toEqual({ heights: [27.2, 16], marker: ['o', 'Tall'] })
+    expect((await list('Tall', '%1.', '', { fmt: 'decimal' })).heights).toEqual([27.2, 16])
+    expect((await list('Tall', 'o', '', { item: '' })).heights).toEqual([27.2, 16])
+    // (a number is not a bullet: no other font of the document is looked for)
+    expect((await list('Nothing', '%1.', '', { fmt: 'decimal', files: [] })).marker).toEqual(['1.', ''])
+  })
+
+  test('a line spacing is a multiple of the height of the text, without what the marker adds', async () => {
+    const at = async (line: number, rule: string) => (await list('Tall', 'o', `<w:spacing w:line="${line}" w:lineRule="${rule}"/>`)).heights
+    expect(await at(360, 'auto')).toEqual([24 + 11.2, 24])
+    expect(await at(180, 'auto')).toEqual([12 + 11.2, 12])
+    expect(await at(300, 'atLeast')).toEqual([27.2, 20])
+    expect(await at(600, 'atLeast')).toEqual([40, 40])
+    expect(await at(300, 'exact')).toEqual([20, 20])
+  })
+
+  test('an item without text: a line spacing is a multiple of all of its line, the marker included', async () => {
+    // (1.5 em above and 0.2 below are 27.2 px, 40.8 and 20.4 with the spacing)
+    for (const item of ['', ' ', '\t', '\u2003', '\u200b']) {
+      const step = async (line: number) => (await list('Tall', 'o', `<w:spacing w:line="${line}" w:lineRule="auto"/>`, { item, files: [TALL, file('Test Em', 'ab \t\u2003', 0.8, 0.2)] })).heights
+      expect([item, await step(360)]).toEqual([item, [35.2, 29.6]])
+      expect([item, await step(180)]).toEqual([item, [20.4, 12]])
+    }
+    // text with a guide above it is text
+    const ruby = `<w:r><w:ruby><w:rubyPr><w:hps w:val="2"/></w:rubyPr><w:rt>${r('c', '<w:sz w:val="2"/>')}</w:rt><w:rubyBase>${r('x')}</w:rubyBase></w:ruby></w:r>`
+    expect((await list('Tall', 'o', '<w:spacing w:line="360" w:lineRule="auto"/>', { item: '', more: ruby })).heights).toEqual([35.2, 24])
+    // a no-break space is text (drawn in the built-in font, which has more below the baseline)
+    expect((await list('Tall', 'o', '<w:spacing w:line="360" w:lineRule="auto"/>', { item: '\u00a0' })).heights).toEqual([35.2, 25.39])
+  })
+
+  test('a raised marker asks for that much more, a lowered one for less', async () => {
+    const at = async (half: number, item = 'x') => (await list('Tall', 'o', '', { look: `<w:position w:val="${half}"/>`, item })).heights
+    // (6 pt are 8 px, which the marker itself stands off the baseline; without them the steps are 27.2 and 16)
+    expect(await at(12)).toEqual([27.2, 24])
+    expect(await at(-12)).toEqual([27.2, 8])
+    expect(await at(-60)).toEqual([56, -24])
+  })
+
+  test('a bullet of Symbol: its own glyph where the file is given, copied as the sign; the height is Symbol\'s without the file as well', async () => {
+    expect(await list('Symbol', '\uf0b7', '', { files: [file('Symbol', '\uf0b7', 1.2, 0.3)] })).toEqual({ heights: [22.4, 16], marker: ['•', 'Symbol'] })
+    // (the code typed as a plain character)
+    expect((await list('Symbol', '\u00b7', '', { files: [file('Symbol', '\uf0b7', 1.2, 0.3)] })).marker).toEqual(['•', 'Symbol'])
+    // another font draws it, here one that asks for more
+    expect(await list('Symbol', '\uf0b7', '', { files: [file('Other', '•', 1.5, 0.8, 0.5)] })).toEqual({ heights: [19.29, 16], marker: ['•', 'Other'] })
+    expect((await list('Wingdings', '\uf0a7', '', { files: [] })).heights).toEqual([17.58, 16])
+  })
+
+  test('two fonts in one line: the most any asks for above the baseline, its line gap with it, and the most below it', async () => {
+    const gap = '<w:rFonts w:ascii="Gap" w:hAnsi="Gap"/>'
+    const at = async (line: string) => {
+      const [p] = await layout(`<w:p>${r('a')}</w:p><w:p>${line}</w:p>${para('c')}`, {}, [file('Gap', 'x ', 0.7, 0.3, 0.4)])
+      return Math.round((y(p, 'c') - y(p, 'a')) * 100) / 100
+    }
+    // 1.1 em above and 0.3 below (not 0.8, 0.3 and 0.4)
+    const two = 38.4 // (0.2 + 1.1 + 0.3 + 0.8) em
+    expect(await at(r('b') + r('x', gap))).toBe(two)
+    // (the text under a guide, and the mark of an empty paragraph)
+    expect(await at(`<w:r><w:rPr>${gap}</w:rPr><w:ruby><w:rubyPr><w:hps w:val="2"/></w:rubyPr><w:rt>${r('b', '<w:sz w:val="2"/>')}</w:rt><w:rubyBase>${r('x', gap)}</w:rubyBase></w:ruby></w:r>`)).toBe(two)
+    expect(await at(`<w:pPr><w:rPr>${gap}</w:rPr></w:pPr>`)).toBe(two)
   })
 })
 

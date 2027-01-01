@@ -37,7 +37,7 @@ export function goneRow(t: Table, r: number): boolean {
  * Whether block `i` of a body or a cell takes no place. One that shows nothing at all keeps the line of its last
  * paragraph, for the caret.
  */
-export function gone(list: Block[], i: number): boolean {
+export function gone(list: readonly Block[], i: number): boolean {
   return goneBlock(list[i]) && !(i === list.length - 1 && list[i].t === 'p' && list.every(goneBlock))
 }
 

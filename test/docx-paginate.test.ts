@@ -199,9 +199,9 @@ describe('keep rules', () => {
     expect(pieces(run([{ p: [60, 60, 60], ps: wc }]))).toEqual([['0:0-1'], ['0:1-2'], ['0:2-end']])
   })
 
-  test('keep lines together: the paragraph moves whole; one longer than a page is cut all the same', () => {
+  test('keep lines together: the paragraph moves whole; one longer than a page begins at the top of one and is cut there', () => {
     expect(pieces(run([{ p: lines(6) }, { p: lines(5), ps: { keepLines: true } }]))).toEqual([['0'], ['1']])
-    expect(pieces(run([{ p: lines(2) }, { p: lines(15), ps: { keepLines: true } }]))).toEqual([['0', '1:0-8'], ['1:8-end']])
+    expect(pieces(run([{ p: lines(2) }, { p: lines(15), ps: { keepLines: true } }]))).toEqual([['0'], ['1:0-10'], ['1:10-end']])
   })
 
   test('keep with next: a heading goes with the first lines of what follows it', () => {

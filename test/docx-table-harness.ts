@@ -9,8 +9,8 @@ import { BlobSource } from '../src/core/source'
 
 export const caret = (pa: string, o = 0): Sel => ({ a: { pa, o }, f: { pa, o } })
 
-export async function load(blob: Blob) {
-  const client = await DocumentClient.open(blob, { worker: false })
+export async function load(blob: Blob, name?: string) {
+  const client = await DocumentClient.open(blob, { worker: false, name })
   const st: any = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
   client.on('docx:blocks', (b) => st.blocks.push(...(b as Block[])))
   let meta: any
@@ -19,6 +19,8 @@ export async function load(blob: Blob) {
   const ed = new DocxEditor(client, st, () => {})
   ed.movesRead(meta)
   ed.listPara = meta?.listPara
+  if (meta?.styles) ed.styles = meta.styles
+  ed.looks = meta?.looks
   /** every write answered and taken in */
   const settle = async () => {
     for (let i = 0; i < 500; i++) {

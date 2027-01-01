@@ -356,6 +356,17 @@ export class Font {
     return g < this.numGlyphs ? g : 0
   }
 
+  /** whether `glyph` has an outline: a font of colored pictures (emoji) can have none for them (one of PostScript outlines is not asked) */
+  hasOutline(glyph: number): boolean {
+    const loca = this.tables.get('loca')
+    if (!loca) return true
+    const v = view(loca)
+    const long = view(this.tables.get('head')!).getUint16(50) === 1
+    const size = long ? 4 : 2
+    if ((glyph + 2) * size > v.byteLength) return false
+    return long ? v.getUint32(glyph * 4) !== v.getUint32(glyph * 4 + 4) : v.getUint16(glyph * 2) !== v.getUint16(glyph * 2 + 2)
+  }
+
   /** how far the pen moves after `glyph` */
   advanceOf(glyph: number): number {
     return this.advances[glyph] ?? 0

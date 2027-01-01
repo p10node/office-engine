@@ -37,13 +37,19 @@ const OTHER: Record<number, [number, number]> = {
   0xfe: [556, 611],
 }
 
+/** the spaces Windows-1252 does not have, in 1/1000 em: as wide as Word sets them in Verdana and Trebuchet, which do not have them */
+const SPACES: Record<number, number> = {
+  0x2000: 500, 0x2001: 1000, 0x2002: 556, 0x2003: 1000, 0x2004: 333, 0x2005: 250, 0x2006: 167, 0x2007: 556, 0x2008: 278, 0x2009: 200, 0x200a: 83,
+  0x202f: 200, 0x205f: 222, 0x3000: 1000,
+}
+
 export const stdFont = (bold?: boolean, italic?: boolean): StdFont => (bold ? (italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : italic ? 'Helvetica-Oblique' : 'Helvetica')
 
-/** the Windows-1252 code of a character; 0x3f (?) for one it has none for, the space for one that is not drawn (see `isHidden`: it has no width) */
+/** the Windows-1252 code of a character; 0x3f (?) for one it has none for, the space for one that is not drawn (see `isHidden`: it has no width) and for other spaces */
 export function stdCode(cp: number): number {
   if (isHidden(cp)) return 0x20
   if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff)) return cp
-  return CODE.get(cp) ?? (cp === 0x2011 || cp === 0x2010 ? 0x2d : cp === 0x202f ? 0xa0 : 0x3f)
+  return CODE.get(cp) ?? (cp === 0x2011 || cp === 0x2010 ? 0x2d : cp === 0x202f ? 0xa0 : SPACES[cp] ? 0x20 : 0x3f)
 }
 
 /** the character of a Windows-1252 code */
@@ -52,7 +58,7 @@ export const stdChar = (code: number): string => String.fromCharCode(code >= 0x8
 const widths = new Map<string, number>()
 
 /** a character's width in 1/1000 em, set as `code` */
-export const stdAdvance = (cp: number, code: number, bold: boolean): number => (isHidden(cp) ? 0 : stdWidth(code, bold))
+export const stdAdvance = (cp: number, code: number, bold: boolean): number => (isHidden(cp) ? 0 : (SPACES[cp] ?? stdWidth(code, bold)))
 
 /** a code's width in 1/1000 em */
 export function stdWidth(code: number, bold: boolean): number {
