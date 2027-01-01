@@ -937,13 +937,14 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
 
 /**
  * What is written after the text of a block: a line break that ends it is followed by an empty line in a document, in
- * HTML only when another one follows.
+ * HTML only when another one follows. (It may be the last character of an object: of a field's result, or of a run with
+ * a break that ends the text beside a picture.)
  */
 function lastLine(runs: Inline[]): string {
   for (let i = runs.length - 1; i >= 0; i--) {
     const r = runs[i]
-    if (r.tc?.k === 'del' || (r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || (r.t === 'text' && (r.s.vanish || !r.text))) continue
-    return r.t === 'text' && r.text.endsWith('\n') ? '<br>' : ''
+    if (r.tc?.k === 'del' || (r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || (r.t !== 'img' && (r.s.vanish || !r.text))) continue
+    return r.t !== 'img' && r.text.endsWith('\n') ? '<br>' : ''
   }
   return ''
 }
