@@ -6,7 +6,7 @@
  * and the built-in chart style (`c:style`) for what it leaves to that.
  *
  * Series values are read from the workbook's cells (`RangeReader`), so a chart follows edited cells; where a reference
- * cannot be read there (a defined name, another workbook, an unknown sheet) the values the file saved with the chart
+ * cannot be read there (another workbook, an unknown sheet or name) the values the file saved with the chart
  * (`numCache` / `strCache`) stand in. Colors are resolved here against the workbook's theme: the view gets CSS colors.
  * A chart of the newer chartex kinds (waterfall, treemap, ...) is in another part and has no model: it stays a placeholder.
  */
@@ -394,11 +394,8 @@ export interface RangeValues {
   words?: Record<number, string>
 }
 
-/**
- * Reads a series reference (`'Sheet 1'!$B$2:$B$9`) from the workbook; null where it cannot. `levels`: a defined name
- * or a table is read too where the cells it stands for are of several rows and columns (categories of several levels).
- */
-export type RangeReader = (ref: string, levels?: boolean) => Promise<RangeValues | null>
+/** Reads a series reference (`'Sheet 1'!$B$2:$B$9`) from the workbook; null where it cannot. */
+export type RangeReader = (ref: string) => Promise<RangeValues | null>
 
 type Cells = Pick<RangeValues, 'values' | 'formats'>
 
@@ -949,13 +946,13 @@ const refOf = (el: XEl | undefined) => kid(el, 'numRef') ?? kid(el, 'strRef') ??
  * a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache;
  * `saved`: its cache, else the cells
  */
-async function source(el: XEl | undefined, src: Sources, levels?: boolean, saved?: boolean): Promise<Read | null> {
+async function source(el: XEl | undefined, src: Sources, saved?: boolean): Promise<Read | null> {
   if (!el) return null
   const ref = refOf(el)
   const lit = kid(el, 'numLit') ?? kid(el, 'strLit')
   const f = textOf(kid(ref, 'f'))
   if (f && !(saved && desc(ref, 'pt'))) {
-    const got = await src.read(f, levels).catch(() => null)
+    const got = await src.read(f).catch(() => null)
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
     const points = multi ? num(val(kid(kid(ref, 'multiLvlStrCache'), 'ptCount'))) : undefined
@@ -1062,7 +1059,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   if (pivot === 'total') return undefined
   // (a PivotChart whose table is not there shows what was saved with it)
   const saved = !!sc.pivot
-  const tx = await source(kid(ser, 'tx'), read, false, saved)
+  const tx = await source(kid(ser, 'tx'), read, saved)
   let given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
   let catSrc: Read | null
   let valSrc: Read | null
@@ -1075,8 +1072,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     const [inner, ...outer] = levels
     catSrc = !inner ? { values: values.values.map(() => textOf(desc(kid(ser, 'cat'), 'v')) || 'Total') } : { values: inner.values, format: formatOf(inner.formats), outer: outer.map((l) => l.values), outerFormats: outer.map((l) => formatOf(l.formats)) }
   } else {
-    catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter, saved)
-    valSrc = await source(vals, read, false, saved)
+    catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, saved)
+    valSrc = await source(vals, read, saved)
     if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
   }
   const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`

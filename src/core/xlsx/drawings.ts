@@ -17,7 +17,7 @@ import { dict } from '../dict'
 import { isWebImage, type Rels } from '../opc'
 import { desc, descAll, kid, textOf, type XEl, SHEET_UNDERSTOOD } from '../xml'
 import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } from './limits'
-import { parseFormula, references, type PivotInfo } from './formula'
+import { namesIn, parseFormula, references, type Ast, type PivotInfo } from './formula'
 import type { ShownSigns } from './numfmt'
 import { isoToSerial } from './formula/dates'
 import { quoteSheet } from './formula/refs'
@@ -209,37 +209,29 @@ async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: Po
 
 /**
  * Reads a chart's series references from the workbook's cells: `'Sheet 1'!$B$2:$B$9`, several areas, a sheet not shown
- * yet (loaded for it). Null for a defined name, another workbook or an unknown sheet: the chart's saved values stand in.
+ * yet (loaded for it), and a defined name or a table: the cells it stands for now (not with `names` false). Null for another
+ * workbook, an unknown sheet or name: the chart's saved values stand in.
  */
-export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
-  return async (ref, levels) => {
+export function workbookReader(wb: XlsxWorkbook, self: number, names = true): RangeReader {
+  return async (ref) => {
     // (`[0]!Name` is a name of this workbook)
     const text = ref.replace(/^\[0\]!/, '')
     let refs
     try {
-      refs = references(parseFormula(text))
+      const ast = parseFormula(text)
+      refs = references(ast)
+      if (!refs.length) {
+        // (a name of another workbook may be one of this one too)
+        if (!names || namesIn(ast).some((n) => n.sheet !== undefined && !wb.sheets.some((x) => x.name.toLowerCase() === n.sheet!.toLowerCase()))) return null
+        await loadFor(wb, ast)
+      }
     } catch {
       return null
     }
-    // a defined name or a table of several levels of categories: the cells it stands for now
     if (!refs.length) {
-      if (!levels) return null
-      // (what a name computes its range from, `OFFSET` with `COUNTA`, is read from sheets that must be there)
-      for (const def of wb.names.get(text.slice(text.lastIndexOf('!') + 1).toLowerCase()) ?? []) {
-        let used
-        try {
-          used = references(parseFormula(def.text))
-        } catch {
-          continue
-        }
-        for (const r of used) {
-          const s = wb.sheets.findIndex((x) => x.name.toLowerCase() === r.sheet?.toLowerCase())
-          if (s >= 0 && !wb.sheetsData.get(s)?.done) await wb.loadSheet(s, () => {})
-        }
-      }
       await wb.settled()
       const at = wb.calc.cellsOf(self, text, 0, 0)
-      if (!at || at.r1 === at.r0 || at.c1 === at.c0) return null
+      if (!at) return null
       refs = [{ sheet: wb.sheets[at.sheet].name, r0: at.r0, c0: at.c0, r1: at.r1, c1: at.c1 }]
     }
     const out: RangeValues = { values: [], formats: [], hidden: [] }
@@ -290,6 +282,28 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
       if (refs.length === 1) out.cols = c1 - c0 + 1
     }
     return out
+  }
+}
+
+/** Loads the sheets the names of a formula compute their cells from: `OFFSET` with `COUNTA`, over names of their own. */
+async function loadFor(wb: XlsxWorkbook, ast: Ast, seen = new Set<string>()): Promise<void> {
+  for (const { sheet } of references(ast)) {
+    const s = wb.sheets.findIndex((x) => x.name.toLowerCase() === sheet?.toLowerCase())
+    if (s >= 0 && !wb.sheetsData.get(s)?.done) await wb.loadSheet(s, () => {})
+  }
+  for (const { name, call } of namesIn(ast)) {
+    const key = name.toLowerCase()
+    if (call || seen.has(key)) continue
+    seen.add(key)
+    for (const def of wb.names.get(key) ?? []) {
+      let of
+      try {
+        of = parseFormula(def.text)
+      } catch {
+        continue
+      }
+      await loadFor(wb, of, seen)
+    }
   }
 }
 

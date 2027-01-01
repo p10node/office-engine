@@ -201,12 +201,14 @@ describe('xls: charts', () => {
     expect(xml).toMatch(/<c:val><c:numRef><c:f>[^<]+<\/c:f><c:numCache><c:formatCode>General<\/c:formatCode><c:ptCount val="3"\/><c:pt idx="0"><c:v>7<\/c:v>/)
   })
 
-  test('a series on a defined name shows the values saved with the chart', async () => {
+  test('a series on a defined name shows the cells it stands for, on one of no cells the values saved with the chart', async () => {
     const nameRec = (name: string, rgce: Bytes) => rec(0x0018, u16(0), u8(0), u8(name.length), u16(rgce.length), u16(0), u16(0), u32(0), chars(name), rgce)
     const cache = [rec(0x1065, u16(1)), ...[7, 8, 9].map((v, i) => rec(0x0203, u16(i), u16(0), u16(0), f64(v))), rec(0x1065, u16(3))]
     const body = chart([series({ text: 'Fixed', val: ptg.nameX(0, 1), cat: EAST.cat }), axes(0, catAxis(), valAxis(), group(bar()))], cache)
     const [d] = await drawings(book([placed(body, AT)], { extra: [...LINKS, nameRec('Vals', abs(1, 3, 1))] }))
-    expect(d.model!.groups[0].series[0].values).toEqual([7, 8, 9])
+    expect(d.model!.groups[0].series[0].values).toEqual([20, 30, 40])
+    const [none] = await drawings(book([placed(body, AT)], { extra: [...LINKS, nameRec('Vals', [...u8(0x1e), ...u16(5)])] }))
+    expect(none.model!.groups[0].series[0].values).toEqual([7, 8, 9])
     const x = await parts(book([placed(body, AT)], { extra: [...LINKS, nameRec('Vals', abs(1, 3, 1))] }))
     expect(await x.text('xl/charts/chart1.xml')).toContain('<c:f>[0]!Vals</c:f>')
   })
