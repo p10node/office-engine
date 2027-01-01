@@ -366,6 +366,21 @@ describe('nothing off the page or cut away', () => {
   )
 
   test(
+    'a tab that begins the next line of the paper goes on behind its text where the lines are shorter (#1619)',
+    async () => {
+      const size = (sz: number, s: string) => `<w:r><w:rPr><w:sz w:val="${sz}"/></w:rPr>${s}</w:r>`
+      const { v, at } = await webPage(await docx(p(size(16, `<w:t>${'words of a text '.repeat(9).slice(0, 143)}</w:t>`) + size(22, '<w:tab/>') + size(16, '<w:t>next</w:t>'), '<w:tabs><w:tab w:val="left" w:pos="1000"/></w:tabs><w:ind w:right="120"/>')))
+      expect(await v.page.locator('.de-page .de-tabchar[data-turn]').count()).toBe(1)
+      const page = await at(600)
+      const [text, next] = await page.evaluate(() => [...document.querySelectorAll('.de-flow .de-p [data-o]')].filter((e) => e.textContent!.trim()).map((e) => [...e.getClientRects()].filter((r) => r.width > 1).at(-1)!.bottom))
+      expect(Math.abs(next - text)).toBeLessThan(3)
+      await page.close()
+      expect(v.errors).toEqual([])
+    },
+    testTime(90_000),
+  )
+
+  test(
     'negative indents, of paragraphs and tables, with margins that differ',
     async () => {
       const out = (words: string) => table([[words, 'b']]).replace('<w:tblPr>', '<w:tblPr><w:tblInd w:w="-1200" w:type="dxa"/>')

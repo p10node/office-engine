@@ -1,6 +1,13 @@
 /** Text at a right, centre or decimal tab stop past the edge of its paragraph stays on its line (#768) */
 import { expect, test } from 'bun:test'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import { FontBook } from '../src/core/font'
+import { OpcPackage } from '../src/core/opc'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { bareDocx, para, table, type DocxParts } from '../test/docx-builder'
+import { buildFont } from '../test/font-tables'
 import { docxParas, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -297,6 +304,72 @@ test('a small tab behind large text, and a large one behind small text, stay on 
   const v = await open(p(48, 8) + p(8, 48) + p(72, 2))
   expect((await read(v)).map((x) => [x.lines, x.ends.length])).toEqual(Array(3).fill([1, 2]))
   expect(await v.page.locator('.de-tabchar[data-turn]').count()).toBe(0)
+  expect(v.errors).toEqual([])
+})
+
+test('a tab in another size that begins the next line leaves the line before it as high as its text, as in the PDF (#1619)', async () => {
+  const sized = (sz: number, s: string) => `<w:r><w:rPr><w:sz w:val="${sz * 2}"/></w:rPr>${s}</w:r>`
+  const t = (s: string) => `<w:t xml:space="preserve">${s}</w:t>`
+  const link = (s: string) => `<w:hyperlink w:anchor="there">${s}</w:hyperlink>`
+  const words = (n: number) => sized(8, t('words of a text '.repeat(6).slice(0, n)))
+  const SIZES = [8, 11, 28, 5]
+  // (behind the tab: nothing, text in a run of its own, the same behind a link of the tab alone, more tabs; before it: a tab on the line)
+  const cases = SIZES.flatMap((sz) => {
+    const tab = sized(sz, '<w:tab/>')
+    const next = sized(8, t('next'))
+    return [...[tab, tab + next, link(tab) + next, tab + tab + next].map((x) => words(93) + x), words(77) + sized(8, `<w:tab/>${t('bbbbbbbb')}`) + tab + next]
+  })
+  const FONT = buildFont({ family: 'Courier New', advances: Array(96).fill(600), chars: Array.from({ length: 95 }, (_, i) => [0x20 + i, i + 1]), hhea: [930, -240, 0], win: [930, 240], typo: [930, -240, 0] })
+  const v = await viewer({ onSave: true, fonts: JSON.stringify([{ family: 'Courier New', src: 'gen/case.ttf' }]) }, {
+    wait: false,
+    viewport: { width: 1400, height: 2400 },
+    setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: Buffer.from(FONT), contentType: 'application/octet-stream' })),
+  })
+  /** of each case, px from the text before the paragraph: to its first line, and to the text behind it */
+  const heights = (ts: [string, number][]) => {
+    const out: [number, number][] = []
+    for (let i = 1, from = ts[0][1]; i < ts.length; i++) {
+      if (ts[i][0].startsWith('words')) out.push([ts[i][1] - from, 0])
+      if (ts[i][0] === 'after') out[out.length - 1][1] = -from + (from = ts[i][1])
+    }
+    return out
+  }
+  for (const spacing of ['', '<w:spacing w:line="360" w:lineRule="auto"/>', '<w:spacing w:line="280" w:lineRule="exact"/>', '<w:spacing w:line="280" w:lineRule="atLeast"/>']) {
+    const after = `<w:p>${sized(8, t('after'))}</w:p>`
+    const blob = await bareDocx(after + cases.map((runs) => `<w:p><w:pPr>${stops(['left', 200], ['left', 400])}${spacing}${indR(6)}</w:pPr>${runs}</w:p>${after}`).join(''), {
+      rPrDefault: '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:sz w:val="16"/>',
+      sectPr: '<w:pgSz w:w="12240" w:h="31680"/><w:pgMar w:top="720" w:right="1440" w:bottom="720" w:left="1440" w:header="300" w:footer="300" w:gutter="0"/>',
+    })
+    const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+    const doc = await DocxDocument.open(pkg, (await pkg.mainPart()).path)
+    const [page] = await docxPages(await readDocx(doc), { fonts: new FontBook([{ family: 'Courier New', src: FONT }]), part: async () => null })
+    const pdf = heights(page.items.flatMap((i): [string, number][] => (i.t === 'text' ? [[i.text.trim(), i.y]] : [])))
+    await v.page.evaluate((b) => (window as any).__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'case.docx' }), Buffer.from(await blob.arrayBuffer()).toString('base64'))
+    await v.ready('docx')
+    await v.page.waitForTimeout(300)
+    const shown = heights(
+      await v.page.evaluate(() => {
+        const page = document.querySelector('.de-page')!
+        const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT)
+        const r = document.createRange()
+        const out: [string, number][] = []
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          if (!n.textContent!.trim() || !n.parentElement!.closest('.de-p')) continue
+          r.selectNodeContents(n)
+          out.push([n.textContent!.trim(), (r.getClientRects()[0].top * 816) / page.getBoundingClientRect().width])
+        }
+        return out
+      }),
+    )
+    expect([pdf.length, shown.length]).toEqual([cases.length, cases.length])
+    const wrong = cases.flatMap((_, i) => {
+      const [[line, all], [asked, total]] = [shown[i], pdf[i]]
+      // (lines of an exact height: their text stands in the middle of them by its sizes. Of a least height: small type in the middle of it)
+      const same = (spacing.includes('exact') || Math.abs(line - shown[0][0]) < 0.3) && Math.abs(asked - pdf[0][0]) < 0.3
+      return same && (spacing.includes('atLeast') || Math.abs(all - total) < 1.5) ? [] : [[spacing, SIZES[Math.floor(i / 5)], i % 5, line, all, asked, total].join(' ')]
+    })
+    expect(wrong).toEqual([])
+  }
   expect(v.errors).toEqual([])
 })
 

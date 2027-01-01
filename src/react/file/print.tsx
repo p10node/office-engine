@@ -136,6 +136,7 @@ const FLOW_CSS = `
 .de-flow .de-tabchar[data-on]::before { letter-spacing: var(--docx-flow-gap, var(--docx-gap, 0px)); }
 /* (where a line ends is another place on another width) */
 .de-flow .de-p[data-flow-tabs] .de-tabchar[data-on][data-turn]::before { content: '\\200b\\a0'; white-space: inherit; }
+.de-flow .de-p[data-flow-tabs] [data-ends]::after { content: none; }
 /* (a drop cap is as wide as its letter, not as the column) */
 .de-flow .de-p[data-cap] { width: max-content; }
 .de-flow .de-print-notes { margin: 0 auto; background: transparent; padding-bottom: 24px; }
