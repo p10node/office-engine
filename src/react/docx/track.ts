@@ -13,8 +13,8 @@
  * the marks of a field), page number fields, equations, notes and references. Not tracked: formatting.
  */
 import { carriedLess, carriedOnce } from '../../core/docx/carried'
-import type { Block, Carried, Inline, Paragraph, TrackMark } from '../../core/docx/types'
-import { goesWith } from '../../core/docx/spec'
+import type { Carried, Inline, Paragraph, PriorLook, TrackMark } from '../../core/docx/types'
+import { goesWith, withPrior, markedAs } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
 import { normalize, plen, rlen, runsText, shiftPa, splitRuns, stable, type RRun, type Sel } from '../edit/rich'
 
@@ -104,9 +104,9 @@ function runsOf(toks: Char[]): Inline[] {
  * The edit `before` → `next` (paragraphs at `pa0`, the caret `sel` after it, `selBefore` before it) made by the author
  * of `mark`, as tracked changes. `keep`: the characters at the start of the first paragraph and at the end of the last
  * that the edit does not replace (see `ReplaceOpts.keep`); not given by a command that changes no text. `marks`: whether
- * the file the document is saved as can say that a paragraph mark is a change.
+ * the file the document is saved as can say that a paragraph mark is a change. `joins`: see `joinedLooks`.
  */
-export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true): { next: Paragraph[]; sel: Sel; cuts?: [number, number, number][] } {
+export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true): { next: Paragraph[]; sel: Sel; cuts?: [number, number, number][]; joins?: Joins } {
   const B = flatten(before)
   const N = flatten(next)
   // the same text (a format, a comment): nothing for the marks to say
@@ -358,7 +358,144 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
       else cuts.push([end, 0, inserted.length])
     }
   }
-  return { next: out, sel: { a: move(sel.a), f: move(sel.f) }, ...(cuts ? { cuts } : {}) }
+  // (with something before the edit in its paragraph: of a selection from the start on, nothing of that is left)
+  const had = new Set(removed.map((t) => t.tc))
+  const marksGone = new Set(kept.flatMap((t) => (t.b && !t.part && t.tc && !had.has(t.tc) ? [t.tc] : [])))
+  const joins = marksGone.size && left ? { like: before[B.slice(0, p).filter((t) => t.b).length], marks: marksGone, cut: inserted.some((t) => t.b) } : undefined
+  return { next: out, sel: { a: move(sel.a), f: move(sel.f) }, ...(cuts ? { cuts } : {}), ...(joins ? { joins } : {}) }
+}
+
+/** the paragraph marks an edit deleted as tracked changes, and the paragraph that what is after them is joined to */
+export interface Joins {
+  like: Paragraph
+  marks: ReadonlySet<TrackMark>
+  /** a paragraph mark came in: if a page starts at `like`, what is after is not its beginning */
+  cut?: boolean
+}
+
+const lookOf = ({ sid, ps, lst, ilvl, marker, markSz, markFont, code }: Omit<PriorLook, 'from' | 'pd' | 'author'>) => ({ sid, ps, lst, ilvl, marker, markSz, markFont, code })
+export const startsPage = (p: { pb?: boolean; br?: unknown }) => !!p.pb && !p.br
+/** a list, and the level in it, are no part of `ps` */
+const lookSaid = (p: Pick<Paragraph, 'sid' | 'ps' | 'lst' | 'ilvl' | 'marker' | 'pd'>) => stable([p.sid, { ...p.ps, pageBreakBefore: undefined }, p.pd?.list ?? p.lst ?? 'none', p.pd?.ilvl ?? p.ilvl ?? 0, p.pd?.restart?.id, p.marker?.list])
+/** how a tracked change of its look found the paragraph; one of the file is only that of a join where `asJoined` finds it so */
+const priorOf = (p: Paragraph) => p.pd?.was ?? p.past
+/** whether `b` was one with `a`, the paragraph before it, when a tracked join gave that its look: an Enter cut it in two since */
+function sameWas(a: Paragraph, b: Paragraph): boolean {
+  const [x, y] = [priorOf(a), priorOf(b)]
+  if (!x || !y) return false
+  // (in a file read again the two are two paragraphs, each with what it was)
+  return stable(x) === stable(y) || (!!x.pd?.old && !!y.pd?.old && a.end?.k === 'ins' && stable({ ...x, from: 0 }) === stable({ ...y, from: 0 }))
+}
+
+/**
+ * `paras` with what the file says of the look before a tracked join said as an edit here does. Such a change is the
+ * author's of the deleted mark before the paragraph, and of its time: any other is a format somebody gave it. `found`: those
+ */
+function asJoined(paras: Paragraph[], found = new Set<PriorLook>()): { paras: Paragraph[]; found: Set<PriorLook> } {
+  const before = (i: number): Paragraph | undefined => (paras[i - 1] && paras[i - 1].pid === paras[i].pid ? before(i - 1) : paras[i - 1])
+  paras.forEach((q, i) => {
+    const p = q.past && q.pd?.was === undefined ? before(i) : undefined
+    if (p && ((p.end?.k === 'del' && p.end.author === q.past!.author && p.end.date === q.past!.date) || (p.past && found.has(p.past) && sameWas(p, q)))) found.add(q.past!)
+  })
+  return { paras: paras.map((q) => (q.past && q.pd?.was === undefined && found.has(q.past) ? { ...q, pd: withPrior(q.pd, q.past) } : q)), found }
+}
+
+/** `q` with the look of `like`, as a tracked change that goes with the deleted mark `tc` before it; `page`: that one starts a page */
+function likeFirst(q: Paragraph, like: Paragraph, page: boolean, tc: Pick<TrackMark, 'author' | 'date' | 'utc'>): Paragraph {
+  const { author, date, utc } = tc
+  const now: PriorLook = q.pd?.was ?? { ...lookOf(q), from: q.from ?? q.pid!, pd: q.pd, pb: startsPage(q), author }
+  if (lookSaid(like) === lookSaid(now) && page === !!now.pb) return q.pd?.was ? asBefore(q) : q
+  const was: PriorLook = { ...now, author, date, utc }
+  let pd = withPrior(markedAs(like.pd, q.pd?.mark), was)
+  if (!page && startsPage(like)) pd = { ...pd, pageBreak: false }
+  return { ...q, ...lookOf(like), from: like.from ?? like.pid, pd, past: undefined, orig: q.orig ?? (q.pid === (q.from ?? q.pid) ? [q.pid!] : []), ...(q.br ? {} : { pb: page }), edited: true }
+}
+
+/**
+ * `q`, which goes on `before`, a paragraph whose mark is deleted, with a page starting at it or none, as a change that
+ * goes with that mark. (Of one with nothing left it does not get a page start, as it got nothing else: see `trackEdit`.)
+ */
+export const startsAs = (q: Paragraph, before: Paragraph, page: boolean): Paragraph =>
+  page === startsPage(q) || !before.end || (page && !priorOf(q) && before.runs.every((r) => r.tc?.k === 'del')) ? q : likeFirst(q, { ...q, pb: page, pd: { ...q.pd, pageBreak: page } }, page, before.end)
+
+/** `q` as it looked before the paragraph mark before it was deleted */
+function asBefore(q: Paragraph): Paragraph {
+  const was = q.pd!.was!
+  const { from, pd, pb } = was
+  return { ...q, ...lookOf(was), from, pd: markedAs(pd, q.pd?.mark), past: undefined, ...(q.br ? {} : { pb }), edited: true }
+}
+
+/** `q` with the look a tracked join gave it for its own */
+function asAccepted(q: Paragraph): Paragraph {
+  const was = q.pd!.was!
+  // (written from the paragraph of the file that says so)
+  const said = !!was.pd?.old && was.from === (q.from ?? q.pid)
+  return { ...q, pd: withPrior(q.pd, said ? null : undefined), past: undefined, edited: true }
+}
+
+/**
+ * What is after the marks of `joins` in `paras` looks as the paragraph it is joined to: so Word shows it, and an accept
+ * keeps it. (In a file the look of a paragraph is on its mark, and accepting leaves the last one: with that as it was, a
+ * line added to a heading would make it plain text.) How it looked is kept for a reject (`ParaDirty.was`). `first`: a
+ * page starts at `like`.
+ */
+export function joinedLooks(all: Paragraph[], { like, marks, cut }: Joins, first: boolean): Paragraph[] {
+  const page = first && !cut
+  const { paras } = asJoined(all)
+  const out: Paragraph[] = []
+  /** whether what comes next is joined to `like`, by the mark (or by those from it on) */
+  let on: TrackMark | undefined
+  paras.forEach((q, i) => {
+    const before = paras[i - 1]
+    if (before && before.pid !== q.pid) {
+      const tc = before.end?.k === 'del' ? before.end : undefined
+      // (cut in two since by an Enter: the other half goes with the first)
+      if (!tc) on = on && sameWas(before, q) ? on : undefined
+      else if (on || marks.has(tc)) on = tc
+    }
+    out.push(on && !q.ro && !like.ro ? likeFirst(q, like, page, on) : all[i])
+  })
+  return out
+}
+
+/** whether `next` goes on with what the last of `paras` is joined to (see `joinedLooks`) */
+export const goesOn = (last: Paragraph, next: Paragraph) => last.pid === next.pid || last.end?.k === 'del' || sameWas(last, next)
+
+/**
+ * The looks of tracked joins in `next`, what a review (`accept`: or a reject) made of `was`, once the mark before is
+ * decided: kept, or as it was before.
+ */
+export function settledLooks(was: Paragraph[], next: Paragraph[], accept: boolean): Paragraph[] {
+  if (!next.some(priorOf)) return next
+  const joined = (list: Paragraph[], i: number): boolean => {
+    let k = i
+    while (k > 0 && list[k - 1].pid === list[i].pid) k--
+    const [p, q] = [list[k - 1], list[k]]
+    return !!p && (p.end?.k === 'del' || (sameWas(p, q) && joined(list, k - 1)))
+  }
+  const { paras: before, found } = asJoined(was)
+  const { paras: now } = asJoined(next, found)
+  /** the paragraphs a mark was before that is there no more */
+  const freed = new Set(accept ? [] : now.flatMap((q, i) => (!joined(now, i) && before.some((b, k) => b.pid === q.pid && joined(before, k)) ? [q.pid] : [])))
+  /** the look what comes next is joined to now, where that is another one than before */
+  let head: { like: Paragraph; page: boolean } | undefined
+  const out: Paragraph[] = []
+  now.forEach((q, i) => {
+    let p = q
+    if (!joined(now, i)) {
+      if (q.pd?.was) p = accept ? asAccepted(q) : asBefore(q)
+      if (now[i - 1]?.pid !== q.pid) head = freed.has(q.pid) ? { like: p, page: startsPage(p) } : undefined
+    } else if (q.pd?.was) {
+      if (head) p = likeFirst(q, head.like, head.page, q.pd.was)
+      // (one change with the mark before it, and told so by whose it is and when it was made)
+      const tc = out[i - 1].pid === q.pid ? out[i - 1].pd?.was : out[i - 1].end?.k === 'del' ? out[i - 1].end : undefined
+      const w = p.pd?.was
+      if (tc && w && (w.author !== tc.author || w.date !== tc.date)) p = { ...p, pd: withPrior(p.pd, { ...w, author: tc.author, date: tc.date, utc: tc.utc }), edited: true }
+    }
+    out.push(p)
+  })
+  // (one this says nothing of is left as it was)
+  return next.map((q, i) => (out[i] === now[i] ? q : out[i]))
 }
 
 /**
@@ -514,37 +651,23 @@ export function findLive(runs: Inline[], q: string, max: number, search: (text: 
   return found.map(([a, b]) => [at(a), at(b - 1) + 1])
 }
 
-/**
- * Whether the paragraph at `i` of the blocks of one container goes altogether once its changes are accepted: a whole line
- * was deleted. Nothing of its text is left (or it had none); it is a paragraph of its own (not cut by a page break); and what was deleted does not go on into the text of the next one that stays
- * (a selection that ends inside a paragraph leaves what the edit leaves with tracking off: the first one's look).
- * Decided from all the blocks: a part of them does not tell. (And from nothing that accepting another change takes away,
- * such as the mark before it: one at a time gives what all at once does.)
- */
-export function wholeDeleted(blocks: readonly Block[], i: number): boolean {
-  const struck = (b: Block | undefined): b is Paragraph => b?.t === 'p' && b.runs.every((r) => r.tc?.k === 'del')
-  const p = blocks[i]
-  if (!struck(p)) return false
-  const before = blocks[i - 1]
-  if (before?.t === 'p' && p.pid !== undefined && before.pid === p.pid) return false
-  if (p.pid !== undefined && (blocks[i + 1] as Paragraph | undefined)?.pid === p.pid) return false
-  let j = i + 1
-  while (struck(blocks[j]) && (blocks[j] as Paragraph).end?.k === 'del') j++
-  const next = blocks[j]
-  return !(next?.t === 'p' && next.runs[0]?.tc?.k === 'del')
-}
-
 /** whether nothing of a paragraph, or of a part of one, was there before what was inserted */
 export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br || p.br.tc?.k === 'ins')
 
 /**
+ * Whether the look stays that of `b`, a paragraph the one before it is joined to because the mark between them goes in a
+ * review. In a file a paragraph looks as its mark says, and `b` has its own still: a heading joined to plain text is
+ * plain text, plain text joined to a heading is a heading, as in Word. (Not so where nothing of `b` was there before
+ * what is rejected: Enter at the end of a heading, and a paste, give the line they make a look that is no tracked change.
+ * The text before it is then as it was.)
+ */
+export const looksOn = (b: Paragraph, accept: boolean) => accept || !added(b)
+
+/**
  * The changes of the paragraph marks of paragraphs of one container accepted or rejected, those `chosen` (`paras` holds
- * every part of each of its paragraphs). Where a mark goes, its paragraph joins the one after it (`join`) and keeps its
- * look, as an edit that joins two does. The look of the one after is the one that stays instead:
- * - an inserted mark rejected, when nothing of its paragraph was there before: the heading typed on a new line above a
- *   paragraph goes, and leaves that one as it was. (But a page starts there where one did at either: Enter at the start
- *   of a paragraph leaves the break on the line it made.)
- * - a deletion accepted of a whole line (`gone`, see `wholeDeleted`).
+ * every part of each of its paragraphs). Where a mark goes, its paragraph joins the one after it (`join`), which keeps
+ * its look (`looks`). (But a page starts there where one did at either, when an inserted mark is rejected: Enter in
+ * a paragraph leaves the break on the line it made.)
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
  * one `mayGo` names.
  */
@@ -553,10 +676,11 @@ export function resolveMarks(
   chosen: (i: number) => boolean,
   accept: boolean,
   join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph,
-  gone: (i: number) => boolean,
   mayGo = false,
   verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
+  looks = looksOn,
 ): Paragraph[] {
+  if (paras.some(priorOf)) ({ paras } = asJoined(paras))
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one (`page`: which starts a page) */
   const moved = new Map<number, { of: Paragraph; page: boolean }>()
@@ -584,16 +708,24 @@ export function resolveMarks(
       continue
     }
     const joined = join(p, b, normalize([...p.runs, ...b.runs] as RRun[]) as Inline[])
-    const yields = accept
-      ? // (a page break made here stays with the paragraph it was made before)
-        gone(i) && !b.pd?.pageBreak
-      : paras.every((q) => q.pid !== paras[i].pid || added(q)) && out.some((q) => q.pid === b.pid && !added(q))
-    if (!yields) out[0] = joined
+    // (over the edge of a content control the paragraph stands where `p` did, which of one made here only its template says)
+    const placed = p.cc !== b.cc && p.from !== undefined && p.from !== p.pid
+    if (placed || !out.some((q) => q.pid === b.pid && looks(q, accept))) out[0] = joined
     else {
       const page = !!b.pb && !b.br
-      out[0] = { ...b, runs: joined.runs, orig: joined.orig, br: p.br, ...(p.br ? { pb: p.pb } : {}), edited: true }
+      // (it has the id of the first, as `join` gives it, unless nothing of that is left: others may be typing there, and
+      // over the edge of a content control it stands where that one did)
+      const id = joined.pid === p.pid && p.runs.length ? { pid: p.pid, from: b.from ?? b.pid, cc: p.cc } : {}
+      out[0] = { ...b, ...id, runs: joined.runs, orig: joined.orig, br: p.br, ...(p.br ? { pb: p.pb } : {}), edited: true }
       if (!accept && !p.br && p.pb && !b.pb) out[0] = { ...out[0], pb: true, pd: { ...out[0].pd, pageBreak: true } }
       if (p.pid !== undefined && p.pid !== b.pid) moved.set(p.pid, { of: out[0], page })
+    }
+    // (cut in two by an Enter, and the first half joined to what is before it since: it is that again, all of it)
+    if (!accept && p.pd?.was && !out[0].pd?.was) {
+      const { was } = p.pd
+      if (was.pb && !startsPage(out[0])) out[0] = { ...out[0], pb: true, pd: { ...out[0].pd, pageBreak: true } }
+      else if (!was.pb && !startsPage(b) && startsPage(out[0])) out[0] = { ...out[0], pb: false, pd: { ...out[0].pd, pageBreak: false } }
+      out[0] = likeFirst(out[0], p, startsPage(p), was)
     }
     const pid = out[0].pid
     for (let k = 1; k < out.length && out[k].pid === b.pid; k++) out[k] = { ...out[k], pid, from: out[0].from ?? pid, orig: out[0].orig, edited: true }

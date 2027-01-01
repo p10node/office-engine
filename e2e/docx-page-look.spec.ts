@@ -5,7 +5,7 @@ import { useBrowser, viewer } from './harness'
 
 useBrowser()
 
-const src = async (body: string, sectPr: string) => `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body, { sectPr })).arrayBuffer()).toString('base64')}`
+const src = async (body: string, sectPr: string, settings?: string) => `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body, { sectPr, settings })).arrayBuffer()).toString('base64')}`
 const SIZE = '<w:pgSz w:w="7200" w:h="7200"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
 const line = (s: string) => `<w:${s} w:val="single" w:sz="16" w:space="10" w:color="FF0000"/>`
 
@@ -48,6 +48,27 @@ test('a page with lines around it, its text in the middle and its lines numbered
 
 test('the empty sheet before a section on an odd page is printed, not shown (#329)', async () => {
   const v = await viewer({ src: await src(para('one') + `<w:p><w:pPr><w:sectPr>${SIZE}</w:sectPr></w:pPr></w:p>` + para('two'), `<w:type w:val="oddPage"/>${SIZE}`), name: 'case.docx' })
+  await v.page.locator('.de-page').nth(1).waitFor()
+  await v.page.evaluate(() => {
+    const w = window as unknown as { printed?: string[] }
+    new MutationObserver((ms) => {
+      for (const m of ms)
+        for (const n of m.addedNodes) {
+          if ((n as HTMLElement).tagName !== 'IFRAME') continue
+          const of = (n as HTMLIFrameElement).contentWindow!
+          of.print = () => (w.printed = [...of.document.querySelectorAll<HTMLElement>('.de-print-page')].map((p) => (p.textContent ?? '').replace(/\u200B|\s/g, '')))
+          of.document.execCommand = () => false
+        }
+    }).observe(document.body, { childList: true })
+  })
+  await v.menu('Print')
+  await v.page.waitForFunction(() => !!(window as unknown as { printed?: string[] }).printed)
+  expect(await v.page.evaluate(() => (window as unknown as { printed?: string[] }).printed)).toEqual(['one', '', 'two'])
+  expect(await v.page.locator('.de-page').count()).toBe(2)
+})
+
+test('the empty sheet before page numbers that start again is printed, not shown (#1629)', async () => {
+  const v = await viewer({ src: await src(para('one') + `<w:p><w:pPr><w:sectPr>${SIZE}</w:sectPr></w:pPr></w:p>` + para('two'), `${SIZE}<w:pgNumType w:start="1"/>`, '<w:evenAndOddHeaders/>'), name: 'case.docx' })
   await v.page.locator('.de-page').nth(1).waitFor()
   await v.page.evaluate(() => {
     const w = window as unknown as { printed?: string[] }

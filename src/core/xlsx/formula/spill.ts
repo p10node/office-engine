@@ -61,6 +61,9 @@ const ARRAY_PARAMS: Record<string, (i: number) => boolean> = Object.fromEntries(
 /** the functions whose arguments the older formula language works on as arrays through and through */
 export const SUMS_OF_ARRAYS = new Set('SUMPRODUCT SUMX2MY2 SUMX2PY2 SUMXMY2'.split(' '))
 
+/** whether the arguments of AGGREGATE are those of its forms that take an array: 14 to 19 */
+const ofArray = ([code]: Ast[]) => code?.type === 'num' && code.value >= 14
+
 /**
  * Whether argument `i` of a function is worked on as an array by the older formula language too: what it holds is
  * not intersected, whatever it computes (`SUMPRODUCT((A1:A3="x")*B1:B3)`, `LOOKUP(2,1/(A1:A9<>""),A1:A9)`).
@@ -73,11 +76,8 @@ function arrayParam(name: string, i: number, args: Ast[]): boolean {
       return i > 0
     case 'INDEX':
       return i === 0
-    case 'AGGREGATE': {
-      // (the forms that take an array: 14 to 19)
-      const code = args[0]
-      return i === 2 && code?.type === 'num' && code.value >= 14
-    }
+    case 'AGGREGATE':
+      return i === 2 && ofArray(args)
   }
   return false
 }
@@ -114,7 +114,7 @@ const CHOOSING: Record<string, (i: number, n: number) => boolean> = {
  * The functions that take one value of a range or an array in a formula of the older language, a constant one too,
  * wherever they stand but in `SUMS_OF_ARRAYS` (see `Ev.single`): typed with one, the formula needs the mark.
  */
-const MARKED_FOR_CONSTANTS = new Set('IFS SWITCH LOOKUP INDEX OFFSET'.split(' '))
+const MARKED_FOR_CONSTANTS = new Set('IFS SWITCH LOOKUP INDEX OFFSET IFERROR IFNA'.split(' '))
 
 /**
  * The functions that count or add up cells and take nothing but cells for them (`RANGE_ARGS`): given a list of
@@ -123,11 +123,14 @@ const MARKED_FOR_CONSTANTS = new Set('IFS SWITCH LOOKUP INDEX OFFSET'.split(' ')
  */
 const OF_EACH = new Set('SUMIF SUMIFS COUNTIF COUNTIFS COUNTBLANK AVERAGEIF AVERAGEIFS MAXIFS MINIFS SUBTOTAL'.split(' '))
 
-/** whether argument `i` of `n` takes one value: an array there gives a result for each element */
-function takesOne(name: string, def: FnDef, i: number, n: number): boolean {
+/** whether argument `i` takes one value: an array there gives a result for each element */
+function takesOne(name: string, def: FnDef, i: number, args: Ast[]): boolean {
+  const n = args.length
   if (def.kind === 'lazy') return !!CHOOSING[name]?.(i, n)
   // (not lifted as values are: an array among its numbers gives a reference for each, see `offset`)
   if (name === 'OFFSET') return i > 0
+  // (the rank of its array forms; the others take cells there)
+  if (name === 'AGGREGATE') return i === 3 && ofArray(args)
   return def.scalarArgs || !!def.single?.(i, n)
 }
 
@@ -298,7 +301,7 @@ function kindOf(ast: Ast, walk: Walk, scope: ReadonlyMap<string, Kind>, inArray:
       }
       const ones: Kind[] = []
       kinds.forEach((k, i) => {
-        if (!takesOne(name, def, i, args.length)) return
+        if (!takesOne(name, def, i, args)) return
         // (those of `MARKED_FOR_CONSTANTS` work on arrays in a sum of arrays alone, not in any array parameter)
         const own = MARKED_FOR_CONSTANTS.has(name)
         ones.push(taken(own && k === CONSTANT ? MANY : k, own ? here === SUMMED : here > PLAIN))

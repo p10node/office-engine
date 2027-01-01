@@ -50,7 +50,7 @@ test('underline color, box, raised text, marks and effects are drawn, and the te
   // one box around the two runs that have it
   expect(await css(v, 'boxed', 'border-left-style', 'border-right-style', 'border-top-style')).toEqual(['solid', 'none', 'solid'])
   expect(await css(v, 'same', 'border-left-style', 'border-right-style', 'border-top-style')).toEqual(['none', 'solid', 'solid'])
-  // nothing of it moves the text beside it; raised text is 6 pt higher
+  // nothing else of it moves the text beside it; raised text is 6 pt higher
   // (word by word: runs of one look are one span, so the plain paragraph has fewer of them)
   const at = await v.page.evaluate((words) => [...document.querySelectorAll('.de-page .de-p')].slice(0, 2).map((el) => words.map((word) => {
     const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
@@ -65,8 +65,9 @@ test('underline color, box, raised text, marks and effects are drawn, and the te
     }
     return [NaN, NaN]
   })), ['under', 'boxed', 'same', 'plain', 'marks', 'shade', 'up'])
-  at[0].forEach(([x], i) => expect(Math.abs(x - at[1][i][0])).toBeLessThan(2))
   const zoom = await v.page.evaluate(() => document.querySelector('.de-page')!.getBoundingClientRect().width / 816)
+  // (but the box: 1 pt on each side)
+  at[0].forEach(([x], i) => expect(Math.abs(x - at[1][i][0] - [0, 4 / 3, 4 / 3, 8 / 3, 8 / 3, 8 / 3, 8 / 3][i] * zoom)).toBeLessThan(1.5))
   expect((at[0][3][1] - at[0][6][1]) / zoom).toBeCloseTo(8, 0)
   expect(v.errors).toEqual([])
 })

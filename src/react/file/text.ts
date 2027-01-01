@@ -4,11 +4,14 @@ import { destination } from '../../core/markdown/escape'
 import { titleIn } from '../../core/markdown/titles'
 import { isPageRun } from '../../core/docx/page-values'
 import { shownBlocks } from '../../core/docx/hidden'
+import { own } from '../../core/dict'
 import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
+import { slantedBy } from '../../core/docx/marks'
 import { wholeLook } from '../../core/docx/scripts'
-import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell, type TableRow } from '../../core/docx/types'
 import { plainLine } from '../../core/docx/border-lines'
+import { joinedAt } from '../../core/docx/borders'
 import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
@@ -19,7 +22,7 @@ import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '.
 import { slug } from '../docx/anchors'
 import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
-import { resolveMarks, wholeDeleted } from '../docx/track'
+import { resolveMarks } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
@@ -116,6 +119,12 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
   return { header: [...out.header], footer: [...out.footer] }
 }
 
+interface CodeItem {
+  t: 'code'
+  lang: string
+  paras: Paragraph[]
+}
+
 /**
  * What a download reads of a document: the plain text, the Markdown and the web page are written from this one walk,
  * of the body, of table cells at any depth and of text boxes. They differ in how they spell a thing, not in what
@@ -124,8 +133,8 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
 type Item = (
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
-  | { t: 'code'; lang: string; paras: Paragraph[] }
-  | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number }
+  | CodeItem
+  | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number; /** its rows in the document */ of: TableRow[] }
 ) & {
   /** the fill of the text box it is in, and the box's text color, as CSS (asked for by `walk`'s `fills`) */
   over?: string
@@ -144,8 +153,13 @@ function joined(blocks: Block[]): Block[] {
   if (!blocks.some((b) => b.t === 'p' && b.end?.k === 'del')) return blocks
   const out: Block[] = []
   let run: Paragraph[] = []
+  // (the text of a heading that goes on as plain text is not bold for having been one: its style said so)
+  const plain = (r: Inline): Inline => (r.t === 'text' ? { ...r, s: { ...r.s, b: undefined, i: undefined } } : r)
   const flush = () => {
-    out.push(...resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), (i) => wholeDeleted(run, i)))
+    // (nor are the parts of it before a page break, which stay parts and are of the plain text by then)
+    const heads = new Set(run.filter(headingLevel).map((p) => p.runs))
+    const now = resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b) => ({ ...a, runs: [...(headingLevel(a) && !headingLevel(b) ? a.runs.map(plain) : a.runs), ...b.runs], end: b.end }))
+    out.push(...now.map((p) => (heads.has(p.runs) && !headingLevel(p) ? { ...p, runs: p.runs.map(plain) } : p)))
     run = []
   }
   for (const b of blocks) {
@@ -170,7 +184,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false):
     if (b.t === 'tbl') {
       const { rows: shown } = filled(withoutHidden(b))
       const rows = shown.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
-      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), ...(b.alt ? { alt: b.alt } : {}) })
+      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), of: shown, ...(b.alt ? { alt: b.alt } : {}) })
     }
     if (b.t !== 'p') {
       code = null
@@ -182,7 +196,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false):
       if (b.code === undefined || inCell) {
         out.push({ t: 'p', p: b })
         code = null
-      } else if (code?.lang === b.code) code.paras.push(b)
+      } else if (code?.lang === b.code && !b.marker) code.paras.push(b)
       else out.push((code = { t: 'code', lang: b.code, paras: [b] }))
     }
     for (const box of boxes) {
@@ -366,8 +380,14 @@ function codeSpan(text: string): string {
 /** what the paragraphs of a document are written as Markdown with */
 interface MdCtx {
   images?: Pictures
+  /** see `DocxMeta.marks` */
+  marks?: Record<string, string>
   cited?: Cited
   places?: Places
+  /** of a header or footer: its lines are of the page, and are not written */
+  edge?: boolean
+  /** inside a table cell: pipes in code are marked for escaping */
+  codePipes?: { collision: boolean }
 }
 
 /**
@@ -428,9 +448,21 @@ class Places {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string; codePipes?: boolean } | { t: 'raw'; md: string; note?: boolean }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx): Seg[] {
+/** which text of a heading is in italics by its style (Word's *Heading 4*): they are its look, not emphasis */
+function slanted(p: Paragraph, { marks }: MdCtx): (s: RunStyle) => boolean {
+  // (not said what the styles have: of the style where all of it is)
+  if (!marks) {
+    const all = !p.runs.some((r) => (r.t === 'text' || r.t === 'field' || r.t === 'ref') && !!(r.t === 'field' ? r.result : r.text)?.trim() && !wholeLook(r.s).i)
+    return () => all
+  }
+  const styled = own(marks, p.sid) ?? own(marks, '') ?? ''
+  return (s) => slantedBy(styled, !!(s.rtl || s.cs))
+}
+
+/** `slanted`: the text whose italics are not written, see there */
+function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx, slanted?: (s: RunStyle) => boolean): Seg[] {
   const out: Seg[] = []
   /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
   let mark: string | undefined
@@ -467,7 +499,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], { images, c
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
     const look = wholeLook(r.s)
-    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
+    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !slanted?.(r.s), s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
@@ -475,6 +507,9 @@ function segments(runs: Inline[], heading: boolean, maths: string[], { images, c
   }
   return out
 }
+
+/** a pipe inside code in a table cell: backslashes in code are literal, so every such pipe is escaped */
+const CODE_PIPE = '\u0006'
 
 /** a line break, until the lines are put together */
 const BREAK = '\u0005'
@@ -537,7 +572,7 @@ function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: s
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
   if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<')}</${x.va}>${trail}`
-  const body = x.code ? codeSpan(core) : mdEsc(core)
+  const body = x.code ? codeSpan(x.codePipes ? core.replace(/\|/g, CODE_PIPE) : core) : mdEsc(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
   const next = trail ? ' ' : (after ?? '')
@@ -602,8 +637,19 @@ function mdSegs(segs: Seg[], before = ''): string {
   return out.toString()
 }
 
-/** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx) => mdSegs(segments(runs, heading, maths, ctx))
+/** `heading`: bold is the heading's own look, not emphasis (`slanted`: so are its italics); `images`: pictures written as ![alt](data:…) */
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx, slanted?: (s: RunStyle) => boolean) => {
+  const segs = segments(runs, heading, maths, ctx, slanted)
+  if (ctx.codePipes) {
+    for (const x of segs) {
+      if (x.t === 'text') {
+        if (x.text.includes(CODE_PIPE) || x.href?.includes(CODE_PIPE)) ctx.codePipes.collision = true
+        if (x.code) x.codePipes = true
+      } else if (x.md.includes(CODE_PIPE)) ctx.codePipes.collision = true
+    }
+  }
+  return mdSegs(segs)
+}
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -630,28 +676,45 @@ function trimBreaks(s: string): string {
   return s.slice(a, b)
 }
 
-/** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], ctx: MdCtx): string {
+/**
+ * What a cell holds, as the row of a Markdown table can: its paragraphs and lines one below the other by `<br>`, which
+ * the readers of such tables take. `inner`: of a table in a cell, all on one line, its cells in their order.
+ */
+function mdCell(items: Item[], maths: string[], ctx: MdCtx, inner = false): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
+    if (ctx.codePipes && list?.label.includes(CODE_PIPE)) ctx.codePipes.collision = true
     return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, ctx))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, ctx))) : []))
+    .map((i) => (i.t === 'p' ? one(i.p) : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, ctx, true))).filter(Boolean).join(' ') : ''))
     .filter(Boolean)
-    .join(' ')
-    .replace(/[\s\u0005]+/g, ' ')
-    .trim()
+    .flatMap((text) => text.split(BREAK))
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .join(inner ? ' ' : '<br>')
 }
 
 function mdTable(rows: Cell[][], ctx: MdCtx): string {
   const grid = tableGrid(rows, (c) => {
-    const maths: string[] = []
-    const text = mdCell(c.items, maths, ctx)
+    let maths: string[] = []
+    const codePipes = { collision: false }
+    let text = mdCell(c.items, maths, { ...ctx, codePipes })
+    // (if the document itself contains the marker, write the cell as before)
+    const marked = !codePipes.collision && !maths.some((m) => m.includes(CODE_PIPE))
+    if (!marked) {
+      maths = []
+      text = mdCell(c.items, maths, ctx)
+    }
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
-    // (a bar with a backslash of its own before it is escaped already)
+    // (a bar with a backslash of its own before it is escaped already, except inside code)
+    if (marked && cell.includes(CODE_PIPE)) {
+      return cell.replace(/\\[\s\S]|\||\u0006/g, (m) => {
+        if (m.endsWith(CODE_PIPE)) return (m.length > 1 ? '\\' : '') + '\\|'
+        return m === '|' ? '\\|' : m
+      })
+    }
     return cell.replace(/\\[\s\S]|\|/g, (m) => (m === '|' ? '\\|' : m))
   }).map((r) => r.map((c) => c || ' '))
   const n = Math.max(...grid.map((r) => r.length))
@@ -682,16 +745,17 @@ const headingOf = (p: Paragraph) => {
  *
  * `around`: the headers before and the footers after it, then the footnotes and endnotes (`[^1]`, `[^e1]`).
  *
- * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
+ * In a cell paragraphs and line breaks are `<br>`. A table inside a table is one line in its cell, the texts of its
+ * cells in their order: Markdown has no such table.
  */
-export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around, marks }: { saved?: boolean; around?: Around; marks?: DocxMeta['marks'] } = {}): string {
   blocks = shownBlocks(blocks)
-  const ctx: MdCtx = { images, ...(saved ? {} : { places: new Places(blocks) }) }
+  const ctx: MdCtx = { images, marks, ...(saved ? {} : { places: new Places(blocks) }) }
   if (!around) return markdown(blocks, ctx, saved)
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
   const body = markdown(blocks, { ...ctx, cited }, saved)
   const write = (part: Block[]) => markdown(part, ctx, saved).trim()
-  const { header, footer } = edges(blocks, around.meta, write)
+  const { header, footer } = edges(blocks, around.meta, (part) => markdown(part, { ...ctx, edge: true }, saved).trim())
   const notes = cited.list.map(({ label, blocks }) => {
     const lines = write(blocks).split('\n')
     // (what is a block of its own starts on its own line, indented like the lines after the first)
@@ -702,6 +766,19 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
   return [...header, body.trim(), ...footer, ...notes].filter(Boolean).join('\n\n') + '\n'
 }
 
+/**
+ * Whether a line across the page is all that is seen of `p`, a paragraph without text: Word's *Horizontal Line*, or a border
+ * above or below it. `at`: where it stands in `blocks`, if it does.
+ */
+function isRule(p: Paragraph, blocks: Block[], at: number): boolean {
+  if (p.runs.some((r) => r.t === 'shape' && r.rule && r.tc?.k !== 'del')) return true
+  const { bTop, bBottom, bLeft, bRight } = p.ps
+  // (a border on both sides makes it a box; paragraphs of one box have one line around them all)
+  if (!(bTop || bBottom) || (bLeft && bRight)) return false
+  const [above, below] = at < 0 ? [false, false] : joinedAt(blocks, at)
+  return (!!bTop && !above) || (!!bBottom && !below)
+}
+
 function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   const out: string[] = []
   let prevList = false
@@ -709,30 +786,40 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   let lists: ({ indent: number; width: number; nest: number; n?: number; delim?: string } | undefined)[] = []
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
+  const fenced = (i: CodeItem) => mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))
+  // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
+  const refsOf = (i: CodeItem) =>
+    i.paras
+      .flatMap((p) => p.runs)
+      .flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (ctx.cited?.of(r) ?? [])))
+      .map((n) => `[^${n}]`)
+      .join(' ')
   const levels = new ListLevels()
+  const places = new Map(blocks.map((b, k) => [b, k]))
   /** the last item written has no text */
   let bare = false
   // (an item without text can hold only what is right below it)
   const blank = () => !bare && out.push('')
   for (const i of walk(blocks)) {
-    if (i.t !== 'p') {
+    /** a block of code that is an item: its first paragraph has the marker */
+    const item = i.t === 'code' && i.paras[0].marker ? i : undefined
+    if (i.t !== 'p' && !item) {
       levels.apart()
       // (a block right after a list is set off from it, or it reads as more of the last item)
       if (prevList) out.push('')
       if (i.t === 'code') {
-        out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
-        // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
-        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (ctx.cited?.of(r) ?? [])))
-        if (refs.length) out.push(refs.map((n) => `[^${n}]`).join(' '), '')
+        out.push(`\u0000${codes.push(fenced(i)) - 1}\u0000`, '')
+        const refs = refsOf(i)
+        if (refs) out.push(refs, '')
       } else out.push(mdTable(i.rows, ctx), '')
       prevList = false
       lists = []
       continue
     }
-    const b = i.p
-    const level = headingOf(b)
+    const b = i.t === 'p' ? i.p : item!.paras[0]
+    const level = item ? 0 : headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx))
+    const text = item ? `\u0000${codes.length}\u0000` : trimBreaks(mdInline(b.runs, !!level, maths, ctx, level ? slanted(b, ctx) : undefined))
     const list = levels.item(b, !level)
     // a numbered heading stays a heading, its number in front as text
     if (list) {
@@ -766,19 +853,36 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
       lists.length = depth
       lists[depth] = { indent, width: marker.length + 1, nest, n, delim }
-      let item = mdLines(label + text, ' '.repeat(indent + marker.length + 1))
+      const inside = ' '.repeat(indent + marker.length + 1)
+      if (item) {
+        // (a fence behind a label would be none)
+        out.push(`${' '.repeat(indent)}${marker} ${label && `${mdLead(label.trim(), LEAD)}\n\n${inside}`}${text}`)
+        codes.push(fenced(item).replace(/\n(?=.)/g, `\n${inside}`))
+        const refs = refsOf(item)
+        if (refs) out.push('', inside + refs)
+        prevList = true
+        bare = false
+        continue
+      }
+      let line = mdLines(label + text, inside)
       // (`- --` is a rule, not an item of two dashes)
-      if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
-      out.push(`${' '.repeat(indent)}${marker} ${dollars(item, maths)}`)
+      if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(line)) line = `\\${line}`
+      out.push(`${' '.repeat(indent)}${marker} ${dollars(line, maths)}`)
       prevList = true
-      bare = !item
+      bare = !line
       continue
     }
     const number = level ? listItem(b)?.label : ''
     const label = number ? `${mdEsc(number)} ` : ''
     // (nothing is written for it: to a reader of Markdown what comes next stands below the list, and may go on with it)
     if (!text && !label) {
-      if (prevList) blank()
+      if (!ctx.edge && isRule(b, blocks, places.get(b) ?? -1)) {
+        if (prevList) out.push('')
+        prevList = false
+        lists = []
+        // (`---` as the first line would begin front matter)
+        out.push(out.length ? '---' : '***', '')
+      } else if (prevList) blank()
       continue
     }
     if (prevList) out.push('')
@@ -872,7 +976,16 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
   runs = merged(groupPictures(runs))
   // (on the clipboard the spaces a paragraph or a line of it begins and ends with are text; a space that is not the
   // plain one, as a no-break or an ideographic one, is text wherever it stands)
-  const edge = (r: Inline) => clipboard && (r.t === 'text' || r.t === 'ref') && ((r === runs[0] && r.text.startsWith(' ')) || (r === runs[runs.length - 1] && r.text.endsWith(' ')) || / \n|\n |[^\S\t\n\f\r ]/.test(r.text))
+  // (and one that meets another, or a line break, of the text beside it: a browser shows one space there)
+  const meets = new Set<Inline>()
+  let left: { t: 'text' | 'ref'; text: string } & Inline | undefined
+  for (const r of clipboard ? runs : []) {
+    if (r.tc?.k === 'del' || ((r.t === 'text' || r.t === 'ref') && r.s.vanish)) continue
+    const here = (r.t === 'text' || r.t === 'ref') && r.text ? (r as NonNullable<typeof left>) : undefined
+    if (left && here && /^( [ \n]|\n )$/.test(left.text.slice(-1) + here.text[0])) for (const x of [left, here]) meets.add(x)
+    left = here
+  }
+  const edge = (r: Inline) => clipboard && (r.t === 'text' || r.t === 'ref') && (meets.has(r) || (r === runs[0] && r.text.startsWith(' ')) || (r === runs[runs.length - 1] && r.text.endsWith(' ')) || / \n|\n |[^\S\t\n\f\r ]/.test(r.text))
   while (i < runs.length) {
     const r = runs[i++]
     if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden && !clipboard)) continue
@@ -1092,6 +1205,8 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   // (another program has no style sheet for them: the cell says its fill and its lines)
   const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(plainLine(c.of.borders[side[0] as 't']!))}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
+  // (one that says nothing has its text in the middle)
+  if (ctx.as === 'clipboard') span += ` valign="${c.of.vAlign ?? 'top'}"`
   const scope = tag === 'th' ? ' scope="col"' : ''
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
   /** the paragraphs that show something, and the empty lines between them */
@@ -1173,28 +1288,41 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     if (blanks) out.push(blanks)
     blanks = ''
   }
+  const pre = (i: CodeItem) => {
+    let code = i.paras.map((p) => codeText(p.runs)).join('\n')
+    // (the line break before the end tag is not a line)
+    if (code.endsWith('\n')) code += '\n'
+    return `<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`
+  }
   for (const i of items) {
-    if (i.t !== 'p') {
+    /** a block of code that is an item: its first paragraph has the marker */
+    const item = i.t === 'code' && i.paras[0].marker ? i : undefined
+    if (i.t !== 'p' && !item) {
       levels.apart()
       closeTo(0)
       lines()
       if (pending) out.push(take())
       if (i.t === 'code') {
-        let code = i.paras.map((p) => codeText(p.runs)).join('\n')
-        // (the line break before the end tag is not a line)
-        if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
-        out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
-      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r, ri) => `<tr>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`).join('\n')}\n</table>`)
+        out.push(at + pre(i))
+      } else {
+        // (another program reads the height of a row, and which ones are repeated, as Word writes them)
+        const clip = ctx.as === 'clipboard'
+        const row = (r: Cell[], ri: number) => `<tr${clip && i.of[ri].h ? ` style="height:${Number(i.of[ri].h)}pt${i.of[ri].exact ? ';mso-height-rule:exactly' : ''}"` : ''}>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`
+        const rows = i.rows.map(row)
+        if (clip && i.heads) rows.splice(0, i.heads, `<thead>${rows.slice(0, i.heads).join('\n')}</thead>`)
+        // (each cell says the lines it has: one that says nothing has none)
+        out.push(`<table${clip ? ' border="0" style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${rows.join('\n')}\n</table>`)
+      }
       continue
     }
-    const b = i.p
-    const level = headingOf(b)
+    const b = i.t === 'p' ? i.p : item!.paras[0]
+    const level = item ? 0 : headingOf(b)
     const file = ctx.as === 'file'
     let list: ListItem | null = levels.item(b, file || !level)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
+    const inner = item ? pre(item) : overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     const fill = ctx.fills ? fillCss(b.ps.shd) : ''
     if (list) {

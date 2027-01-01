@@ -2,12 +2,12 @@ import { cssFont } from '../../core/fonts'
 import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { acrossOf } from '../../core/pptx/direction'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, lineShift, markLook, paraSpace, scalePara, type Framed } from '../../core/pptx/textframe'
 import type { Gradient, ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
 import { Behind } from '../common/behind'
+import { growsToText, textSizeOf } from './measure'
 import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
 import { stepSize } from '../edit/format-values'
 import { symbolShown, symbolTyped } from '../../core/symbol'
@@ -193,7 +193,7 @@ function oneGrad(g: Gradient | undefined): Gradient | undefined {
   return g
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, dstrike: r.dstrike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -323,7 +323,7 @@ export function toTPara(p: EPara, num?: string): TPara {
   if (num !== undefined && bullet) bullet = { ...bullet, text: num }
   // (bold, slanted or struck through as its text is now; one before a line break looks as that does, which the slide says)
   const lead = p.runs.find((r) => r.t === 'fld' || r.text)
-  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
+  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, dstrike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
   const shift = (lvl - (base.lvl ?? 0)) * 48
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   // (a list switched off: all lines start at the level's place, see `applyPPr`)
@@ -668,7 +668,7 @@ export class PptxEditor implements RichHost<EPara> {
   private stamp: Promise<number> = Promise.resolve(0)
   onChange?: () => void
   private readonly drawing = new Behind(() => this.onChange?.())
-  onCommitted?: (slide: number, model: SlideModel) => void
+  onCommitted?: (slide: number, model: SlideModel, sid?: number) => void
   onDirty?: () => void
   /** Undo (or Redo) with nothing typed here to take back (or bring back): the presentation's own history is next */
   onPast?: (redo: boolean) => void
@@ -899,6 +899,17 @@ export class PptxEditor implements RichHost<EPara> {
   /** how many steps of the presentation's history are behind the text being edited: none of its own among them */
   async behind(): Promise<number> {
     return this.client.call('pptx.entered', await this.stamp)
+  }
+
+  /** the texts (or tables) of slide `part` with something typed that is not in the presentation yet */
+  typedIn(part: string | undefined): number[] {
+    const sent = this.commits.flatMap((c) => ('run' in c || c.part !== part ? [] : [c.sid]))
+    return this.sid >= 0 && this.changedSinceCommit && this.part === part ? [...sent, this.sid] : sent
+  }
+
+  /** the box of the text being edited got another size: what it had when the text was entered is not what that takes */
+  resized() {
+    this.first = undefined
   }
 
   /** the slide list changed under the text (a collaborator's edit): it goes on in its slide, now the one at `slide` */
@@ -1168,7 +1179,7 @@ export class PptxEditor implements RichHost<EPara> {
       ...look,
       ...(set.b !== undefined ? { b: set.b } : {}),
       ...(set.i !== undefined ? { i: set.i } : {}),
-      ...(set.strike !== undefined ? { strike: set.strike } : {}),
+      ...(set.strike !== undefined ? { strike: set.strike, dstrike: undefined } : {}),
       ...(set.u !== undefined || set.link ? { u: !!set.link || set.u, uStyle: undefined } : {}),
       ...(set.sz ? { sz: set.sz } : {}),
       ...(set.color ? { color: set.color, grad: undefined, hollow: undefined } : {}),
@@ -1338,9 +1349,9 @@ export class PptxEditor implements RichHost<EPara> {
       copy.querySelectorAll<HTMLElement>('[data-pa]').forEach((el, i) => {
         const p = paras[i]
         if (!p) return
-        const above = spaceAbove(p, i)
+        const [above, below] = paraSpace(p, i, { ...body, paras }, columned)
         const { down, lead } = lineShift(p, i)
-        Object.assign(el.style, { paddingBlockStart: '', marginBlockStart: lead ? `${lead}px` : '', ...(above ? { [columned ? 'marginBlockStart' : 'paddingBlockStart']: `${above}px` } : {}), position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        Object.assign(el.style, { paddingBlockStart: above && !columned ? `${above}px` : '', marginBlockStart: lead || (above && columned) ? `${lead + (columned ? above : 0)}px` : '', position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: below ? `${below}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean
@@ -1358,47 +1369,15 @@ export class PptxEditor implements RichHost<EPara> {
     return [...FIT_STEPS[Math.min(i, FIT_STEPS.length - 1)]] as Fit
   }
 
-  /**
-   * What the text takes as drawn, for a box that grows to it (measured in a copy, which no box holds in). Where the
-   * shape keeps its text in a rectangle, that of the size it will get wraps the lines: measured again until the two agree.
-   */
+  /** what the text takes, for a box that grows to it */
   private textSize(): TextSize | undefined {
     const { body } = this
-    if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
+    if (this.cell || !body) return undefined
     const shape = this.shape?.(this.slide, this.sid)
-    if (body.upright && acrossOf(shape?.box.rot).side) return undefined
+    if (!growsToText(body, shape?.box.rot)) return undefined
     if (this.paras === this.first?.paras) return this.first.size
     const box = this.input.root?.closest<HTMLElement>('.de-txt')
-    if (!box?.isConnected || !box.parentElement) return undefined
-    const copy = box.cloneNode(true) as HTMLElement
-    Object.assign(copy.style, { visibility: 'hidden', boxSizing: 'border-box', inset: '0 auto auto 0', width: body.wrap ? '100%' : 'max-content', height: 'auto' })
-    box.parentElement.appendChild(copy)
-    const [l, t, r, b] = body.ins
-    const measure = (left: number, right: number) => {
-      Object.assign(copy.style, { padding: `${t}px ${r + right}px ${b}px ${l + left}px` })
-      const { width, height } = getComputedStyle(copy)
-      return { w: parseFloat(width), h: parseFloat(height) }
-    }
-    let size: TextSize & { h: number }
-    if (!body.wrap) size = measure(0, 0)
-    else {
-      let at = shape?.box.h ?? 0
-      let sides = (shape && frameOfText(shape, shape.box.w, at)) ?? [0, 0, 0, 0]
-      size = { h: measure(sides[0], sides[2]).h }
-      for (let i = 0; shape && i < 12; i++) {
-        const next = heightFor(shape, shape.box.w, size.h)
-        if (next === undefined) break
-        const then = frameOfText(shape, shape.box.w, next) ?? [0, 0, 0, 0]
-        if (Math.abs(then[0] - sides[0]) + Math.abs(then[2] - sides[2]) < 0.25) break
-        // (two heights whose lines ask for one another: the taller of them holds the text)
-        if (i > 6 && next < at) break
-        at = next
-        sides = then
-        size = { h: measure(sides[0], sides[2]).h }
-      }
-    }
-    copy.remove()
-    return size
+    return box ? textSizeOf(box, body, shape) : undefined
   }
 
   private async drainCommits() {
@@ -1445,7 +1424,7 @@ export class PptxEditor implements RichHost<EPara> {
         continue
       }
       const now = at()
-      if (now >= 0) this.onCommitted?.(now, model)
+      if (now >= 0) this.onCommitted?.(now, model, c.sid)
       this.adopt(c.paras, c.sid, c.cell, model, heard === this.heard)
     }
   }
@@ -1514,8 +1493,9 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   format(s: Partial<RunStyle>, d: PRunSet) {
-    // (underline switched on here is a single line: the kind the file had is not the one written)
+    // (underline and strikethrough switched on here are a single line: the kind the file had is not the one written)
     if (d.u !== undefined) s = { ...s, uStyle: undefined }
+    if (d.strike !== undefined) s = { ...s, dstrike: undefined }
     this.restyle(() => ({ s, d }))
   }
 

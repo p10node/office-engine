@@ -57,8 +57,9 @@ export interface ViewerApi {
   headless: boolean
   /** the currency the host names for amounts (ISO 4217); absent: dollars */
   currency?: string
-  /** addresses typed in a document become links; its quotes, dashes and signs those of typography (`DocViewerProps.autoFormat`) */
+  /** addresses typed in a document become links, paragraphs begun with `1. ` or `- ` items of a list; its quotes, dashes and signs those of typography (`DocViewerProps.autoFormat`) */
   autoLinks: boolean
+  autoLists: boolean
   typography: boolean
   /** report that something is being typed which is not yet in the document, and would be lost with it */
   setTyping: (typing: boolean) => void
@@ -97,6 +98,7 @@ export const ViewerContext = createContext<ViewerApi>({
   ctl: null,
   headless: false,
   autoLinks: true,
+  autoLists: true,
   typography: false,
   setTyping: () => {},
   setNoText: () => {},
