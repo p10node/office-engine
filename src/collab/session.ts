@@ -38,6 +38,9 @@ export interface ApplyResult {
 
 export type ApplyKind = 'local' | 'replay' | 'remote'
 
+/** waits for `p`, while the document is whole and may be read (see `CollabSession.whole`) */
+export type Resting = <T>(p: Promise<T> | T) => Promise<T>
+
 const FOREIGN = 'This shared document holds changes made while its file was opened as another kind of document, which cannot be shown now: save it with the version of the editor that made them, and share the saved file'
 
 export interface Adapter<Op> {
@@ -67,9 +70,10 @@ export interface Adapter<Op> {
   /**
    * Async work before ops get applied (fetching resources, waiting for IME composition to end…),
    * so that `revert` / `apply` during a rebase can run without yielding to user input. `later`: our own, applied
-   * already, that come after them all the same.
+   * already, that come after them all the same. What waits for the view goes through `resting`: the document is whole
+   * then, and may be read meanwhile.
    */
-  prepare?(ops: Op[], later: Op[]): Promise<void> | void
+  prepare?(ops: Op[], later: Op[], resting: Resting): Promise<void> | void
   /**
    * Whether `ops`, ours that waited for the hub and are `prepare`d, are to do something else by now, which is to be
    * prepared too. Asked right before what came after them is taken back: nothing is waited for from there on.
@@ -396,6 +400,10 @@ export class CollabSession<Op = unknown> {
   private coming = 0
   /** tasks queued and not done */
   private tasks = 1
+  /** what is at work on the document, which may lack for a moment what is taken back to be made again: a task, or one in another */
+  private doing = 0
+  /** what is to be read of the document (see `whole`), and the changes asked for before that */
+  private reads: { after: (() => Promise<void>)[]; go: () => void }[] = []
   private keeping?: Kept
   private toldKept = false
   private writable: boolean | 'comments' = true
@@ -768,6 +776,35 @@ export class CollabSession<Op = unknown> {
     return this.queue
   }
 
+  /**
+   * Calls `read` once the document has the changes asked for here before it, and no task is in the middle of it: at once,
+   * or after the task at work, not after all that are queued. What the hub has to order first is not waited for, nor what
+   * a task waits for with the document whole (see `resting`): a composition may take minutes.
+   */
+  whole<T>(read: () => Promise<T>): Promise<T> {
+    if (!this.doing && !this.asked.size) return read()
+    return new Promise((resolve, reject) => void this.reads.push({ after: [...this.asked], go: () => void (async () => read())().then(resolve, reject) }))
+  }
+
+  /** what waited for the document to be whole is read, if it is */
+  private readNow() {
+    if (this.doing) return
+    const now = this.reads.filter((x) => !x.after.some((make) => this.asked.has(make)))
+    this.reads = this.reads.filter((x) => !now.includes(x))
+    for (const x of now) x.go()
+  }
+
+  /** waits for `p` in a task that leaves the document whole meanwhile */
+  private readonly resting: Resting = async (p) => {
+    this.doing--
+    this.readNow()
+    try {
+      return await p
+    } finally {
+      this.doing++
+    }
+  }
+
   /** something queued is not done yet (see `idle`) */
   get working(): boolean {
     return this.tasks > 0
@@ -1084,7 +1121,7 @@ export class CollabSession<Op = unknown> {
     if (!k) return
     let heads: UnsentHead[] = []
     try {
-      heads = await patient(k.keeper.store.list(this.opts.room, userKey(this.opts.user)))
+      heads = await this.resting(patient(k.keeper.store.list(this.opts.room, userKey(this.opts.user))))
     } catch (e) {
       console.warn('[office-engine collab] unsent changes cannot be read', e)
       k.keeper.failed = true
@@ -1095,7 +1132,7 @@ export class CollabSession<Op = unknown> {
     // (only where batch 0 is in question: a room with nothing in it, or a record from before there was)
     if (k.file === undefined && (seq === 0 || floor === 0)) {
       try {
-        k.file = origin ?? (this.rev === 0 && !this.pending ? await this.adapter.digest?.() : undefined)
+        k.file = origin ?? (this.rev === 0 && !this.pending ? await this.resting(this.adapter.digest?.()) : undefined)
       } catch (e) {
         console.error('[office-engine collab] digest failed', e)
       }
@@ -1120,8 +1157,8 @@ export class CollabSession<Op = unknown> {
       const gone = () => void (k.found = k.found.filter((x) => x !== id))
       let release: (() => unknown) | undefined
       try {
-        release = await patient(store.lock(id))
-        const record = release && (await patient(store.read(id!)))
+        release = await this.resting(patient(store.lock(id)))
+        const record = release && (await this.resting(patient(store.read(id!))))
         // (a live page's, or taken by another meanwhile)
         if (!record || (record.head.refused && !record.head.again)) {
           gone()
@@ -1162,11 +1199,11 @@ export class CollabSession<Op = unknown> {
           }
           const live = items.some((it) => it.op !== null) ? items : []
           // (counted before it is tried: what takes the page down with it is set aside in the end)
-          await patient(store.write({ ...record.head, tries: head.tries + 1 }))
+          await this.resting(patient(store.write({ ...record.head, tries: head.tries + 1 })))
           await this.prepare(live.flatMap((it) => (it.done || it.op === null ? [] : [it.op])))
           // (something was typed while that waited: after it)
           if (this.pending || this.closed) {
-            await patient(store.write(record.head))
+            await this.resting(patient(store.write(record.head)))
             break
           }
           try {
@@ -1190,12 +1227,12 @@ export class CollabSession<Op = unknown> {
             this.dropped(this.most ? 0 : head.drops ?? 0)
             gone()
             const state = this.record()
-            if (state && !(await k.keeper.take(state, id!))) {
+            if (state && !(await this.resting(k.keeper.take(state, id!)))) {
               // (it stays where it was, for a time the store works: what is not sent from here is not sent twice)
               this.buffer = this.buffer.filter((it) => !live.includes(it))
               await this.revertAll(live)
               k.found = []
-            } else if (!state) await patient(store.remove(id!))
+            } else if (!state) await this.resting(patient(store.remove(id!)))
             this.adapter.settled?.()
             this.emit('change', undefined)
             if (refused) this.emit('unsent', undefined)
@@ -1205,8 +1242,8 @@ export class CollabSession<Op = unknown> {
         // (those of its batches that are in the room arrived: they are not among what was not sent)
         const there = arrived(head, this.log)
         const reaches = head.rev >= this.rev || (this.log[0]?.seq ?? Infinity) <= head.rev + 1
-        if (there.n === head.count) await patient(store.remove(id))
-        else await patient(store.write({ ...head, first: head.first + there.n, count: head.count - there.n, batches: there.rest, refused: why!, ...(reaches ? {} : { maybe: true }) }))
+        if (there.n === head.count) await this.resting(patient(store.remove(id)))
+        else await this.resting(patient(store.write({ ...head, first: head.first + there.n, count: head.count - there.n, batches: there.rest, refused: why!, ...(reaches ? {} : { maybe: true }) })))
         gone()
         this.emit('unsent', undefined)
       } catch (e) {
@@ -1266,7 +1303,7 @@ export class CollabSession<Op = unknown> {
     const from = Date.now()
     let d: string | undefined
     try {
-      d = await this.adapter.digest!()
+      d = await this.resting(this.adapter.digest!())
     } catch (e) {
       console.error('[office-engine collab] digest failed', e)
       return
@@ -1336,7 +1373,10 @@ export class CollabSession<Op = unknown> {
   private enqueue(fn: () => Promise<void> | void) {
     this.tasks++
     this.queue = this.queue
-      .then(fn)
+      .then(() => {
+        this.doing++
+        return fn()
+      })
       .catch((e) => {
         console.error('[office-engine collab]', e)
         this.emit('error', e as Error)
@@ -1348,7 +1388,11 @@ export class CollabSession<Op = unknown> {
         this.tell()
         this.takeNext()
       })
-      .finally(() => this.tasks--)
+      .finally(() => {
+        this.tasks--
+        this.doing--
+        this.readNow()
+      })
   }
 
   private taskDone() {
@@ -1639,7 +1683,7 @@ export class CollabSession<Op = unknown> {
    */
   private async prepare(ops: Op[], later: Item<Op>[] = []) {
     try {
-      const work = this.adapter.prepare?.(ops, later.filter((it) => it.applied && it.op).map((it) => it.op as Op))
+      const work = this.adapter.prepare?.(ops, later.filter((it) => it.applied && it.op).map((it) => it.op as Op), this.resting)
       if (!work) return
       let over = false
       const done = work.finally(() => {
@@ -1653,8 +1697,14 @@ export class CollabSession<Op = unknown> {
       // on the document as it still is, and sent after this task as if it had been made just before.
       while (!over) {
         const make = this.asked.values().next().value
-        if (make) await make()
-        else await new Promise<void>((r) => (this.wake = r))
+        if (!make) {
+          await new Promise<void>((r) => (this.wake = r))
+          continue
+        }
+        // (what is prepared may be waiting meanwhile, with the document whole but for this)
+        this.doing++
+        await make().finally(() => this.doing--)
+        this.readNow()
       }
       this.wake = undefined
       await done

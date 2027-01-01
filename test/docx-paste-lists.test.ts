@@ -169,10 +169,11 @@ test('in a table cell, with tracked changes on, and over text', async () => {
   d.ed.tracking = true
   await paste(d, TWO, '1')
   d.ed.tracking = false
-  d.ed.pasteRich((d.ed.input.lastSel = { a: { pa: '6', o: 0 }, f: { pa: '6', o: 4 } }), { files: [], getData: (t: string) => (t === 'text/html' ? ol('e', ' start=3') + ol('f') : '') } as unknown as DataTransfer)
+  // (after suggested items the empty line pasted into stays)
+  d.ed.pasteRich((d.ed.input.lastSel = { a: { pa: '7', o: 0 }, f: { pa: '7', o: 4 } }), { files: [], getData: (t: string) => (t === 'text/html' ? ol('e', ' start=3') + ol('f') : '') } as unknown as DataTransfer)
   await Bun.sleep(2)
   await d.settle()
-  expect(await both(d)).toBe('[1.a 2.b t 1.c 2.d|b] 1.a 2.b t 1.c 2.d 3.e 1.f')
+  expect(await both(d)).toBe('[1.a 2.b t 1.c 2.d|b] 1.a 2.b t 1.c 2.d  3.e 1.f')
 })
 
 test('in a room both see the same, also when both paste at once and one goes on in the list of the other', async () => {

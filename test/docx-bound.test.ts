@@ -607,6 +607,6 @@ describe('text typed over a selection that ends right before a control is not in
   test('the text has the format of the empty paragraph it is typed in', async () => {
     const d = await over('<w:p><w:pPr><w:rPr><w:i/><w:sz w:val="40"/></w:rPr></w:pPr></w:p>' + p(run('For '), control(CLIENT, run('North Ltd', '<w:b/>'))), 'To ', [0, 0], [1, 4])
     expect(d.x.para().runs.map((r) => (r.t === 'text' ? [r.text, !!r.s.b, !!r.s.i, r.s.sz] : r.t))).toEqual([['To ', false, true, 20], ['North Ltd', true, false, expect.anything()]])
-    expect(d.body).toMatch(/<w:r><w:rPr><w:i\/><w:sz w:val="40"\/><\/w:rPr><w:t xml:space="preserve">To <\/w:t><\/w:r><w:sdt>/)
+    expect(d.body).toMatch(/<w:r><w:rPr><w:i\/><w:iCs\/><w:sz w:val="40"\/><w:szCs w:val="40"\/><\/w:rPr><w:t xml:space="preserve">To <\/w:t><\/w:r><w:sdt>/)
   })
 })

@@ -183,8 +183,10 @@ describe('while changes are tracked', () => {
   })
   test('accepted, what is a paragraph of its own has its alignment', async () => {
     expect(await tracked(0, true)).toEqual(['center|x', 'right|y', `${plain}zab`])
-    expect(await tracked(1, true)).toEqual([`${plain}ax`, 'right|y', 'center|zb'])
-    expect(await tracked(0, true, para(''))).toEqual(['|x', 'right|y', 'center|z'])
+    // (the last line ends with the mark the paragraph had, which stays: rejected, it is the paragraph again)
+    expect(await tracked(1, true)).toEqual([`${plain}ax`, 'right|y', `${plain}zb`])
+    // (in an empty one all stand before it, and it stays, as in Word)
+    expect(await tracked(0, true, para(''))).toEqual(['center|x', 'right|y', 'center|z', '|'])
   })
 })
 

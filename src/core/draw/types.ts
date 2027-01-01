@@ -60,6 +60,18 @@ export interface PlatformFont {
 
 export const isPlatformFont = (f: object | string): f is PlatformFont => typeof f === 'object' && 'css' in f
 
+/** channel by channel `v * slope + intercept`, clamped to 0-1 */
+export interface Levels {
+  slope: [number, number, number]
+  intercept: [number, number, number]
+}
+
+/** the colors of a picture changed as it is drawn: made gray, then each of `levels` in turn */
+export interface Recolor {
+  gray: boolean
+  levels: Levels[]
+}
+
 /** a picture's bytes: JPEG and PNG are drawn; another format is skipped by the backend that cannot draw it */
 export interface ImageData {
   bytes: Uint8Array
@@ -67,6 +79,8 @@ export interface ImageData {
   type: string
   /** a key the backend shares the picture by when it is drawn more than once (its part name) */
   key?: string
+  /** the colors it is drawn in, where they are not its own: of a JPEG, which is not unpacked to change them */
+  recolor?: Recolor
 }
 
 /**

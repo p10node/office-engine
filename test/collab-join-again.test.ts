@@ -686,6 +686,10 @@ const KINDS: Record<string, { first: Do; same: Record<string, Do>; other: Record
       'a shape, past the session': (c) => c.direct('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: 90, y: 10, w: 50, h: 50 } }]),
       'a slide': (c) => c.call('pptx.slides', { op: 'duplicate', index: 0 }),
       'a slide hidden': (c) => c.call('pptx.slides', { op: 'hide', index: 0, hidden: true }),
+      'a comment on a shape': (c) => {
+        const at = { slide: c.info.pptx!.slides[0].path, x: 0, y: 0, on: { shape: 2, x: 5, y: 5 } }
+        return c.call('comments.set', '{0C0C0C0C-0000-4000-8000-000000000001}', { id: '{0C0C0C0C-0000-4000-8000-000000000001}', author: { name: 'Ann' }, time: '2026-01-02T03:04:05Z', text: 'b', at })
+      },
     },
   },
 }

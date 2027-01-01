@@ -43,10 +43,10 @@ test('a column break cuts a paragraph of the body in two, and is written as it w
   expect((await xml()).match(/<w:br w:type="\w+"\/>/g)).toEqual(['<w:br w:type="column"/>', '<w:br w:type="page"/>'])
 })
 
-test('a column break of a cell stays in its line', async () => {
+test('a column break of a cell does nothing: the text goes on in its line', async () => {
   const { blocks } = await open(table([['a']]).replace('</w:p>', `${COL}${r('b')}</w:p>`))
   const cell = (blocks[0] as Extract<Block, { t: 'tbl' }>).rows[0].cells[0].blocks
-  expect(texts(cell)).toEqual(['a\nb'])
+  expect(texts(cell)).toEqual(['ab'])
 })
 
 test('columns of their own width: as many as have one; other columns set are equal, and undone they are as before', async () => {

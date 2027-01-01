@@ -452,6 +452,8 @@
   pointer-events: none;
 }
 .de-em[data-under]::before { inset-block: 100% auto; }
+/* (a smaller letter adds nothing to its line: this, a character that is not seen and changes no break, has the room of the mark) */
+.de-em[data-small]::after { content: '\fe00'; }
 .de-doc {
   color: var(--de-page-ink, #000);
   /* text is set as the PDF sets it, and as Word does unless a run asks for more: no kerning, no ligatures */
@@ -595,10 +597,12 @@
   padding: 0;
 }
 /* a cell in a row of exact height: what is over it is cut (and not scrolled to by the caret) */
-.de-cut, .de-turn[style] { overflow: hidden; overflow: clip; }
+.de-cut, .de-turn[style]:not([data-wraps]), .de-turn[data-wraps='cut'] { overflow: hidden; overflow: clip; }
 /* text turned a quarter: as long as its cell is high, or as its longest paragraph up to 450 pt (as in the PDF, see TURNED) */
 .de-turn { display: flex; flex-direction: column; width: 100%; height: max-content; min-height: 100%; max-height: 450pt; }
-.de-turn[style] { min-height: 0; max-height: none; }
+.de-turn[style]:not([data-wraps]) { min-height: 0; max-height: none; }
+/* (in rows that say their height: as long as the cell comes to without it) */
+.de-turn[data-wraps] { height: 0; max-height: none; }
 /* (what goes past the text at its sides, a box around it, is cut by the cell and not by the text) */
 .de-tbl td > div.de-cut { margin-inline: -4px; padding-inline: 4px; }
 /* the sides emphasis marks stand on: `over` alone says nothing of turned text */
@@ -1067,6 +1071,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow-wrap: break-word;
 }
 .de-txt.de-nowrap > div { white-space: pre; }
+/* the end of a text whose other lines have no room (no character of the text: a copy leaves it out) */
+.de-dots::after { content: '…'; }
 /* empty placeholders while editing (new slides, blank presentations) */
 .de-slide-editable .de-el > .de-txt:empty[data-frame] { outline: 1.5px dashed var(--de-ph-outline); outline-offset: -1px; }
 .de-slide-editable .de-el > .de-txt:empty[data-placeholder]::after {
@@ -1083,9 +1089,14 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* (a drag that begins on it, or beside it, begins at the text) */
 .de-bul { -webkit-user-select: none; user-select: none; }
 /* the same mark of a paragraph that is being edited (see EditPara) */
-.de-txt-edit [data-bul]::before { content: attr(data-bul); min-inline-size: var(--bul-w, 0); border-block-end: var(--bul-line, 0); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, normal); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
+.de-txt-edit [data-bul]::before { content: attr(data-bul); min-inline-size: var(--bul-w, 0); border-block-end: var(--bul-line, 0); box-shadow: var(--bul-line2, none); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, normal); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
+/* (of a distributed paragraph: its place in the line, and the mark over it from the first text on, see `apart`) */
+.de-txt-edit [data-bul][data-bul-apart]::before { content: ''; display: inline; min-inline-size: 0; padding-inline: var(--bul-room) 0; border: 0; box-shadow: none; background: none; font-size: 0; }
+.de-txt-edit [data-bul-apart] [data-bul-at] { position: relative; }
+.de-txt-edit [data-bul-apart] [data-bul-at]::before { content: var(--bul-text); position: absolute; inset-block-start: var(--bul-top); inset-inline-start: calc(-1 * var(--bul-room)); min-inline-size: var(--bul-room); border-block-end: var(--bul-line, 0); box-shadow: var(--bul-line2, none); pointer-events: none; line-height: 0; text-indent: 0; text-align-last: start; white-space: pre; font-family: var(--bul-font); font-size: var(--bul-size); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, 0); text-transform: none; -webkit-text-stroke: 0; -webkit-text-fill-color: currentcolor; color: var(--bul-color); font-variant-emoji: var(--bul-emoji, normal); }
 /* (a picture as the mark: as large as `BulletPicture` shows it) */
 .de-txt-edit [data-bul-img]::before { height: 0.7em; min-inline-size: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
+.de-txt-edit [data-bul-img] [data-bul-at]::before { height: 0.7em; inline-size: 0.7em; background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {
   border-collapse: collapse;
   table-layout: fixed;

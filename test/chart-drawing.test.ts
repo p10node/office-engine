@@ -32,8 +32,8 @@ const two = ser(0, 'North', [20, 35, 30]) + ser(1, 'South', [15, 10, 25])
 const chart = (plot: string, o: { legend?: string; top?: string } = {}) =>
   `<c:chartSpace ${NS}>${o.top ?? ''}<c:chart><c:autoTitleDeleted val="1"/><c:plotArea>${plot}</c:plotArea>${o.legend === undefined ? '' : `<c:legend><c:legendPos val="${o.legend}"/></c:legend>`}</c:chart></c:chartSpace>`
 
-async function model(xml: string, read: RangeReader = async () => null): Promise<ChartModel> {
-  const m = await readChart(parseXml(xml), { theme: DEFAULT_THEME, date1904: false, read })
+async function model(xml: string, read: RangeReader = async () => null, left = false): Promise<ChartModel> {
+  const m = await readChart(parseXml(xml), { theme: DEFAULT_THEME, date1904: false, read, left })
   expect(m).not.toBeNull()
   return m!
 }
@@ -74,6 +74,25 @@ test('saved values that do not say how many they are (`c:ptCount` is optional) a
   // (a last point far away is held to the most points a chart is given)
   const far = chart(uncounted.replace('idx="2"><c:v>30', 'idx="4000000000"><c:v>30'))
   expect((await model(far)).groups[0].series[0].values.length).toBeLessThanOrEqual(100_000)
+})
+
+test("a pie's label with the share: its number format is that of the share, the value has its cell's", async () => {
+  const label = async (inside: string, format = 'General') => {
+    const cells = `<c:numRef><c:f>S!B1:B2</c:f><c:numCache><c:formatCode>${format}</c:formatCode>${pts([10, 29.5])}</c:numCache></c:numRef>`
+    const svg = await draw(chart(`<c:pieChart>${ser(0, 'S', [1, 1], { before: `<c:dLbls>${inside}</c:dLbls>` }).replace(/<c:val>.*<\/c:val>/, `<c:val>${cells}</c:val>`)}</c:pieChart>`))
+    // (a line for each part, of the first slice first)
+    return texts(svg).slice(0, inside.split('<c:show').length - 1).map((t) => t.text).join(' ')
+  }
+  const code = (f: string, linked = 0) => `<c:numFmt formatCode="${f}" sourceLinked="${linked}"/>`
+  const [value, share] = ['<c:showVal val="1"/>', '<c:showPercent val="1"/>']
+  expect(await label(code('0.0%') + value + share)).toBe('10 25.3%')
+  expect(await label(code('0.0%') + value + share, '0.00')).toBe('10.00 25.3%')
+  expect(await label(code('0.0') + share)).toBe('0.3')
+  expect(await label(code('#,##0') + value + share)).toBe('10 0')
+  // one that says nothing, or is the cells' own
+  for (const f of ['', code('General'), code('0.0', 1)]) expect(await label(f + value + share)).toBe('10 25%')
+  // without the share it is the value's
+  expect(await label(code('0.0') + value)).toBe('10.0')
 })
 
 describe('axes and their labels', () => {
@@ -175,11 +194,28 @@ describe('titles without a size', () => {
     // written, from a cell, from the series' name, and where the file has no title at all
     const cell = `<c:title><c:tx><c:strRef><c:f>S!$A$1</c:f><c:strCache>${pts(['Sales'])}</c:strCache></c:strRef></c:tx></c:title>`
     for (const title of [rich(EMPTY), cell, '<c:title/>', '']) {
-      expect((await model(chartOf({ title }))).title).toMatchObject({ text: 'Sales', size: 12, bold: true })
-      expect((await model(chartOf({ title, size: 15 }))).title).toMatchObject({ size: 18, bold: true })
+      // (18 pt where a file of Office 2007 says no size at all, and the 10 pt of the other texts in later ones)
+      expect((await model(chartOf({ title }))).title).toMatchObject({ text: 'Sales', size: 18, bold: true })
+      if (title) expect((await model(chartOf({ title }), undefined, true)).title).toMatchObject({ text: 'Sales', size: 10, bold: true })
+      for (const left of [false, true]) if (title || !left) expect((await model(chartOf({ title, size: 15 }), undefined, left)).title).toMatchObject({ size: 18, bold: true })
     }
     const own = '<a:pPr><a:defRPr sz="2000" b="0"/></a:pPr>'
     expect((await model(chartOf({ title: rich(own), size: 15 }))).title).toMatchObject({ size: 20, bold: false })
+  })
+
+  test('a chart that has none is given the name of its one series, a scatter chart too, or of the first of a pie', async () => {
+    const plot = (group: string, axes = AXES) => `<c:chartSpace ${NS}><c:chart><c:autoTitleDeleted val="0"/><c:plotArea>${group}${axes}</c:plotArea></c:chart></c:chartSpace>`
+    const xy = (i: number, name: string) => `<c:ser><c:idx val="${i}"/><c:tx><c:v>${name}</c:v></c:tx><c:xVal><c:numLit>${pts([1, 2, 3])}</c:numLit></c:xVal><c:yVal><c:numLit>${pts([4, 6, 5])}</c:numLit></c:yVal></c:ser>`
+    const [a, b] = [ser(0, 'First', [1, 2]), ser(1, 'Second', [3, 4])]
+    const of = (kind: string, sers: string) => plot(`<c:${kind}Chart>${sers}</c:${kind}Chart>`, '')
+    const scatter = (sers: string) => plot(`<c:scatterChart><c:scatterStyle val="lineMarker"/>${sers}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>`, axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l'))
+    const titled = async (xml: string) => (await model(xml)).title?.text
+    expect([await titled(scatter(xy(0, 'Points'))), await titled(scatter(xy(0, 'Points') + xy(1, 'More')))]).toEqual(['Points', undefined])
+    expect([await titled(of('pie', a)), await titled(of('pie', a + b))]).toEqual(['First', 'First'])
+    expect([await titled(of('doughnut', a)), await titled(of('doughnut', a + b))]).toEqual(['First', undefined])
+    // a title that has no text of its own, over several
+    const empty = (xml: string) => xml.replace('<c:autoTitleDeleted val="0"/>', '<c:title/>')
+    expect([await titled(empty(of('pie', a + b))), await titled(empty(of('doughnut', a + b)))]).toEqual(['First', 'Chart Title'])
   })
 
   test("an axis' has the size of the text, and is bold", async () => {
@@ -1056,7 +1092,8 @@ describe('the color chosen for negative bars (#1612)', () => {
   test('a point has its own word, and its own color', async () => {
     const point = (own: string, ext = '') => `${blue}<c:invertIfNegative val="1"/><c:dPt><c:idx val="1"/>${own}<c:spPr><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></c:spPr>${ext}</c:dPt>`
     const fill = async (before: string, after = chosen(red)) => (await drawn(after, before)).fills[1]
-    expect(await fill(point(''))).toBe('#ff0000')
+    // (one that says nothing is not inverted, as in Excel)
+    expect(await fill(point(''))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="0"/>'))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="1"/>', chosen(red.replace('FF0000', 'FFC000'))))).toBe('#ffc000')
     // (the series is not inverted, the point is)
