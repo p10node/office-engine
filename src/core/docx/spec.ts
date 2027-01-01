@@ -105,7 +105,7 @@ export function sectAfter(blocks: Block[], i: number): number | boolean {
  * What a copy of a room writes for a paragraph depends on nothing but its model, never on which copy has had it read
  * back from what it wrote: one may write the next edit from the model the edit left, another from the worker's reading
  * of it. So whatever of the model decides what is written must be read back from the written XML as it was (a tracked
- * change keeps its mark, see `TRACK_SLOT`).
+ * change keeps its mark, see `TRACK_SLOT`; a picture, that it was given another size, text or picture: `GenRun.given`).
  */
 export function paraSpec(parts: Paragraph[]): ParaSpec {
   const p0 = parts[0]
