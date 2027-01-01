@@ -7,6 +7,7 @@ import { decodePng } from '../src/core/draw/image'
 import { Engine } from '../src/core/worker/engine'
 import { testFont } from '../test/font-builder'
 import { png } from '../test/iwork-builder'
+import { rgba } from '../test/xlsx-over-builder'
 import { SAMPLES, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -321,6 +322,42 @@ test('the tiles of a picture that states no resolution are laid at 72 dpi (#1661
       }
     }
   }
+  expect(v.errors).toEqual([])
+})
+
+test('the fill of a picture is seen through its clear half; where the picture cannot be shown, the box that says so is', async () => {
+  const pic = (id: number, x: number, rid: string, look: string, { geom = 'rect', xf = '', y = 100 } = {}) =>
+    `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="P${id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm${xf}><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(200)}" cy="${emu(100)}"/></a:xfrm><a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${look}</p:spPr></p:pic>`
+  const { v, all } = await open(
+    pic(10, 40, 'rIdHalf', solid('00B050')) + pic(11, 300, 'rIdHalf', solid('FFFF00'), { geom: 'ellipse' }) + pic(12, 560, 'rIdHalf', solid('00B0F0'), { xf: ' rot="5400000"' }) + pic(13, 820, 'rIdWmf', solid('FFFF00')) + pic(14, 40.4, 'rIdRed', solid('00B050'), { y: 400.4 }),
+    (z) => {
+      const edit = (path: string, from: string | RegExp, to: string) => (z[path] = strToU8(strFromU8(z[path]).replace(from, to)))
+      const rel = (id: string, file: string) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${file}"/>`
+      edit('ppt/slides/_rels/slide1.xml.rels', '</Relationships>', `${rel('rIdHalf', 'half.png')}${rel('rIdWmf', 'eq.wmf')}${rel('rIdRed', 'red.png')}</Relationships>`)
+      edit('[Content_Types].xml', /<Types[^>]*>/, '$&<Default Extension="wmf" ContentType="image/x-wmf"/>')
+      // (red on its left half)
+      Object.assign(z, { 'ppt/media/half.png': rgba(20, 10, (x) => [192, 0, 0, x < 10 ? 255 : 0]), 'ppt/media/eq.wmf': Uint8Array.of(0xd7, 0xcd, 0xc6, 0x9a), 'ppt/media/red.png': png(20, 10, [192, 0, 0], [192, 0, 0]) })
+    },
+  )
+  for (const [k, see] of await all(process.env.PICTURE_SHOT)) {
+    const is = (x: number, y: number, want: number[]) => expect([k, x, y, off(see(x, y), want) <= (k === 'thumbnail' ? 16 : 5), see(x, y)]).toEqual([k, x, y, true, see(x, y)])
+    const [RED, WHITE] = [[192, 0, 0], [255, 255, 255]]
+    is(80, 150, RED)
+    is(200, 150, [0, 176, 80])
+    is(340, 150, RED)
+    is(460, 150, [255, 255, 0])
+    is(495, 105, WHITE)
+    // (turned about its middle: the clear half is the lower one)
+    is(660, 80, RED)
+    is(660, 220, [0, 176, 240])
+    is(580, 150, WHITE)
+    // (no line of it along the edges of a picture that hides it: from the white of the slide to the red of the picture, nothing has less red)
+    const across = [...Array(40).keys()].flatMap((i) => [see(30 + i / 2, 450), see(230 + i / 2, 450), see(140, 390 + i / 2), see(140, 490 + i / 2)])
+    expect([k, Math.min(...across.map(([r]) => r))]).toEqual([k, expect.closeTo(192, -1)])
+  }
+  const label = v.page.locator('.de-slide-frame [data-top="13"] .de-ph').first()
+  expect(await label.innerText()).toContain('WMF')
+  expect(await label.evaluate((e) => ((b) => e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)))(e.getBoundingClientRect()))).toBe(true)
   expect(v.errors).toEqual([])
 })
 

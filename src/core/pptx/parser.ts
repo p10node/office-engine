@@ -2283,24 +2283,38 @@ class SlideRenderer {
 
   // ---- shape tree ----------------------------------------------------------------
 
-  private inheritChain(el: XEl, part: Part): { chain: XEl[]; ph?: { type: string; idx?: string } } {
+  /** `el` and the placeholders it inherits from, the nearest last; `parts`: the part each is in */
+  private inheritChain(el: XEl, part: Part): { chain: XEl[]; parts: Part[]; ph?: { type: string; idx?: string } } {
     const ph = phOf(el)
-    if (!ph) return { chain: [el] }
+    if (!ph) return { chain: [el], parts: [part] }
     const chain: XEl[] = []
+    const parts: Part[] = []
     const t = masterType(ph.type)
     if (part === this.slide) {
       // (one the layout has no place for takes its look from the master alone)
       const lph = this.layout && ph.idx !== NO_PLACE ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
       const lt = lph ? phOf(lph)?.type ?? t : t
       const mph = this.master?.byType.get(masterType(lt)) ?? this.master?.byType.get(t)
-      if (mph) chain.push(mph)
-      if (lph) chain.push(lph)
+      if (mph) chain.push(mph), parts.push(this.master!)
+      if (lph) chain.push(lph), parts.push(this.layout!)
     } else if (part === this.layout) {
       const mph = this.master?.byType.get(t)
-      if (mph) chain.push(mph)
+      if (mph) chain.push(mph), parts.push(this.master!)
     }
     chain.push(el)
-    return { chain, ph }
+    parts.push(part)
+    return { chain, parts, ph }
+  }
+
+  /** the fill of a shape or a picture at `box`: its own, else that of what it inherits from, else the theme's its style names */
+  private ownFill({ chain, parts }: { chain: XEl[]; parts: Part[] }, box: Box, grp?: GroupFill): Fill | undefined {
+    const fillRef = kid(chain.reduce<XEl | undefined>((s, e) => kid(e, 'style') ?? s, undefined), 'fillRef')
+    for (let i = chain.length - 1; i >= 0; i--) {
+      // (a picture one of them is filled with is looked up in the part it is in)
+      const fill = this.fill(this.wholeFill(chain.slice(0, i + 1), this.themeStyle(fillRef)), parts[i].rels, colorOf(fillRef, this.cc()), grp, box)
+      if (fill) return fill
+    }
+    return this.themeFill(path(chain[chain.length - 1], 'style', 'fillRef'), box)
   }
 
   walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: GroupFill): void {
@@ -2386,7 +2400,8 @@ class SlideRenderer {
   }
 
   private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: GroupFill) {
-    const { chain, ph } = this.inheritChain(el, part)
+    const from = this.inheritChain(el, part)
+    const { chain, ph } = from
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const style = kid(el, 'style')
@@ -2396,10 +2411,7 @@ class SlideRenderer {
       const bg = this.background()
       if (bg) fill = { ...bg, under: true }
     }
-    // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    const fillRef = kid(chain.reduce<XEl | undefined>((s, e) => kid(e, 'style') ?? s, undefined), 'fillRef')
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(this.wholeFill(chain.slice(0, i + 1), this.themeStyle(fillRef)), part.rels, colorOf(fillRef, this.cc()), grp, box)
-    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
+    fill ??= this.ownFill(from, box, grp)
     const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'), grp, box)
     let { geom, adj, path: pathD, paths, def } = this.geometry(chain, box)
@@ -2439,9 +2451,11 @@ class SlideRenderer {
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
   }
 
-  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: GroupFill) {
-    const { chain } = this.inheritChain(el, part)
-    const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
+  /** `frame`: the box of an embedded object, whose picture `el` is */
+  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: GroupFill, frame?: Box) {
+    const from = this.inheritChain(el, part)
+    const { chain } = from
+    const box = frame ?? this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const bf = kid(el, 'blipFill')
     const id = embedOf(kid(bf, 'blip'))
@@ -2452,11 +2466,13 @@ class SlideRenderer {
     const video = !!kid(nvPr(el), 'videoFile') || !!kid(nvPr(el), 'audioFile')
     const fx = this.effects(kid(bf, 'blip'))
     const { geom, adj, path: pathD, paths } = this.geometry(chain, box)
+    const fill = this.ownFill(from, box, grp)
     out.push({
       t: 'pic',
       box,
       target: rel && !rel.external ? rel.target : undefined,
       crop,
+      ...(fill && fill.t !== 'none' ? { fill } : {}),
       stroke: this.stroke(lineOf(chain), path(el, 'style', 'lnRef'), grp, box),
       geom,
       ...(adj ? { adj } : {}),
@@ -2552,11 +2568,7 @@ class SlideRenderer {
     }
     const ole = kid(gd, 'oleObj')
     const olePic = kid(ole, 'pic')
-    if (olePic) {
-      const id = embedOf(path(olePic, 'blipFill', 'blip'))
-      const rel = id ? part.rels.get(id) : undefined
-      return void out.push({ t: 'pic', box, target: rel?.target })
-    }
+    if (olePic) return this.pic(olePic, part, xf, out, undefined, box)
     // no picture of its own: the one its shape of the legacy drawing shows
     const shown = ole?.a.spid ? part.vml?.get(ole.a.spid) : undefined
     if (shown) return void out.push({ t: 'pic', box, target: shown })

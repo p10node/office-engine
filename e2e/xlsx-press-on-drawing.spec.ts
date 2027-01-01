@@ -119,6 +119,20 @@ test('a cell that can be seen is clicked as before: in an outline, beside an ova
   expect(v.errors).toEqual([])
 })
 
+test('a picture with a fill of its own hides the cells under its clear half too', async () => {
+  const v = await open(await overBook({ ground: '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>' }))
+  await drawn(v)
+  await v.clickCell('B5')
+  for (const ref of ['K3', 'N3']) {
+    await v.clickCell(ref)
+    expect([ref, await at(v)]).toEqual([ref, 'B5'])
+    await keys(v, 'Delete')
+    expect(await v.toast()).toContain('lies over the cells')
+  }
+  await settled(v, 'P19', '280')
+  expect(v.errors).toEqual([])
+})
+
 test('a right click on a chart chooses the cell under it: cut and pasted, typed in, also after a click on the chart', async () => {
   const v = await open(await overBook())
   await v.page.context().grantPermissions(['clipboard-read', 'clipboard-write'])

@@ -310,8 +310,8 @@ export type SlideEl = (
       unseen?: boolean
       /** the frame of a picture that is linked and not embedded, and its address (see `linked.ts`) */
       linked?: string }
-  /** `geom`, `adj`, `paths`: the outline the picture is cut to */
-  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
+  /** `geom`, `adj`, `paths`: the outline the picture is cut to; `fill`: what is under it in that outline, seen where the picture is clear or leaves its frame empty */
+  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; fill?: Fill; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /**
    * `sid`: id of the graphic frame, on the slide's own tables (cell text editing). The box is as wide as the columns;
    * `frameW`: what the file says of the frame, where that is something else.
@@ -332,7 +332,7 @@ export type SlideEl = (
   grpFx?: GroupFx[]
   /** the alternative text the file gives (`descr`) a picture, a chart, a table, a diagram or a group */
   alt?: string
-  /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
+  /** drawn for a graphic frame a group holds (an object's preview): no fill or outline is set on it, as the frame has none */
   framed?: true
 }
 

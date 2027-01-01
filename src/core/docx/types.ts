@@ -445,8 +445,8 @@ export interface PicGroup {
   alts: (string | undefined)[]
 }
 
-/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring, its turn (degrees clockwise) */
-export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean; rot?: number }
+/** what a picture run has beyond its bitmap: its outline, the fill under it, the line around it, its recoloring, its mirroring, its turn (degrees clockwise) */
+export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'fill' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean; rot?: number }
 
 /** WordArt text drawn across a shape, as wide and as high as it (a VML textpath: watermarks) */
 export interface WordArt {

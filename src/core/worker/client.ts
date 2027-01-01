@@ -1,4 +1,5 @@
 import { passwordError } from '../filetype'
+import { opaque } from '../draw/opaque'
 import { isCfb } from '../legacy/cfb'
 import { isWebImage } from '../opc'
 import { drawsStored, storedPixels } from '../stored'
@@ -183,6 +184,9 @@ export class DocumentClient {
     return () => set!.delete(fn as (d: unknown) => void)
   }
 
+  /** of the addresses `mediaUrl` gave, those of pictures with no clear pixels */
+  readonly opaque = new Set<string>()
+
   /**
    * Object URL for a package part (images, media). Cached per client; revoked on destroy. A photo of an Office document
    * comes without its EXIF turn: the stored pixels are what is meant there, on the screen and in any canvas.
@@ -190,7 +194,11 @@ export class DocumentClient {
   mediaUrl(path: string): Promise<string> {
     let p = this.urls.get(path)
     if (!p) {
-      p = this.call('part', path).then(async (blob) => pictureUrl(drawsStored(this.info) ? await storedPixels(blob) : blob))
+      p = this.call('part', path).then(async (blob) => {
+        const url = await pictureUrl(drawsStored(this.info) ? await storedPixels(blob) : blob)
+        if (opaque(new Uint8Array(await blob.slice(0, 65536).arrayBuffer()))) this.opaque.add(url)
+        return url
+      })
       this.urls.set(path, p)
     }
     return p

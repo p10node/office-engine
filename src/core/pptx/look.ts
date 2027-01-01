@@ -7,10 +7,13 @@ export function lookOf(el: SlideEl | undefined): PicLook | undefined {
   if (el?.t !== 'pic' && el?.t !== 'shape') return undefined
   const { geom, adj, path: d, paths, stroke, shadow, effects } = el
   const fx = el.t === 'pic' ? el.fx : el.fill?.t === 'img' ? el.fill.fx : undefined
+  // (a shape's is the picture itself)
+  const fill = el.t === 'pic' ? el.fill : undefined
   const { flipH, flipV } = el.box
   const rot = (el.box.rot ?? 0) % 360
   const look: PicLook = {
     ...(geom !== 'rect' ? { geom, ...(adj ? { adj } : {}), ...(d ? { path: d } : {}), ...(paths ? { paths } : {}) } : {}),
+    ...(fill ? { fill } : {}),
     ...(stroke ? { stroke } : {}),
     ...(shadow ? { shadow } : {}),
     ...(effects ? { effects } : {}),
