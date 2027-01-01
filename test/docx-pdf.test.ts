@@ -130,15 +130,15 @@ describe('rarer character formats (#326)', () => {
     expect(paths(p).map((x) => x.color)).toEqual([[255, 0, 0], [0, 0, 0], [0, 0, 0]])
   })
 
-  test('one box around neighbours that have the same; text stands where it does without it', async () => {
+  test('one box around neighbours that have the same', async () => {
     const p = await page(r('a') + r('bc', BOX) + r('de', `${BOX}<w:b/>`) + r('f') + r('g', BOX))
-    // (four lines each, half a line of 1 pt outside the text)
+    // (four lines each, 1 pt thick: the text before and after stands at their outer edges)
     const ps = paths(p)
     expect(ps.length).toBe(8)
-    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16 - 1, 96 + 5 * 16 + 1])
-    expect(ps[4].x.map((x) => Math.round(x))).toEqual([96 + 6 * 16 - 1, 96 + 7 * 16 + 1])
+    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16, Math.round(96 + 5 * 16 + 8 / 3)])
+    expect(ps[4].x.map((x) => Math.round(x))).toEqual([Math.round(96 + 6 * 16 + 8 / 3), Math.round(96 + 7 * 16 + 16 / 3)])
     expect(ps.every((x) => x.color.join() === '0,255,0')).toBe(true)
-    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 })
+    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 + 4 })
     // (not where a style's is taken off)
     const styles = `<w:style w:type="character" w:styleId="K"><w:name w:val="K"/><w:rPr>${BOX}</w:rPr></w:style>`
     expect(paths(await page(r('a', '<w:rStyle w:val="K"/>'), { styles })).length).toBe(4)

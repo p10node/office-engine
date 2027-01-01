@@ -1029,18 +1029,20 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
+      // (and the box around it, above and below; it is raised or lowered with its text)
+      const box = exact ? 0 : boxRoom(s.bdr)
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
         if (s.text) {
           const rise = exact ? 0 : s.text.pos
-          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise)), Math.max(desc, s.text.desc - Math.min(0, rise)), Math.max(gap, s.text.gap)]
+          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise)), Math.max(gap, s.text.gap)]
         }
       } else if (b > a || s.text.length === 0) {
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
         const rise = exact ? 0 : (s.pos ?? 0)
-        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise))
-        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) - Math.min(0, rise))
+        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise + box))
+        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) + Math.max(0, box - rise))
         gap = Math.max(gap, s.gap)
       }
     })
@@ -1163,8 +1165,8 @@ export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
     if (!ln.last || !startsLine(m, ln.from)) return ln
     // (a hanging indent is a stop too: see `tabStop`)
     if (pos <= ln.x + 0.01 || (!k && m.indFirst < 0 && ln.x < m.indL - 0.01 && pos > m.indL)) return ln
-    const gap = pos - ln.x - following(m, ln.from, true)
-    const free = ln.w - following(m, ln.from, false)
+    const gap = pos - ln.x - following(m, ln.from, true, true)
+    const free = ln.w - following(m, ln.from, false, true)
     const beside = ln.x + ln.w < width - m.padR - 0.01
     const by = gap > free && beside ? 0 : Math.min(gap, free)
     return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
@@ -1184,25 +1186,35 @@ function startsLine(m: MPara, at: Pos): boolean {
 }
 
 /** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */
-function following(m: MPara, at: Pos, decimal: boolean): number {
+function following(m: MPara, at: Pos, decimal: boolean, line?: boolean): number {
   let w = 0
   // (how many characters of it to go)
   let left = decimal ? decimalAt(textAfter(m, at), m.decimal) : -1
+  // (the box it begins in, whose start is before the tab; on a line of its own it is part of it)
+  let box = line ? undefined : m.segs[at.s]?.bdr
   for (let k = at.s; k < m.segs.length; k++) {
     const s = m.segs[k]
     if (s.k === 'obj') {
-      w += s.w
+      w += turnBox(box, (box = s.bdr)) + s.w
       continue
     }
     for (let i = k === at.s ? at.i : 0; i < s.text.length; i++) {
       const c = s.text[i]
-      if (c === '\t' || c === '\n' || c === '\r') return w
+      const ends = c === '\t' || c === '\n' || c === '\r'
+      if (ends && box && s.bdr && sameBorder(box, s.bdr)) return w + (c === '\t' ? 0 : boxRoom(box))
+      if (ends) return w + boxRoom(box)
       if (left-- === 0) return w
-      w += s.adv[i]
+      w += turnBox(box, (box = s.bdr)) + s.adv[i]
     }
   }
-  return w
+  return w + boxRoom(box)
 }
+
+/** the room a box around text (w:bdr) takes on each of its sides: its line and the distance from the text (px) */
+const boxRoom = (b: Border | undefined): number => (b ? (b.w + (b.space ?? 0)) * PX : 0)
+
+/** the room between two pieces of text, the first in box `a` and the next in `b` (undefined: in none): none inside one box */
+const turnBox = (a: Border | undefined, b: Border | undefined): number => (a === b || (a && b && sameBorder(a, b)) ? 0 : boxRoom(a) + boxRoom(b))
 
 /** the text of what follows a tab up to the next tab, line break or the end */
 function textAfter(m: MPara, at: Pos): string {
@@ -1260,16 +1272,34 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   /** the spaces since the last tab: what they can be made narrower by, for more text on the line */
   const tighten = !!m.tighten && m.p.ps.align === 'justify'
   let slack = 0
+  /**
+   * The box around the text so far, and the room of its end, which is drawn wherever the line ends. A word at the end of
+   * the box needs that room; where the box goes on on the next line its end stands past the text, as a browser has it
+   */
+  let box: Border | undefined
+  let close = 0
+  const enter = (b: Border | undefined) => {
+    x += turnBox(box, b)
+    box = b
+    close = boxRoom(b)
+  }
+  /** whether the box ends with segment `k` */
+  const shuts = (k: number) => {
+    let n = k + 1
+    while (segs[n]?.k === 'text' && !(segs[n] as TextSeg).text) n++
+    return !!box && turnBox(box, segs[n]?.bdr) > 0
+  }
   const tight = (inked: number) => (inked > avail + 0.01 && inked <= avail + slack + 0.01 ? { tight: true } : {})
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
-      if (any && x + s.w > end + 0.01) {
+      if (any && x + turnBox(box, s.bdr) + s.w + (turnBox(s.bdr, segs[k + 1]?.bdr) && boxRoom(s.bdr)) > end + 0.01) {
         const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
         return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
+      enter(s.bdr)
       x += s.w
-      inked = x
+      inked = x + close
       any = true
       if (!s.text || !NO_START.has(nextChar(segs, k + 1))) brk = { pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length }
       continue
@@ -1282,9 +1312,10 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       // (inside a cluster: no break)
       if (i > 0 && !s.starts[i] && c !== '\t') {
         x += s.adv[i]
-        inked = x
+        inked = x + close
         continue
       }
+      if (box !== s.bdr) enter(s.bdr)
       if (c === '\t') {
         const ptab = !ptabUsed && s.ptab ? s.ptab : undefined
         ptabUsed = true
@@ -1311,7 +1342,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
         slack = 0
         x += w
-        inked = x
+        inked = x + close
         any = true
         brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
@@ -1332,19 +1363,19 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
       // (ideographs are not set by the width of spaces)
       const over = end === avail && !isCjk(cp) ? slack : 0
-      if (x + w > end + over + 0.01 && any) {
+      if (x + w + (close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0) > end + over + 0.01 && any) {
         const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
         const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
         if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
-      inked = x
+      inked = x + close
       any = true
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
       if (soft && x + soft.w <= end + over + 0.01) {
         const to = clusterEnd(s, i, t.length)
-        if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: x + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
+        if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: inked + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
       }
       // after hyphens and dashes, and after ideographs, a line can end
       if ((c === '-' || c === '\u2010' || c === '\u2013' || c === '\u2014' || c === '/') && /\w/.test(prevChar(segs, k, i))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
@@ -1467,7 +1498,10 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   /** the box being drawn around text (w:bdr): the parts beside each other that have the same are in one */
   let box: { b: Border; x: number; top: number; bottom: number } | undefined
   const close = (end: number) => {
-    if (box) out.push(...boxLines(box.b, box.x, end, box.top, box.bottom))
+    if (box) {
+      out.push(...boxLines(box.b, box.x, end, box.top, box.bottom))
+      x += boxRoom(box.b)
+    }
     box = undefined
   }
   for (const [s, a, b, si] of parts) {
@@ -1475,7 +1509,10 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     if (box && (s.k === 'obj' || b > a) && !(bdr && sameBorder(bdr, box.b))) close(x)
     if (bdr) {
       const { rise, asc, desc } = s.k === 'obj' ? s.text! : s
-      box ??= { b: bdr, x, top: Infinity, bottom: -Infinity }
+      if (!box) {
+        x += boxRoom(bdr)
+        box = { b: bdr, x, top: Infinity, bottom: -Infinity }
+      }
       box.top = Math.min(box.top, baseline - rise - asc)
       box.bottom = Math.max(box.bottom, baseline - rise + desc)
     }
@@ -1541,7 +1578,7 @@ export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: nu
 
 const sameBorder = (a: Border, b: Border) => a === b || (a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
 
-/** the four lines around text from `l` to `r`, outside it: the text stands where it does without them */
+/** the four lines around text from `l` to `r`, outside it */
 function boxLines(b: Border, l: number, r: number, t: number, bottom: number): DrawItem[] {
   const d = ((b.space ?? 0) + b.w / 2) * PX
   const [x1, x2, y1, y2, half] = [l - d, r + d, t - d, bottom + d, (b.w * PX) / 2]
