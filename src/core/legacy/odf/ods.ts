@@ -22,8 +22,8 @@ import { filterOf } from './ods-filter'
 import { fallbackFormat } from './ods-format'
 import { excelFormula, excelRef, isBlock, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
 import { pageSetup, viewSettings } from './ods-page'
-import { CellFormats } from './ods-styles'
-import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName } from './ods-values'
+import { CellFormats, type Under } from './ods-styles'
+import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName, spanOf } from './ods-values'
 
 const MAX_ROWS = 1_048_576
 const MAX_COLS = 16_384
@@ -258,11 +258,11 @@ class OdsConverter {
     const rowDefault = row.attrs['table:default-cell-style-name']
     for (const k of row.kids) {
       if (typeof k === 'string') continue
-      const covered = k.name === 'table:covered-table-cell'
-      if (!covered && k.name !== 'table:table-cell') continue
+      // (a cell under a merged one may hold something, "keep the contents of the hidden cells": formulas read it)
+      if (k.name !== 'table:table-cell' && k.name !== 'table:covered-table-cell') continue
       if (c >= MAX_COLS) break
       const count = Math.min(rep(k.attrs['table:number-columns-repeated']), MAX_COLS - c)
-      out.push({ node: k, start: c, count, content: !covered && hasContent(k), style: k.attrs['table:style-name'] ?? rowDefault })
+      out.push({ node: k, start: c, count, content: hasContent(k), style: k.attrs['table:style-name'] ?? rowDefault })
       c += count
     }
     return out
@@ -310,9 +310,7 @@ class OdsConverter {
   private read(k: ONode): Val {
     const a = k.attrs
     const out: Val = {}
-    const cs = rep(a['table:number-columns-spanned'])
-    const rs = rep(a['table:number-rows-spanned'])
-    if (cs > 1 || rs > 1) out.span = [cs, rs]
+    out.span = spanOf(k)
     const paras = paragraphs(k)
     let text = paras.join('\n')
     if (text.length > 32767) text = text.slice(0, 32767)
@@ -513,6 +511,12 @@ class OdsConverter {
       let rowXf = 0
       if (over.length) over = over.filter((m) => m.r1 >= rec.start)
       rec.runs.forEach((run, i) => {
+        // the merged cell over the one at column `c`
+        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
+        const under = (c: number): Under | undefined => {
+          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
+          return m && { first: m.style, right: c === m.c1, bottom: rec.start + rec.count > m.r1 }
+        }
         if (run.content) {
           const val = this.value(run.node)
           // a merge repeated over columns or rows would overlap itself
@@ -520,7 +524,7 @@ class OdsConverter {
           for (let c = run.start; c < run.start + run.count; c++) {
             const st = styleAt(run, c)
             const n = val.t === undefined && val.v !== undefined ? Number(val.v) : NaN
-            const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined)
+            const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined, under(c))
             if (val.v !== undefined || val.f || span || val.note || val.link || s !== colXf(c)) cells.push({ c, s, val, merge: span })
             if (span) over.push({ r1: rec.start + span[1] - 1, c0: c, c1: c + span[0] - 1, style: st })
           }
@@ -534,11 +538,10 @@ class OdsConverter {
           rowXf = s
           end = Math.min(end, Math.max(used, run.start))
         }
-        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
         for (let c = run.start; c < end; c++) {
           if (s === colXf(c)) continue
-          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
-          cells.push({ c, s: m ? fmts.coveredXf(run.style, m.style, c === m.c1, rec.start + rec.count > m.r1) : s, val: EMPTY })
+          const of = under(c)
+          cells.push({ c, s: of ? fmts.xf(run.style, undefined, false, undefined, of) : s, val: EMPTY })
         }
       })
       if (rowXf) attrs += ` s="${rowXf}" customFormat="1"`

@@ -233,6 +233,13 @@ export class StyleTable extends StyleSheetBuilder {
   }
 }
 
+/** a cell that a merged one covers: the merged one's style, and whether the cell is at its right and at its bottom edge */
+export interface Under {
+  first: string
+  right: boolean
+  bottom: boolean
+}
+
 /** cell formats of ODF cell styles (with a fallback number format for values whose style has none) */
 const MAX_PERIODS = 100
 
@@ -266,9 +273,10 @@ export class CellFormats {
 
   /**
    * The cell format index of a style, `fallback` being the number format to use when the style has none;
-   * `wrap` for text of several lines (shown so even when the style does not wrap).
+   * `wrap` for text of several lines (shown so even when the style does not wrap); `under` for a cell that a merged
+   * one covers.
    */
-  xf(name: string, fallback?: string, wrap = false, value?: { n: number; date1904: boolean; currency?: string }): number {
+  xf(name: string, fallback?: string, wrap = false, value?: { n: number; date1904: boolean; currency?: string }, under?: Under): number {
     const needs = value && this.needsOf(name)
     const facts = needs ? formatFacts(needs, value.n, value.date1904, value.currency) : undefined
     if (facts?.period) {
@@ -277,13 +285,16 @@ export class CellFormats {
       if (this.periods.has(code) || this.periods.size < MAX_PERIODS) this.periods.add(code)
       else delete facts.period
     }
-    const key = fallback || wrap || facts ? `${name}\u0000${fallback ?? ''}\u0000${wrap}\u0000${facts ? JSON.stringify(facts) : ''}` : name
+    const lines = under && this.edges(name, under)
+    let key = fallback || wrap || facts || lines ? `${name}\u0000${fallback ?? ''}\u0000${wrap}\u0000${facts ? JSON.stringify(facts) : ''}` : name
+    if (lines) key += `\u0000${lines[0] ? 'r' : ''}${lines[1] ? 'b' : ''}\u0000${under.first}`
     let id = this.cache.get(key)
     if (id === undefined) {
       let l = this.look(name)
       if (facts) l = { ...l, numFmt: excelFormat(this.styles, dataStyleOf(this.styles, name), facts) }
       if (fallback && !l.numFmt) l = { ...l, numFmt: fallback }
       if (wrap && !l.wrap && l.h !== 'fill') l = { ...l, wrap: true }
+      if (lines) l = { ...l, borders: [l.borders[0], lines[0] ?? l.borders[1], l.borders[2], lines[1] ?? l.borders[3], l.borders[4]] }
       id = this.table.xf(l)
       this.cache.set(key, id)
     }
@@ -291,20 +302,13 @@ export class CellFormats {
   }
 
   /**
-   * The format of the cells a merged one covers along its right (`right`) or bottom edge: `name` with the lines the
-   * merged cell's own style `first` has there. In a spreadsheet of LibreOffice they are the merged cell's; in Excel
+   * The lines at the right and the bottom that a covered cell of the style `name` has of the merged one over it: along
+   * the edges of that one those of its own style. In a spreadsheet of LibreOffice they are the merged cell's; in Excel
    * the edge shows what the cells along it have.
    */
-  coveredXf(name: string, first: string, right: boolean, bottom: boolean): number {
+  private edges(name: string, { first, right, bottom }: Under): [Side | undefined, Side | undefined] | undefined {
     const [own, of] = [this.look(name).borders, this.look(first).borders]
-    const lines = [right && !own[1] ? of[1] : undefined, bottom && !own[3] ? of[3] : undefined]
-    if (!lines[0] && !lines[1]) return this.xf(name)
-    const key = `${name}\u0000${lines[0] ? 'r' : ''}${lines[1] ? 'b' : ''}\u0000${first}`
-    let id = this.cache.get(key)
-    if (id === undefined) {
-      const borders = [own[0], lines[0] ?? own[1], own[2], lines[1] ?? own[3], own[4]]
-      this.cache.set(key, (id = this.table.xf({ ...this.look(name), borders })))
-    }
-    return id
+    const lines: [Side | undefined, Side | undefined] = [right && !own[1] ? of[1] : undefined, bottom && !own[3] ? of[3] : undefined]
+    return lines[0] || lines[1] ? lines : undefined
   }
 }

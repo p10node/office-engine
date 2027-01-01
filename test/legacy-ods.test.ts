@@ -756,3 +756,69 @@ describe('number styles (.ods)', () => {
     ).toEqual(['-$1,234.50', '$1,234.50', '-$1,235', '€2.00', '£3.00'])
   })
 })
+
+const num = (v: number | string) => `office:value-type="float" office:value="${v}"`
+const rowXml = (...cells: string[]) => `<table:table-row>${cells.join('')}</table:table-row>`
+/** opened as the page does; `set` types into a cell (A1 is 0, 0), `saved` is the sheet's XML as it is saved */
+async function edited(bytes: Uint8Array, name?: string) {
+  const book = await openBook(bytes, name)
+  await book.sheet(0)
+  const set = (r: number, c: number, input: string) => book.engine.call('xlsx.set', [0, [{ r, c, input }]])
+  const saved = async (path = 'xl/worksheets/sheet1.xml') => (await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))).text(path)
+  return { ...book, set, saved }
+}
+
+describe('what stands under merged cells (.ods)', () => {
+  // (Merge Cells of LibreOffice with "Keep the contents of the hidden cells", the choice it offers first)
+  const spans = (cols: number, rows: number) => `table:number-columns-spanned="${cols}" table:number-rows-spanned="${rows}"`
+  const under = (attrs: string, text?: string, more = '') => `<table:covered-table-cell ${attrs}>${more}${text === undefined ? '' : `<text:p>${text}</text:p>`}</table:covered-table-cell>`
+  const text = 'office:value-type="string"'
+
+  test('is counted by formulas, saved, and back when the cells are taken apart', async () => {
+    const note = '<office:annotation><dc:creator>Ann</dc:creator><text:p>paid</text:p></office:annotation>'
+    const book = await edited(
+      await ods(
+        `<table:table table:name="Costs">${rowXml(cellXml(text, 'May'), cellXml(`${num(10)} ${spans(1, 4)}`, '10'))}${rowXml(cellXml(text, 'June'), under(num(20), '20', note))}` +
+          `${rowXml(cellXml(text, 'July'), under(`table:formula="of:=[.B2]*2" ${num(40)}`, '40'))}${rowXml(cellXml(text, 'August'), under(text, 'none'))}` +
+          `${rowXml(cellXml(text, 'Other'), cellXml(num(5), '5'))}${rowXml(cellXml(text, 'Sum'), cellXml(`table:formula="of:=SUM([.B1:.B5])" ${num(75)}`, '75'))}</table:table>`,
+      ),
+    )
+    const shown = async () => (await book.sheet(0)).block.rows.map((r) => r.cells.find((c) => c[0] === 1)?.[1] ?? '')
+    expect((await book.sheet(0)).progress.merges).toEqual([{ r0: 0, c0: 1, r1: 3, c1: 1 }])
+    await book.set(4, 1, '6')
+    expect((await book.sheet(0)).text(5, 1)).toBe('76')
+    expect(await book.saved()).toMatch(/<c r="B2"[^>]*><v>20<\/v><\/c>.*<c r="B3"[^>]*><f>B2\*2<\/f><v>40<\/v><\/c>.*<c r="B4"[^>]* t="s">/)
+    await book.engine.call('xlsx.sheetOp', [0, { op: 'unmerge', range: { r0: 0, c0: 1, r1: 3, c1: 1 } }])
+    expect(await shown()).toEqual(['10', '20', '40', 'none', '6', '76'])
+    expect(((await book.engine.call('comments.list', [])) as DocComment[]).map((c) => [c.text, cellOf(c)])).toEqual([['paid', [1, 1]]])
+  })
+
+  test('has its own format, and the lines of the merged cell along its edges', async () => {
+    const auto =
+      '<number:date-style style:name="D"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>' +
+      '<style:style style:name="box" style:family="table-cell"><style:table-cell-properties fo:border="0.06pt solid #ff0000"/></style:style>' +
+      '<style:style style:name="day" style:family="table-cell" style:data-style-name="D"/>'
+    const day = 'table:style-name="day" office:value-type="date" office:date-value="2026-05-09"'
+    const sheet = (a: string, b: string, c: string) => `<table:table table:name="S">${rowXml(cellXml(`table:style-name="box" ${num(1)} ${spans(2, 2)}`, '1'), a)}${rowXml(b, c)}</table:table>`
+    const held = await converted(await ods(sheet(under(day, '2026-05-09'), under(num(2), '2'), under(day, '2026-05-09')), { auto }))
+    const styles = await held('xl/styles.xml')
+    const xfs = [...styles.slice(styles.indexOf('<cellXfs')).matchAll(/<xf numFmtId="(\d+)"[^>]*borderId="(\d+)"/g)]
+    const borders = [...styles.matchAll(/<border>.*?<\/border>/g)].map((m) => ['left', 'right', 'top', 'bottom'].filter((s) => m[0].includes(`<${s} style`)).join(' '))
+    const xml = await held('xl/worksheets/sheet1.xml')
+    const look = (ref: string) => {
+      const [, format, border] = xfs[Number(new RegExp(`<c r="${ref}"(?: s="(\\d+)")?`).exec(xml)![1] ?? 0)]
+      return [Number(format) >= 164, borders[Number(border)]]
+    }
+    expect([look('B1'), look('A2'), look('B2')]).toEqual([[true, 'right'], [false, 'bottom'], [true, 'right bottom']])
+    // (the same as cells that hold nothing have)
+    const empty = await converted(await ods(sheet(...([1, 2, 3].map(() => under('table:style-name="day"')) as [string, string, string])), { auto }))
+    expect((await empty('xl/styles.xml')).match(/<borders.*<\/borders>/)![0]).toBe(styles.match(/<borders.*<\/borders>/)![0])
+  })
+
+  test('makes no merged cell of its own, and repeats as other cells do', async () => {
+    const part = await converted(await ods(`<table:table table:name="S">${rowXml(cellXml(`${num(1)} ${spans(4, 1)}`, '1'), under(`${num(7)} ${spans(2, 1)}`, '7'), under(`${num(8)} table:number-columns-repeated="2"`, '8'))}</table:table>`))
+    const xml = await part('xl/worksheets/sheet1.xml')
+    expect(xml).toContain('<mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>')
+    expect(xml).toContain('<c r="B1"><v>7</v></c><c r="C1"><v>8</v></c><c r="D1"><v>8</v></c>')
+  })
+})
