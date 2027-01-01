@@ -350,8 +350,12 @@ type InlineRun =
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation.
    * `ruby`: the guide text over it (furigana, pinyin).
    * `form`: a check box or a drop-down list of a form, standing for all of its field
+   * `clears`: for each line break of the text, whether the next line begins below floating objects (a text wrapping break)
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; ruby?: { text: string; s: RunStyle }; form?: boolean; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; ruby?: { text: string; s: RunStyle }; form?: boolean; lk?: string; cm?: string[]; clears?: (Clear | null)[] }
+
+/** the side whose floating objects a text wrapping break goes below (w:clear) */
+export type Clear = 'all' | 'left' | 'right'
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file

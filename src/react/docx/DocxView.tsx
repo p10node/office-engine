@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { capOf } from '../../core/docx/wrap'
+import { capOf, clearsIn } from '../../core/docx/wrap'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageBorders, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
@@ -55,9 +55,9 @@ import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type Render
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
-import { columnAt, columnsOf, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
+import { columnAt, columnsOf, endBefore, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
 import { partStrips } from './beside'
-import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
+import { changedRows, clearLines, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { live } from './rows'
 import { layoutTabs } from './tabs'
@@ -1063,6 +1063,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b, 0, q.b.rows.length, k, cutRows.get(q.i))
       else if (c && q.b.t === 'p' && !c.classList.contains('de-gone')) {
         l = paraLines(c, k)
+        const clears = clearsIn(q.b).length ? clearLines(c, q.b, l.ys, k) : undefined
         // (one line starts where the paragraph does)
         if (q.w !== undefined && l.ys.length === 2) l.at = [q.from ?? 0]
         else if (q.starts && l.ys.length > 2) {
@@ -1070,6 +1071,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           // lines that cannot be told apart: the paragraph is not cut
           l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
+        if (clears) l = { ...l, clears }
       }
       // (how high the text boxes that text goes round have grown)
       if (l && c && q.b.t === 'p' && floatsOf(q.b).length) {
@@ -1089,9 +1091,10 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       const begun = new Set<Block>()
       queue.forEach((q, k) => {
         if (q.sig !== undefined) {
-          // (a few of each block: typing above it moves it past floats, one set of strips after the other)
+          // (a few of each block: typing above it moves it past floats, one set of strips after the other; and one more
+          // for each line put below floats by a break)
           const known = st.banded.get(q.b) ?? new Map<string, Sized>()
-          if (known.size >= 8) known.delete(known.keys().next().value!)
+          if (known.size >= 8 + (q.b.t === 'p' ? 2 * clearsIn(q.b).length : 0)) known.delete(known.keys().next().value!)
           st.banded.set(q.b, known.set(q.sig, res[k]))
           return
         }
@@ -2838,7 +2841,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
       const cutAt = fromRow || toRow ? `:${fromRow ? JSON.stringify(fromRow.cur) : ''}:${toRow ? JSON.stringify(toRow.cur) : ''}` : ''
       // (what of its strips is beside the lines shown here, before `from` and `to` are told as characters)
       const linesAt = slice.wraps?.[i] === undefined ? undefined : lines.get(b)
-      const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : 0, linesAt.ys[to ?? linesAt.ys.length - 1] - 0.5)
+      const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : 0, endBefore(linesAt, to ?? linesAt.ys.length - 1) - 0.5)
       if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail) : undefined
       else if (b.t === 'p' && (from || to !== undefined)) {
         // lines [from, to): the characters they hold, the height they take
@@ -2847,10 +2850,10 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         const z = to !== undefined ? l?.at?.[to] : undefined
         if (!l || a === undefined || (to !== undefined && z === undefined)) {
           // where its lines start is being read (before this is painted): the place is kept
-          items.push(<div key={`${i}:wait:${from}:${to}`} style={{ height: l ? l.ys[to ?? l.ys.length - 1] - (from ? l.ys[from] : 0) : 0 }} />)
+          items.push(<div key={`${i}:wait:${from}:${to}`} style={{ height: l ? endBefore(l, to ?? l.ys.length - 1) - (from ? l.ys[from] : 0) : 0 }} />)
           continue
         }
-        if (to !== undefined) height = l.ys[to] - (from ? l.ys[from] : 0)
+        if (to !== undefined) height = endBefore(l, to) - (from ? l.ys[from] : 0)
         from = a
         to = z
       } else from = to = undefined

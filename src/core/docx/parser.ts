@@ -32,6 +32,7 @@ import {
   mirrored,
 } from './styles'
 import type {
+  Clear,
   Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
@@ -730,6 +731,8 @@ function wordArt(art: XEl): WordArt {
   }
 }
 
+const isClear = (v: string | undefined): v is Clear => v === 'all' || v === 'left' || v === 'right'
+
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
@@ -1303,7 +1306,11 @@ export class Converter {
       // several tabs in the run: what kind each is, in their order (null: a tab to the next stop)
       const all = pt ? r.c.filter((c) => c.n === 'ptab' || c.n === 'tab') : []
       const tabs = all.length > 1 ? all.map((c) => (c.n === 'ptab' ? absTab(c) : null)) : undefined
-      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
+      const text = textOfRuns(r)
+      const breaks = r.c.flatMap((c) => (c.n === 'cr' || (c.n === 'br' && c.a.type !== 'page') ? [c.n === 'br' && (c.a.type ?? 'textWrapping') === 'textWrapping' && isClear(c.a.clear) ? c.a.clear : null] : []))
+      // (as many as the text has: else it is not known which is which)
+      const clears = breaks.some((x) => x) && breaks.length === text.split('\n').length - 1 ? breaks : undefined
+      sink.push({ t: 'ref', text, s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}), ...(clears ? { clears } : {}) })
       return
     }
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') + (src && this.hooks.decided?.has(`${src[0]}:${src[1]}`) ? `|c${src[0]}.${src[1]}` : '') + (src && this.hooks.pointed?.(src[0]) ? '|p' : '') || undefined

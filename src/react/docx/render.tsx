@@ -5,7 +5,7 @@ import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
-import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import type { Clear, DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
 import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
@@ -32,7 +32,7 @@ import { aroundText, fitToText, framesOf, groupElement, pictureElement, turnedSi
 import { FloatOnPage } from './float'
 import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './flow'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
-import { bandsOf, capOf } from '../../core/docx/wrap'
+import { bandsOf, capOf, clearsIn } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
 import { boxHeight, onHeight, sayHeight } from './box-height'
 import { WordArtView } from './wordart'
@@ -266,6 +266,23 @@ function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
   if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, marked(node.props.children, em))
   if (typeof node !== 'string' || !MARKED.test(node)) return node
   return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
+}
+
+/**
+ * The text of a run (as `inScripts` has it) with what puts the lines after its text wrapping breaks below floats: a page
+ * keeps them free (`cleared` in paginate.ts), and an empty line goes below too only if it is not without any width; where
+ * the browser carries floats on (`carried`), it goes below those itself (also below one that begins further down, which
+ * the PDF does not). `clears`: of the breaks to come
+ */
+function belowFloats(node: ReactNode, clears: (Clear | null)[], carried: boolean): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{belowFloats(x as ReactNode, clears, carried)}</Fragment>)
+  if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, belowFloats(node.props.children, clears, carried))
+  if (typeof node !== 'string' || !node.includes('\n')) return node
+  return node.split(/(?<=\n)/).map((t, i) => {
+    const side = t.endsWith('\n') && clears.shift()
+    if (!side) return t
+    return <Fragment key={i}>{t}<span data-below="" {...(carried ? { className: 'de-wrap', style: { clear: side === 'all' ? 'both' : side } } : { style: { paddingLeft: 0.1 } })} /></Fragment>
+  })
 }
 
 /** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height */
@@ -1001,7 +1018,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
               </ruby>
             </span>
           ) : (
-            letters(s, text, exact)
+            letters(s, x.clears ? belowFloats(text, [...x.clears], !!(ctx.flow || ctx.cell)) : text, exact)
           )}
         </span>,
       )
@@ -1110,7 +1127,7 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
 function endsInBreak(p: Paragraph): boolean {
   for (let i = p.runs.length - 1; i >= 0; i--) {
     const x = p.runs[i]
-    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram || x.wm) return x.t === 'text' && x.text.endsWith('\n')
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram || x.wm) return (x.t === 'text' || x.t === 'ref') && x.text.endsWith('\n')
   }
   return false
 }
@@ -1249,8 +1266,11 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // (a tab that hangs past the end of a line, see `.de-flow-tabbed`: not where the paragraph draws out of its box itself,
   // as with borders or a first line further out than the others)
   const tabbed = !!ctx.flow && boxed === undefined && -(p.ps.indFirst ?? 0) <= ((p.ps.bidi ? p.ps.indR : p.ps.indL) ?? 0) && p.runs.some((x) => x.t === 'text' && x.text.includes('\t'))
-  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
+  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first, !!(ctx.flow || ctx.cell) && clearsIn(p).length > 0) : undefined
   if (round?.textIndent) style.textIndent = round.textIndent
+  // (its lines are broken beside its own strips alone, as where they are measured: Chrome breaks one too early where the
+  // strips of the paragraph before it are in the same block. There it is not as high as its strips, which are cut to it)
+  if (round?.floats.length && !ctx.measuring && !ctx.cell) style.display = 'flow-root'
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part

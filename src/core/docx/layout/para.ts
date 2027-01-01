@@ -25,7 +25,7 @@ import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
 import { strips, WAVE, wavePath } from '../border-lines'
-import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
+import type { Block, Border, Clear, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 import { Tagger, type ParaTags } from './tags'
 
@@ -85,6 +85,8 @@ export interface TextSeg {
   note?: NoteRef
   /** the absolute position tab its first tab is */
   ptab?: PTab
+  /** what the line after a text wrapping break goes below, by the place of the break in the text */
+  clears?: Record<number, Clear>
   /** the widths of the leader characters, for tabs */
   leaders?: Partial<Record<TabLeader, { glyph: number; adv: number; font: Font | StdFont }>>
   /** the list marker */
@@ -231,6 +233,9 @@ interface Soft {
   hyphen: TextSeg
   w: number
 }
+
+/** what `breakPara` asks where a line can go (`clear`: it comes after a text wrapping break) */
+export type RoomAt = (top: number, h: number, first: boolean, clear?: Clear) => Room
 
 /** where text is set on a line: from `x` (px from the text margin), `w` wide, the line's top at `top` */
 export interface Room {
@@ -901,7 +906,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           segs.push({ ...look, ...(d !== undefined ? { lvl: d } : {}) })
           break
         }
-        const measure = async () => roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base }))
+        const measure = async () => cleared(x.clears, await roomed(env, x, await measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, look] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base })))
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)
@@ -1101,7 +1106,7 @@ export const pastRight = (ps: ParaStyle): number => (ps.bidi ? 0 : Math.max(0, -
  * zero takes its lines out past `width`: the room is that much wider (`pastRight`). `past`: how far past the width a tab
  * stop may be that text still stands at (the page's margin; none in a cell, a box, or a text column).
  */
-export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos, past = 0): Line[] {
+export function breakPara(m: MPara, width: number, room?: RoomAt, from?: Pos, past = 0): Line[] {
   const lines: Line[] = []
   const segs = m.segs
   const end: Pos = { s: segs.length, i: 0 }
@@ -1122,7 +1127,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
-    const r0 = room ? room(top, lineH0, first) : { x: 0, w: full, top }
+    const r0 = room ? room(top, lineH0, first, clearBefore(m, start)) : { x: 0, w: full, top }
     top = r0.top
     // the line's room inside the text margins and the indents (in a right-to-left paragraph the first line's indent is at the right)
     const rtl = !!m.p.ps.bidi
@@ -1168,6 +1173,31 @@ export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
     const beside = ln.x + ln.w < width - m.padR - 0.01
     const by = gap > free && beside ? 0 : Math.min(gap, free)
     return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
+  })
+}
+
+/** the text wrapping break a line that begins at `at` comes after */
+function clearBefore(m: MPara, at: Pos): Clear | undefined {
+  for (let k = at.s; k >= 0; k--) {
+    const s = m.segs[k]
+    if (k === at.s && !at.i) continue
+    if (s?.k !== 'text') return undefined
+    if (s.text) return s.clears?.[k === at.s ? at.i - 1 : s.text.length - 1]
+  }
+  return undefined
+}
+
+/** `segs`, the text of a run whose line breaks are `clears`, with those where the lines after them say it */
+function cleared(clears: (Clear | null)[] | undefined, segs: TextSeg[]): TextSeg[] {
+  if (!clears) return segs
+  let n = 0
+  return segs.map((s) => {
+    const at: Record<number, Clear> = {}
+    for (let i = s.text.indexOf('\n'); i >= 0; i = s.text.indexOf('\n', i + 1)) {
+      const c = clears[n++]
+      if (c) at[i] = c
+    }
+    return Object.keys(at).length ? { ...s, clears: at } : s
   })
 }
 

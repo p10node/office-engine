@@ -16,8 +16,8 @@ import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled,
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTableFloat, stacked, takenDown, underText } from './place'
-import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
-import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
+import { anchorComes, belowSolid, clearedTop, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
+import { noteKey, type Clear, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
@@ -750,8 +750,9 @@ class Flow {
   private async box(p: Paragraph, blocks: Block[], i: number, frame: Frame, top: number | null): Promise<PBox> {
     const page = this.page
     const past = pastRight(p.ps)
-    const room = top !== null && page.floats.length ? (t: number, h: number) => {
-      const r = lineRoom(page.floats, frame.x, frame.w + past, top + t, h, frame.w)
+    const room = top !== null && page.floats.length ? (t: number, h: number, _: boolean, clear?: Clear) => {
+      const from = clear ? clearedTop(page.floats, frame.x, frame.w + past, top + t, h, clear) : top + t
+      const r = lineRoom(page.floats, frame.x, frame.w + past, from, h, frame.w)
       return { ...r, top: r.top - top }
     } : undefined
     // (the space around it knows the paragraphs of the sections beside its own)
@@ -1036,7 +1037,9 @@ class Flow {
       // (in text columns line by line: columns are balanced by their lines)
       const nums = await this.numbersOf(box, blocks, k, j)
       const units = page.units.length
-      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => (nums?.(x, x, page.y), drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false)), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0, belowOf(box, x))
+      // (with what a float keeps free below a line)
+      const gap = (x: number) => (x + 1 < j ? box.lines[x + 1].top - box.lines[x].top - box.lines[x].h : 0)
+      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => (nums?.(x, x, page.y), drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false) + gap(x)), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0, belowOf(box, x))
       else {
         for (let x = k; nums && x < j; x++) nums(x, k, page.y)
         page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)

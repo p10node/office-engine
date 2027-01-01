@@ -6,7 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Matrix, Rgba, TagNode } from '../../draw/types'
 import { parseLine } from '../border-lines'
-import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
+import { noteKey, type Block, type Border, type Clear, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
@@ -16,8 +16,8 @@ import { shownCell, tableFrame, tableLeft, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
-import { lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
-import { atDecimal, before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
+import { clearedTop, lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
+import { atDecimal, before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type RoomAt } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -97,7 +97,7 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
  * Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave
  * given by `room`; `past`: see `breakPara`; `cell`: in a table cell whose text is not turned.
  */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0, cell = false): Promise<PBox> {
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: RoomAt, past = 0, cell = false): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
   const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
@@ -107,8 +107,8 @@ export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldVal
   // (`room` counts from the top of the box, the lines from where the text begins in it)
   const beside =
     room &&
-    ((top: number, h: number, first: boolean) => {
-      const r = room(top + before + padT, h, first)
+    ((top: number, h: number, first: boolean, clear?: Clear) => {
+      const r = room(top + before + padT, h, first, clear)
       return { ...r, top: r.top - before - padT }
     })
   const broken = breakPara(m, width, beside, undefined, past)
@@ -364,10 +364,11 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
         }
       }
       const room = floats.length
-        ? (t: number, h: number) => {
-            const r = lineRoom(floats, 0, width + pastRight(b.ps), y + t, h, width)
+        ? (t: number, h: number, _: boolean, clear?: Clear) => {
+            const w = width + pastRight(b.ps)
+            const r = lineRoom(floats, 0, w, clear ? clearedTop(floats, 0, w, y + t, h, clear) : y + t, h, width)
             // (nor is a line pushed further than a page has room for)
-            if (r.top > y + t + 0.01 && r.top - y - t + h > page) return { x: 0, w: width + pastRight(b.ps), top: t }
+            if (r.top > y + t + 0.01 && r.top - y - t + h > page) return { x: 0, w, top: t }
             return { ...r, top: r.top - y }
           }
         : undefined

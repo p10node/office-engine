@@ -2,7 +2,7 @@
  * What the measure pass reads of a rendered block beyond its height: where its rows (a table) or lines (a paragraph)
  * are, so that pagination can cut it between two of them.
  */
-import type { Table, TableRow } from '../../core/docx/types'
+import type { Paragraph, Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
 import type { Lines, NoteMark } from './paginate'
 import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
@@ -337,6 +337,39 @@ export function paraLines(el: HTMLElement, k = 1): Lines {
   return { ys }
 }
 
+/** where the line after each text wrapping break of a rendered paragraph begins (px from its top; -1: there is none) */
+export function clearLines(el: HTMLElement, p: Paragraph, ys: number[], k = 1): number[] {
+  const out: number[] = []
+  const top = el.getBoundingClientRect().top
+  const range = theRange()
+  let o = 0
+  for (const x of p.runs) {
+    if (x.t === 'ref' && x.clears) {
+      const sel = `[data-o="${o}"][data-obj]`
+      const span = el.querySelector(`:scope > ${sel}, :scope > a > ${sel}, :scope > button > ${sel}`)
+      const text = span && document.createTreeWalker(span, NodeFilter.SHOW_TEXT)
+      let n = text?.nextNode() as Text | null | undefined
+      let i = -1
+      for (const c of x.clears) {
+        while (n && (i = n.data.indexOf('\n', i + 1)) < 0) n = text!.nextNode() as Text | null
+        if (c === null) continue
+        let y = -1
+        if (n) {
+          range.setStart(n, i)
+          range.setEnd(n, i + 1)
+          const r = range.getClientRects()[0] ?? span!.getClientRects()[0]
+          const mid = r && unscaled((r.top + r.bottom) / 2 - top, k)
+          const next = r ? ys.findIndex((y) => y > mid + 0.5) : -1
+          if (next > 0 && next < ys.length - 1) y = ys[next]
+        }
+        out.push(y)
+      }
+    }
+    o += x.t === 'text' ? x.text.length : 1
+  }
+  return out
+}
+
 /**
  * Where each line of a rendered paragraph starts (offsets in the paragraph; `ys` from `paraLines`): for each boundary,
  * the first character whose middle is below it (a binary search). Undefined when the characters cannot be told apart
@@ -375,7 +408,8 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   }
   if (!runs.length) return undefined
   const len = runs[runs.length - 1].o + runs[runs.length - 1].n
-  const end = runs[runs.length - 1].text?.data
+  const { text: lastText, el: lastEl } = runs[runs.length - 1]
+  const end = lastText ? lastText.data : lastEl.textContent
   const broken = !!end?.endsWith('\n')
   const range = theRange()
   const runAt = (o: number) => {
@@ -392,7 +426,12 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   const mid = (o: number) => {
     const r = runAt(o)
     let rect: DOMRect
-    if (!r.text) rect = r.el.getBoundingClientRect()
+    if (!r.text) {
+      // (what a text wrapping break at its end has on the line after it is not of its lines: see `belowFloats`)
+      const below = r.el.textContent!.endsWith('\n') ? [...r.el.querySelectorAll('[data-below]')].at(-1) : undefined
+      if (below) range.setStart(r.el, 0), range.setEndBefore(below)
+      rect = (below ? range : r.el).getBoundingClientRect()
+    }
     else {
       // (what comes before the first run is not drawn, as hidden text: it is where that begins)
       let i = Math.max(0, Math.min(o - r.o, r.n - 1))

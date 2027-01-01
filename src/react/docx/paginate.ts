@@ -2,7 +2,7 @@ import { gone } from '../../core/docx/hidden'
 import { BY_PARAGRAPH, floatSize, floatsTable, placeObject, placeTableFloat, takenDown, wrapsText } from '../../core/docx/layout/place'
 import { asHighAsText } from '../../core/docx/rel-size'
 import { beside, spaceOf } from '../../core/docx/spacing'
-import { anchorComes, bandsOf, belowSolid, rides, type Placed, capFloat, capOf } from '../../core/docx/wrap'
+import { anchorComes, bandsOf, belowSolid, clearedTop, clearsIn, rides, type Band, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { columnWidths } from '../../core/docx/table-fit'
 import { encodeStrips } from './beside'
 import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage } from '../../core/docx/keep-rows'
@@ -175,6 +175,10 @@ export interface Lines {
   grown?: Record<number, number>
   /** how wide a drop cap is */
   cap?: number
+  /** paragraph: where the line after each of its text wrapping breaks begins (px; below zero: there is none) */
+  clears?: number[]
+  /** paragraph: how much of what is above a line is empty, for one put below floats by such a break (by its number) */
+  gaps?: Record<number, number>
   /** table: how many leading rows repeat at the top of each following page (w:tblHeader) */
   head?: number
   /** table: row boundaries it does not break at (a merged cell going on below them would not fit above) */
@@ -184,6 +188,9 @@ export interface Lines {
   /** the marks of footnotes in it, in the order of the text */
   notes?: NoteMark[]
 }
+
+/** where a part of a paragraph that goes on with line `j` ends */
+export const endBefore = (l: Lines, j: number): number => l.ys[j] - (l.gaps?.[j] ?? 0)
 
 /** where the mark of a footnote is in a measured block */
 export interface NoteMark {
@@ -598,6 +605,44 @@ function cutPages(
     y += down
   }
   /**
+   * Paragraph `i` with the lines after its text wrapping breaks below the floats: one after the other, as a line moved
+   * down moves those after it. `s`: as measured beside `bands`
+   */
+  const cleared = (i: number, b: Paragraph, s: Sized, bands: Band[], at: { left: number; w: number; column: number; top: number; lh: number }): Sized => {
+    const { left, w, column: width, top, lh } = at
+    const moved: { k: number; to: number; gap: number }[] = []
+    for (const [k, side] of clearsIn(b).entries()) {
+      const y = s.l?.clears?.[k]
+      if (y === undefined) break
+      if (y < 0) continue
+      const to = clearedTop(floats, left, w, top + y, lh, side) - top
+      if (to <= y + 0.5) continue
+      // (the strip begins within the line it keeps from there: the end of the line before is not known to the pixel)
+      const from = y + Math.min(lh / 3, (to - y) / 2)
+      bands = [
+        ...bands.filter((b) => b.y < from).map((b) => ({ ...b, h: Math.min(b.h, from - b.y) })),
+        { y: from, h: to - from, left: width, right: 0 },
+        ...bandsOf(floats, left, w, top + to, lh, width).map((b) => ({ ...b, y: b.y + to })),
+      ]
+      sig = encodeStrips(width, bands)
+      const sized = wraps!.sized(b, sig)
+      if (!sized) {
+        wraps!.want(b, i, sig)
+        break
+      }
+      s = sized
+      moved.push({ k, to, gap: to - y })
+    }
+    if (!moved.length || !s.l) return s
+    const ys = [...s.l.ys]
+    const gaps: Record<number, number> = {}
+    for (const { k, to, gap } of moved) {
+      const j = s.l.ys.indexOf(s.l.clears?.[k] ?? -1)
+      if (j > 0) (ys[j] = to), (gaps[j] = gap)
+    }
+    return { ...s, l: { ...s.l, ys, gaps } }
+  }
+  /**
    * The floats of block `i`, its top `y` down the column, and the room they and those before them take of it: its
    * height and lines are then those beside them
    */
@@ -637,7 +682,7 @@ function cutPages(
       if (bands.length && bands[0].y < plain.h - 0.5) {
         sig = encodeStrips(width, bands)
         const sized = wraps.sized(b, sig)
-        if (sized) s = sized
+        if (sized) s = cleared(i, b, sized, bands, { left, w: width + past, column: width, top, lh })
         else wraps.want(b, i, sig)
       }
     }
@@ -749,7 +794,7 @@ function cutPages(
     !s.ps || !((s.ps.keepLines && s.inkEnd <= avail + EPS) || (s.ps.widowControl !== false && ((k === 0 && j < 2) || s.n - j < 2)))
   /** the height of the smallest first part of a block (whole when it cannot be cut) */
   const firstPart = (s: Shape) => {
-    for (let j = 1; j < s.n; j++) if (cuts(s, j) && kept(s, 0, j)) return s.ys[j]
+    for (let j = 1; j < s.n; j++) if (cuts(s, j) && kept(s, 0, j)) return s.l ? endBefore(s.l, j) : s.ys[j]
     return s.inkEnd
   }
   /**
@@ -1033,8 +1078,8 @@ function cutPages(
     const apart = gapOf(b)
     const table = b.t === 'tbl'
     const pieceH = (k: number, j: number, part?: RowBreak) =>
-      table ? partHeight(apart, ys, h, n, headH, k, j, at, part) : (k > 0 ? -ys[k] : 0) + (j === n ? h : ys[j])
-    const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : ys[j]))
+      table ? partHeight(apart, ys, h, n, headH, k, j, at, part) : (k > 0 ? -ys[k] : 0) + (j === n ? h : ys[j] - (s.l?.gaps?.[j] ?? 0))
+    const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : ys[j] - (s.l?.gaps?.[j] ?? 0)))
     /** rows [k, j) on the page; `part`: the last of them only down to the break */
     const place = (k: number, j: number, part?: RowBreak) => {
       if (sig) (cur.wraps ??= {})[i] = sig

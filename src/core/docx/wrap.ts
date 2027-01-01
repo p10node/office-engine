@@ -3,7 +3,7 @@
  * cells of its tables, and the pages on screen. All lengths are px but the distances of a float (pt).
  */
 import { markOnly } from './sections'
-import type { Block, Float, ParaStyle, Paragraph } from './types'
+import type { Block, Clear, Float, ParaStyle, Paragraph } from './types'
 
 const PX = 96 / 72
 
@@ -77,7 +77,8 @@ function stretch(floats: readonly Placed[], x: number, w: number, y: number, h: 
   const blocked: [number, number][] = []
   for (const f of floats) {
     const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
-    if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
+    // (a line that begins at its lower edge is below it: places are sums, a hair apart)
+    if (y + h <= f.y - dt || y + 0.01 >= f.y + f.h + db) continue
     const from = f.x - dl
     const to = f.x + f.w + dr
     if (to <= x || from >= end) continue
@@ -121,6 +122,22 @@ export function lineRoom(floats: readonly Placed[], x: number, w: number, top: n
   }
   return { x: 0, w, top: y }
 }
+
+/**
+ * Where the line after a text wrapping break begins, whose place would be `top`: below the floats at that side of it, or
+ * at both (`all`), and no lower than it has to.
+ */
+export function clearedTop(floats: readonly Placed[], x: number, w: number, top: number, h: number, side: Clear): number {
+  const free = (y: number) => {
+    const { best } = stretch(floats, x, w, y, h)
+    return !best || (side !== 'all' && best[1] > best[0] && (side === 'left' ? best[0] <= x + 0.01 : best[1] >= x + w - 0.01))
+  }
+  const ends = floats.map((f) => f.y + f.h + f.fl.dist[2] * PX).filter((y) => y > top).sort((a, b) => a - b)
+  return [top, ...ends].find(free) ?? top
+}
+
+/** the text wrapping breaks of a paragraph, in order */
+export const clearsIn = (p: Paragraph): Clear[] => p.runs.flatMap((x) => (x.t === 'ref' && x.clears ? x.clears.filter((c) => c !== null) : []))
 
 /**
  * A strip of a column beside floats, `h` high from `y` below the top of a block: how much of it they take at the left
