@@ -17,6 +17,7 @@ import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '../../core/docx/structure'
 import { slug } from '../docx/anchors'
+import { typedLinks } from '../docx/autoformat'
 import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
@@ -312,6 +313,28 @@ const mdEsc = (s: string) =>
     .replace(/\$/g, '\u0003')
 
 /**
+ * Words with the addresses in them. GitHub takes a bare one for a link, with what stands behind it up to the next space
+ * and with the backslashes in all of that: in a word that needs any, an address stands in angle brackets, or as a link
+ * written out where those do not say it (`www.…` is none there, and a `&copy;` in it is a ©).
+ */
+function mdWords(s: string): string {
+  // (most texts have none)
+  if (!/:\/\/|www\./i.test(s)) return mdEsc(s)
+  return s.replace(/\S+/g, (word) => {
+    let out = ''
+    let at = 0
+    for (const { start, end, href } of mdEsc(word) === word ? [] : typedLinks(`${word} `)) {
+      if (href.startsWith('mailto:')) continue
+      const address = word.slice(start, end)
+      const before = mdEsc(word.slice(at, start))
+      out += href === address && !/&#?\w+;/.test(address) ? `${before}<${address}>` : `${before.replace(/!$/, '\\!')}[${mdEsc(address)}](${linkTo(href)})`
+      at = end
+    }
+    return out + mdEsc(word.slice(at))
+  })
+}
+
+/**
  * A paragraph's Markdown with its formulas put in (marked \u0004n\u0004) and its dollar signs (\u0003) escaped only when,
  * left as they are, the text would not read back as the same formulas (`costs $5` stays as it is).
  */
@@ -529,15 +552,15 @@ class Out {
 /**
  * One run's text between its marks, the spaces around the words outside them. Where `**`, `*` or `~~` would not be
  * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used,
- * as they are for raised and lowered text, which has no marks.
+ * as they are for raised and lowered text, which has no marks. `linked`: between the brackets of a link.
  */
-function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined): string {
+function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined, linked: boolean): string {
   const core = text.trim()
   if (!core) return text
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
-  if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<')}</${x.va}>${trail}`
-  const body = x.code ? codeSpan(core) : mdEsc(core)
+  if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<', linked)}</${x.va}>${trail}`
+  const body = x.code ? codeSpan(core) : linked ? mdEsc(core) : mdWords(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
   const next = trail ? ' ' : (after ?? '')
@@ -610,7 +633,7 @@ function mdSegs(segs: Seg[], before = ''): string {
     const lines = x.text.replace(/\t/g, ' ').split('\n')
     lines.forEach((line, i) => {
       if (i) out.add(BREAK)
-      out.add(mdText(x, line, out, i < lines.length - 1 ? ' ' : following(segs, k)))
+      out.add(mdText(x, line, out, i < lines.length - 1 ? ' ' : following(segs, k), before === '['))
     })
   }
   return out.toString()

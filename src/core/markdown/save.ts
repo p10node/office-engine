@@ -23,7 +23,7 @@ import { htmlBlock } from './htmlblock'
 import { grantedBits } from './inlinehtml'
 import { heldText } from './control'
 import { bareAddress, destination, escape, namesOne, WORD } from './escape'
-import { NOTE_MARK, normalizeLabel, readBare, TAG } from './inline'
+import { NOTE_MARK, normalizeLabel, readBare, readPlain, TAG } from './inline'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, titleOf, type Resolved, type Table as Constructs } from './marks'
 import { quoted, titleIn } from './titles'
@@ -143,14 +143,25 @@ class Known extends Map<number, Picture> {
 }
 
 /**
- * the Markdown of runs; a hard break is "\\\n". `html`: they stand in a block of HTML (see `escape`), where marks are tags.
+ * the Markdown of runs; a hard break is "\\\n" (see `hardBreak`). `html`: they stand in a block of HTML (see `escape`), where marks are tags.
  * `tags`: the marks written as tags all the same
  */
 function inline(runs: Run[], pictures: Known, cell = false, html = false, head = cell, tags = 0): string {
   runs = resolve({ k: 'text', q: 0, depth: 0, h: 0, list: 0, num: 0, runs }, pictures.table).unit.runs as Run[]
-  // (two "$" of different runs may make a formula of what stands between)
+  // (two "$" of different runs may make a formula of what stands between, and the signs of two addresses a mark)
   const dollars = findMath(runs.map((r) => (r.m & CODE ? ' ' : r.t)).join('')).length > 0
-  const text = (t: string): string => bareLinks(t, cell, dollars, html)
+  const all = runs.map((r) => (apart(r) ? BESIDE : r.t)).join('')
+  const plain = allPlain(all, addressesIn(all))
+  const words = plainWords(wordsOfLinks(runs))
+  // (`next`: a sign that an address at the end of `t` would go on with)
+  const text = (t: string, before: string, boxed: boolean, next = ''): string => {
+    const ahead = before.slice(-1)
+    const own = addressesIn(html ? t : t + next)
+    // (a tag, or a link beside this one, ends an address sooner than the text of all runs does)
+    const alone = own.length > 0 && plain && !boxed && !html && allPlain(ahead + t, addressesIn(ahead + t))
+    const as = boxed ? (html ? [] : amongWords(t, words)) : own.flatMap(([x, y]): Span[] => (html ? [[x, y]] : asItStands(t, [x, Math.min(y, t.length)], alone, ahead, y > t.length ? BESIDE : t[y])))
+    return written(t, as, cell, dollars, html)
+  }
   // the elements of HTML that are around what is being written
   const around = new Set<Construct>()
   const write = (from: number, to: number, link: boolean, used: number, boxed = false): string => {
@@ -249,7 +260,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       }
       if (r.pre) out += cell ? r.pre.replace(/\|/g, '\\|') : r.pre
       // (a "$" against a formula would be read as part of its marks)
-      if (r.raw !== undefined && !r.note && calls(r.raw, !i && !head && runs[1]?.t[0] === ':', pictures)) out += text(r.t)
+      if (r.raw !== undefined && !r.note && calls(r.raw, !i && !head && runs[1]?.t[0] === ':', pictures)) out += text(r.t, out, boxed)
       else if (r.raw !== undefined) {
         const raw = r.t.includes(SOFT) ? r.raw.replace(/\n/g, SOFT) : r.raw
         // (a `|` would end a cell, inside what is written as it was too)
@@ -270,20 +281,14 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
         // (a picture the file has as a tag is written as that tag, with its width)
         if (p?.tag && p.tag.alt === (r.alt ?? '')) out += cell ? p.tag.lit.replace(/\|/g, '\\|') : p.tag.lit
         else if (p) out += `![${escape(r.alt ?? '', cell, undefined, html)}](${destination(p.src, cell, html)}${title ? quoted(title, cell, html) : ''})`
-      } else if (r.t === '\n') out += cell ? '<br>' : '\\\n'
+      } else if (r.t === '\n') out += cell ? '<br>' : `${hardBreak(out)}\n`
       else if (r.m & CODE & ~used) out += codeSpan(r.t, cell)
       else {
-        // (between brackets an address is text, in which marks are read)
-        let t = boxed && own ? escape(r.t, cell, dollars, html) : text(r.t)
+        // (an address against code, a formula or the "[" of a link would take that into itself: it is text, and no address)
+        let t = text(r.t, out, boxed, !r.href && takenIn(runs[i + 1]) ? '[' : '')
         if (runs[i - 1]?.math && r.t.startsWith('$')) t = t.replace(/^\$/, '\\$')
         // (against a footnote's mark a "(" would make a link of it, and a ":" behind the first of a paragraph a definition)
         if (!html && runs[i - 1]?.note && (t[0] === '(' || (i === 1 && !head && t[0] === ':'))) t = '\\' + t
-        // (an address against the "[" of a link would take that into itself: it is text, and no address)
-        if (!html && !r.href && (runs[i + 1]?.href || runs[i + 1]?.pic !== undefined)) {
-          let word = t.length
-          while (word && !/[\s<`]/.test(t[word - 1])) word--
-          t = t.slice(0, word) + t.slice(word).replace(/https?(?=:\/\/)|www(?=\.)/i, '$&\\')
-        }
         out += t
       }
       if (r.post) out += cell ? r.post.replace(/\|/g, '\\|') : r.post
@@ -341,15 +346,86 @@ function startsThere(r: Run, before: Run | undefined): boolean {
   return r.href!.startsWith('mailto:') ? !/[\w.+/-]/.test(last) : /[\s*_~(]/.test(last)
 }
 
-/** text with addresses written bare: they are read as links of themselves, which is the text to the reader */
-function bareLinks(s: string, cell: boolean, dollars?: boolean, html = false): string {
+/** an address in a text, of the web or of mail (GitHub takes one of FTP too, and `www.` in small letters only) */
+const ADDRESS = /(?:(?:[Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp]):\/\/|www\.)[^\s<>`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g
+const WEB = /^(?:[a-z]+:\/\/|www\.)/i
+
+/** from where to where something of a text goes */
+type Span = [from: number, to: number]
+const addressesIn = (s: string): Span[] => [...s.matchAll(ADDRESS)].map((m) => [m.index, m.index + m[0].length])
+
+/**
+ * Whether this reader takes an address for one behind `before`: one of the web at the start, behind white space or one
+ * of `*_~(` (GFM 6.9). GitHub does behind any sign but a letter: `"https://a.com/~b"` is a link there, and text here.
+ */
+const takenBehind = (before: string, address: string): boolean => !WEB.test(address) || (!/^f/i.test(address) && /^[\s*_~(]?$/.test(before))
+
+/** whether the addresses of a text are read as they stand, and no sign of one is a mark with that of another */
+const allPlain = (s: string, of: Span[]): boolean => !of.length || readPlain(of.map(([x, y]) => (takenBehind(s[x - 1] ?? '', s.slice(x, y)) ? ' ' : ' "') + s.slice(x, y)).join(''))
+
+/** where GitHub, or this reader, sees a web address begin, in an address with the character before it */
+const BEGINS = /(?<![a-z])(?:https?|ftp)(?=:\/\/)|(?<![^\s*_~(])www(?=\.)/gi
+
+/**
+ * What of an address in a text is written as it stands: all of it, for a backslash in it would be a part of it, as one
+ * right behind it would (`next`: what is escaped there). Where its signs would be marks it is escaped as any text, and
+ * with its scheme, which makes text of it for GitHub too (`"https\://a.com/\_b\_"`): that backslash goes at an empty span.
+ * Where neither reader sees an address begin, as in a word (`seehttps://a.com/~b`), it is any text.
+ */
+function asItStands(s: string, [x, y]: Span, plain: boolean, before: string, next = ''): Span[] {
+  const address = s.slice(x, y)
+  const ahead = x ? s[x - 1] : before
+  const begins = schemes(address, x, ahead)
+  if (WEB.test(address) && !begins.length) return []
+  if (!/[<>`]/.test(next) && (plain || (takenBehind(ahead, address) ? readPlain(address) : escape(address, false, true) === address))) return [[x, y]]
+  return begins
+}
+const schemes = (address: string, x: number, ahead = ''): Span[] =>
+  [...(ahead + address).matchAll(BEGINS)].map((m) => x - ahead.length + m.index + m[0].length).map((at) => [at, at])
+
+/** what stands for code, a formula, a link or a picture in a text: an address ends there, and behind one it is none to this reader */
+const BESIDE = '`'
+const apart = (r: Run): boolean => !!r.href || !!r.math || r.pic !== undefined || !!(r.m & CODE)
+/** whether an address right before a run would take what that begins with into itself, for one of the two readers */
+const takenIn = (r: Run | undefined): boolean => !!r && apart(r) && !r.angle && !(grantedBits(r.mk) & CODE)
+
+/** whether no sign of the addresses among the words of links is a mark, or would end those words */
+const plainWords = (s: string): boolean => {
+  const all = addressesIn(s).map(([x, y]) => s.slice(x, y))
+  return !all.length || (all.every((a) => !/[[\]]/.test(a)) && readPlain(all.map((a) => ' "' + a).join('')))
+}
+const wordsOfLinks = (runs: Run[]): string => runs.map((r) => (r.href ? r.t : ' ')).join('')
+
+/**
+ * The same of the addresses among the words of a link, where GitHub has none: they are text. Where their signs would be
+ * marks they are escaped, and with the scheme of one that ends with such a sign: this reader takes that off the address,
+ * but not its backslash. `plain`: no sign of them is a mark with one among the words of another link
+ */
+function amongWords(s: string, plain: boolean): Span[] {
+  const all = addressesIn(s).filter(([x, y]) => WEB.test(s.slice(x, y)))
+  if (plain && plainWords(s)) return all
+  return all.flatMap(([x, y]) => (/[*_~][?!.,:;*_~'")]*$/.test(s.slice(x, y)) ? schemes(s.slice(x, y), x) : []))
+}
+
+/** Text that reads back as itself: escaped, but for what goes `as` it stands (in order; at an empty span a backslash) */
+function written(s: string, as: Span[], cell: boolean, dollars: boolean, html: boolean): string {
   let out = ''
-  let last = 0
-  for (const m of s.matchAll(/(?:https?:\/\/|www\.)[^\s<`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) {
-    out += escape(s.slice(last, m.index), cell, dollars, html) + bareAddress(m[0], cell, html)
-    last = m.index + m[0].length
+  let done = 0
+  for (const [x, y] of as) {
+    const from = Math.max(done, x)
+    const to = Math.min(s.length, y)
+    if (x < y ? from >= to : x < done || x >= s.length) continue
+    out += escape(s.slice(done, from), cell, dollars, html) + (x < y ? bareAddress(s.slice(from, to), cell, html) : '\\')
+    done = to
   }
-  return out + escape(s.slice(last), cell, dollars, html)
+  return out + escape(s.slice(done), cell, dollars, html)
+}
+
+/** a hard break behind a text: a backslash, but two spaces behind a web address, for GitHub takes a backslash there for a part of it */
+function hardBreak(before: string): string {
+  let word = before.length
+  while (word && !/[\s<>`]/.test(before[word - 1])) word--
+  return /(?<!\]\()(?:(?:https?|ftp):\/\/|www\.)/i.test(before.slice(word)) ? '  ' : '\\'
 }
 
 // ---------------------------------------------------------------- the changed characters
@@ -460,16 +536,52 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
   // (between the brackets of a link an address is text, in which marks are read: no address of its own)
   const boxed: boolean[] = []
   const own: boolean[] = []
+  const stands: Span[] = []
+  const against = new Set<number>()
+  const words = u.k !== 'text' || html || plainWords(wordsOfLinks(u.runs))
+  const changes = hunks(a, b, at, end)
+  const changed = ([x, y]: Span) => changes.some(([, , b0, b1]) => x < b1 && y > b0)
+  let all = u.k === 'text' ? '' : b
   if (u.k === 'text')
-    for (const r of u.runs)
-      for (let n = r.math || r.pic !== undefined ? 1 : r.t.length; n > 0; n--) {
+    for (const r of u.runs) {
+      const from = all.length
+      const to = from + (r.math || r.pic !== undefined ? 1 : r.t.length)
+      for (let n = from; n < to; n++) {
         own.push(!!r.href && bare(r.t, r.href))
         boxed.push(!!r.href && !bare(r.t, r.href))
       }
-  const addresses = o.k === 'code' ? [] : addressesIn(b).filter(([x]) => !boxed[x])
+      if (takenIn(r)) against.add(from)
+      if (boxed[from] && !html) stands.push(...amongWords(r.t, words).map(([x, y]): Span => [from + x, from + y]))
+      all += code[from] || (apart(r) && !changed([from, to])) ? BESIDE.repeat(to - from) : b.slice(from, to)
+    }
+  const known = (s: string) => (o.k === 'code' ? [] : addressesIn(s).filter((x) => !boxed[x[0]] && changed(x)))
+  // (an address typed against code, a formula, a link or a picture is no part of it; any other sign behind an address is read with that)
+  if (all !== b) {
+    const there = known(all)
+    const chars = all.split('')
+    let k = 0
+    for (const [x, y] of known(b)) {
+      while (there[k]?.[0] < x) k++
+      if (!(there[k]?.[0] < y)) for (let i = x; i < y; i++) chars[i] = b[i]
+    }
+    all = chars.join('')
+  }
+  const typed = known(all)
+  // (a link whose address names a character is not written bare: see `inline`)
+  if (!html && typed.some(([x, y]) => own[x] && namesOne(b.slice(x, y)))) return null
+  const plain = !other && allPlain(all, typed)
+  for (const address of typed) {
+    const next = against.has(address[1]) ? BESIDE : changed([address[1], address[1] + 1]) ? b[address[1]] : ''
+    const as = html ? [address] : asItStands(all, address, plain, '', next)
+    // (a backslash would go where nothing is written: first as it stands, for the reader to judge)
+    const there = as.every(([x, y]) => x < y || changed([x, x + 1]))
+    if (!there && other) return null
+    stands.push(...(there ? as : [address]))
+  }
+  stands.sort((x, y) => x[0] - y[0])
   // each stretch changed, the last first, so that where the earlier ones stand holds
   const out = [...lines]
-  for (const [a0, a1, b0, b1] of hunks(a, b, at, end).reverse()) {
+  for (const [a0, a1, b0, b1] of changes.reverse()) {
     // from just after the character before the change to the last one changed
     const before = a0 ? pos[a0 - 1] : undefined
     const from: [number, number] | undefined = a0 ? before && [before[0], before[1] + (width.get(`${before[0]},${before[1]}`) ?? 1)] : pos[0]
@@ -478,8 +590,6 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
     if (!from || !to) return null
     let put = b.slice(b0, b1)
     if (o.k !== 'code' && /[\n\uFFFC]/.test(put)) return null
-    // (a link whose address names a character is not written bare: see `inline`)
-    if (!html && addresses.some(([x, y]) => x < b1 && y > b0 && own[x] && namesOne(b.slice(x, y)))) return null
     // (typed after an address in angle brackets: after the bracket, or it is part of the address)
     // (in an address in angle brackets what is typed against its end is of it, but for a sentence's punctuation)
     if (a1 === a0 && out[from[0]][from[1]] === '>' && /<[^<>\s]+$/.test(out[from[0]].slice(0, from[1])) && (/^[\s.,;:!?)\]'"<]/.test(put) || !/<(?:[a-z][a-z0-9+.-]+:|[^<>\s]+@)[^<>\s]*$/i.test(out[from[0]].slice(0, from[1])))) from[1] = to[1] = from[1] + 1
@@ -488,47 +598,24 @@ function splice(file: File, o: SourceUnit, u: DocUnit, other: boolean, cell = fa
     if (o.k !== 'code') {
       if (b1 > b0 && code.slice(b0, b1).every(Boolean)) put = cell ? put.replace(/\|/g, '\\|') : put
       else {
-        put = b1 > b0 && boxed[b0] ? escape(put, cell, dollars, html) : escapeTyped(out[from[0]].slice(0, from[1]), put, out[to[0]].slice(to[1]), addresses.map(([x, y]) => [x - b0, y - b0]), cell, dollars, html)
+        put = written(put, stands.map(([x, y]) => [x - b0, y - b0]), cell, dollars, html)
         if (from[1] <= Math.max(0, file.cut[o.from + from[0]])) put = lead(put)
       }
     }
-    // (typed against an address written bare, which would take it in: angle brackets close the address)
-    const grown = a1 === a0 && /^[^\s<]/.test(put) && /(?<![<(\w])(https?:\/\/[^\s<>]*[^\s<>?!.,:*_~'"])([?!.,:*_~'"]+)$/.exec(out[from[0]].slice(0, from[1]))
+    // (typed against the end of an address written bare, which would take it in: angle brackets close the address)
+    const grown = a1 === a0 && /^[^\s<]/.test(put) && /^[?!.,:*_~'"]*(?:[\s<]|$)/.test(out[to[0]].slice(to[1])) && /(?<![^\s*_~])(https?:\/\/[^\s<>]*[^\s<>?!.,:*_~'"])([?!.,:*_~'"]+)$/.exec(out[from[0]].slice(0, from[1]))
     if (grown) {
       out[from[0]] = out[from[0]].slice(0, grown.index) + `<${grown[1]}>` + out[from[0]].slice(grown.index + grown[1].length)
       from[1] += 2
       to[1] = from[1]
     }
-    const joined = out[from[0]].slice(0, from[1]) + put + out[to[0]].slice(to[1])
+    let joined = out[from[0]].slice(0, from[1]) + put + out[to[0]].slice(to[1])
+    // (a line break right behind an address that was typed, and the signs that follow it)
+    if (joined.endsWith('\\') && typed.some(([x, y]) => x <= b1 && b1 <= y && b[y] === '\n')) joined = joined.slice(0, -1) + hardBreak(joined.slice(0, -1))
     const prefix = lines[from[0]].slice(0, Math.max(0, file.cut[o.from + from[0]])).replace(/[^>\t]/g, ' ')
     out.splice(from[0], to[0] - from[0] + 1, ...joined.split('\n').map((l, i) => (i ? prefix + l : l)))
   }
   return out
-}
-
-/** an address as a reader takes it where it stands bare or in angle brackets */
-const ADDRESS = /(?<![^\s*_~(<])(?:https?:\/\/|www\.)[^\s<>`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g
-
-/** from where to where the addresses of a text go */
-const addressesIn = (s: string): [number, number][] => [...s.matchAll(ADDRESS)].map((m) => [m.index, m.index + m[0].length])
-
-/**
- * Text typed between `before` and `after`, escaped, but for what of it is of an address there: an address is read as it
- * stands, so a backslash written into it would be part of it. `known`: the addresses of the whole new text, from where
- * `put` begins (of one typed over a word that has letters of it, what goes before them is not written yet).
- */
-function escapeTyped(before: string, put: string, after: string, known: [number, number][], cell: boolean, dollars: boolean, html: boolean): string {
-  let out = ''
-  let done = 0
-  const there = addressesIn(before + put + after).map(([x, y]): [number, number] => [x - before.length, y - before.length])
-  for (const [x, y] of [...known, ...there].sort((p, q) => p[0] - q[0])) {
-    const a = Math.max(done, x)
-    const b = Math.min(put.length, y)
-    if (b <= a) continue
-    out += escape(put.slice(done, a), cell, dollars, html) + bareAddress(put.slice(a, b), cell, html)
-    done = b
-  }
-  return out + escape(put.slice(done), cell, dollars, html)
 }
 
 /** the lines with their HTML blanked, a `<br>` as a line break of the length of its tag (`width`, by line and column) */
@@ -989,7 +1076,7 @@ function body(u: Unit, pictures: Known, html = false, tags = 0): string[] {
     if (runs[0].raw === undefined) runs = [{ ...runs[0], t: runs[0].t.replace(/^ +/, '') }, ...runs.slice(1)]
   }
   const text = inline(runs, pictures, false, html, !!u.h || !!task, tags)
-  if (u.h) return [`${task}${'#'.repeat(u.h)} ${texLines(text).replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
+  if (u.h) return [`${task}${'#'.repeat(u.h)} ${texLines(text).replace(/(?:\\| {2})\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
   return behindAWord(task + text).split('\n').flatMap((l, i) => texLines(i || !task ? lead(l) : l).split('\n'))
 }
 
@@ -1186,7 +1273,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
       return bared(l).charAt(0) === b.word.charAt(0) ? l : lead(l)
     }),
   )
-  ends.forEach((end, i) => (text[i] += end ?? ''))
+  ends.forEach((end, i) => (text[i] += end === '\\' ? hardBreak(text[i]) : (end ?? '')))
   const marks = marksFor(w, u)
   let { first, rest } = marks
   let item = marks.item

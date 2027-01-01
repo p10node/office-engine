@@ -49,8 +49,8 @@ export function destination(to: string, cell = false, html = false): string {
   let out = cleanAddress(to)
   if (html) return out.replace(/[\s<>()"'`\\|]/g, (c) => '%' + c.codePointAt(0)!.toString(16).toUpperCase().padStart(2, '0'))
   const angle = /[\s()<>]/.test(out)
-  // (a backslash before punctuation escapes it, and `&name;` is the character named)
-  out = out.replace(/\\(?=[!-/:-@[-`{-~]|$)/g, '\\\\').replace(/&(?=#?[a-z\d]+;)/gi, '\\&')
+  // (a backslash before punctuation escapes it, and `&name;` is the character named: to GitHub with a backslash too, as in a title)
+  out = out.replace(/\\(?=[!-/:-@[-`{-~]|$)/g, '\\\\').replace(/&(?=#?[a-z\d]+;)/gi, '&amp;')
   // (`<` and `>` are percent-encoded by now: see `cleanAddress`)
   if (angle) out = `<${out}>`
   return cell ? out.replace(/\|/g, '\\|') : out

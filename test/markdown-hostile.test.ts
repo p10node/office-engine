@@ -53,7 +53,8 @@ test('what a picture from outside may hold, and how an address is written', () =
   expect(outsidePicture('data:image/svg+xml;base64,PHN2Zy8+', '')).toEqual({ away: 'data:image/svg+xml;base64,PHN2Zy8+' })
   expect([cleanAddress('a b\ud800'), cleanAlt('a\u0000\u000bb')]).toEqual(['a b\ufffd', 'a b'])
   expect(destination('a|b c', true)).toBe('<a\\|b c>')
-  expect(destination('javascript&colon;x\\:y')).toBe('javascript\\&colon;x\\\\:y')
+  // (GitHub reads the names in an address before its backslashes: `\&colon;` would be a colon there)
+  expect(destination('javascript&colon;x\\:y')).toBe('javascript&amp;colon;x\\\\:y')
   expect(destination('x y<img>', false, true)).toBe('x%20y%3Cimg%3E')
 })
 

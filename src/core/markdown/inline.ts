@@ -325,6 +325,12 @@ export function readBare(address: string): boolean {
   return f?.start === 0 && (f.kind === 'web' ? webEnd(address, 0, false) : f.end) === address.length && unescapeText(address) === address
 }
 
+/** whether a text is read as it stands: but for its addresses, which are links, nothing of it is a mark, an escape or a character named */
+export function readPlain(s: string): boolean {
+  const words = (of: Inline[]): string => of.map((i) => (i.t === 'text' ? i.text : i.t === 'link' ? words(i.children) : '')).join('')
+  return words(parseInline(s, { defs: new Map(), left: 0 }, true)) === s
+}
+
 // ---------------------------------------------------------------- the scan
 
 type Mark = 'em' | 'strong' | 'del'
