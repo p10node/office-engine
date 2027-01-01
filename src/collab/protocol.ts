@@ -486,8 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: a list, a note or a page of an OpenDocument text numbered 一, 二, 三 or क, ख, ग is of the kind of Word that has
+ *   these numbers (`taiwaneseCountingThousand`, `hindiVowels`): another document than that of a copy of before (each copy
+ *   converts the upload itself)
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

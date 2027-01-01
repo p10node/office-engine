@@ -235,7 +235,7 @@ describe('P3-011 note references show their ordinal', () => {
 
 describe('P3-012 list number formats', () => {
   test.each([
-    ['chineseCounting', 3, '三'], ['chineseCounting', 11, '十一'], ['chineseCounting', 20, '二十'], ['chineseCounting', 105, '一百零五'],
+    ['chineseCounting', 3, '三'], ['chineseCounting', 11, '十一'], ['chineseCounting', 20, '二十'], ['chineseCounting', 105, '一○五'], ['chineseCountingThousand', 105, '一百〇五'],
     ['ideographTraditional', 3, '丙'], ['ideographZodiac', 3, '寅'], ['decimalEnclosedCircle', 3, '③'], ['decimalEnclosedCircle', 25, '25'],
     ['aiueo', 3, 'ｳ'], ['aiueoFullWidth', 3, 'ウ'], ['iroha', 3, 'ﾊ'], ['irohaFullWidth', 3, 'ハ'], ['koreanDigital', 3, '삼'], ['koreanCounting', 3, '삼'], ['ganada', 3, '다'], ['chosung', 3, 'ㄷ'],
     ['hebrew1', 3, 'ג'], ['hebrew1', 15, 'טו'], ['hebrew2', 3, 'ג'], ['arabicAlpha', 3, 'ت'], ['arabicAbjad', 3, 'ج'], ['thaiLetters', 3, 'ค'], ['thaiNumbers', 12, '๑๒'],

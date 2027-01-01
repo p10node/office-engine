@@ -1192,6 +1192,8 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     const level = headingOf(b)
     const file = ctx.as === 'file'
     let list: ListItem | null = levels.item(b, file || !level)
+    // (a browser counts otherwise than Word in letters after "aa", and in Roman numbers not at all after 3999)
+    if (ctx.as === 'page' && list?.n && list.type !== '1' && list.n > (/i/i.test(list.type!) ? 3999 : 27)) list = { ...list, n: undefined, type: undefined }
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
     const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
