@@ -5353,7 +5353,10 @@ export class XlsxEditor {
     // (a number JSON has no word for, as a file with `1e999` in a cell gives one: said as text)
     const said = (v: unknown) => (typeof v === 'number' && !Number.isFinite(v) ? String(v) : v)
     const entry = (e: Entry | null): XEntry | null => (!e ? null : e[0] === T_SST ? [T_SST, e[1], st(e[2]), this.wb.sst[e[1] as number] ?? ''] : [e[0], said(e[1]), st(e[2])])
-    const out: XRec = { sheet, range: ch.range, cells: ch.cells.map((c) => ({ ...c, prev: entry(c.prev), next: entry(c.next) })), styles }
+    // (a change of rows and columns names the cells in use and some around them, past the last column of a sheet that is
+    // used up to there, and so do whole rows a column was put into: the others take no such range, see `readableRecord`)
+    const range = { ...ch.range, r1: Math.min(ch.range.r1, MAX_TEXT_ROWS - 1), c1: Math.min(ch.range.c1, MAX_COL - 1) }
+    const out: XRec = { sheet, range, cells: ch.cells.map((c) => ({ ...c, prev: entry(c.prev), next: entry(c.next) })), styles }
     if (ch.lay) {
       out.lay = ch.lay
       for (const c of ch.lay.cols ?? []) for (const p of [c.before, c.after]) if (p?.x?.style !== undefined) st(Number(p.x.style))
