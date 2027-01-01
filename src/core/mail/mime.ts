@@ -488,14 +488,14 @@ function textOf(e: Entity, ct: { value: string; params: Record<string, string> }
 
 const CALENDAR = /^(?:text\/calendar|application\/ics)$/
 
-/** what a part says of itself: its type with the parameters, its file name, and whether it is attached, not read with the text (RFC 2183) */
+/** what a part says of itself: its type with the parameters, its file name, whether it is attached, not read with the text (RFC 2183), and whether nothing but the name says so */
 function partOf(e: Entity) {
   const ct = parseParams(header(e, 'content-type') ?? 'text/plain')
   const disp = parseParams(header(e, 'content-disposition'))
   const name = disp.params.filename ?? ct.params.name ?? ''
   // (a type that is not one, "text" with no subtype: plain text as RFC 2045 says, or a file of unknown type when it has a name)
   const type = !ct.value ? 'text/plain' : ct.value.includes('/') ? ct.value : name ? 'application/octet-stream' : 'text/plain'
-  return { ct, type, name, attached: disp.value === 'attachment' || (!!name && disp.value !== 'inline') }
+  return { ct, type, name, attached: disp.value === 'attachment' || (!!name && disp.value !== 'inline'), byName: !!name && !disp.value }
 }
 
 const isShown = (type: string) => type === 'text/html' || type === 'text/enriched' || SHOWN_TEXT.test(type)
@@ -510,6 +510,13 @@ function isFile(e: Entity): boolean {
   const { type, name, attached } = partOf(e)
   if (type.startsWith('multipart/')) return false
   return attached || CALENDAR.test(type) || !(isShown(type) || (type.startsWith('text/') && !name))
+}
+
+/** the text a part is or has in it: 2, one that no name makes a file; 1, none but with a name, which can be files; 0, none */
+function textIn(e: Entity, depth: number): number {
+  const { ct, type, attached, byName } = partOf(e)
+  if (!type.startsWith('multipart/')) return !isShown(type) ? 0 : !attached ? 2 : byName ? 1 : 0
+  return depth < MAX_DEPTH ? partsOf(e, ct.params).reduce((most, p) => Math.max(most, textIn(p, depth + 1)), 0) : 0
 }
 
 /** a calendar file, by its type or name */
@@ -562,9 +569,19 @@ class Reader {
     return this.msg.body
   }
 
+  /**
+   * Whether a part is read as the text of the message. The first text is it also when it has a name: with no disposition
+   * the program decides (RFC 2183, 2), and Outlook takes the first one that is no "attachment" ([MS-OXCMAIL]
+   * 2.2.3.3.2). A later one with a name is a file.
+   */
+  private isText({ type, attached, byName }: ReturnType<typeof partOf>): boolean {
+    return isShown(type) && (!attached || (byName && !this.body.length))
+  }
+
   /** a part: shown (body), or attached */
   private entity(e: Entity, depth: number): void {
-    const { ct, type, name, attached } = partOf(e)
+    const part = partOf(e)
+    const { ct, type, name } = part
     if (depth > MAX_DEPTH) return
     if (type === 'multipart/encrypted') this.msg.encrypted = true
     if (PKCS7.test(type)) {
@@ -575,10 +592,11 @@ class Reader {
       if (kind !== 'signed-data' && kind !== 'certs-only') this.msg.encrypted = true
     }
     if (type.startsWith('multipart/')) return this.multipart(e, type, ct.params, depth)
-    if (!attached && isShown(type)) {
+    if (this.isText(part)) {
       if (type === 'text/html') this.body.push({ html: textOf(e, ct) })
       else this.body.push({ text: textOf(e, ct) })
-      return
+      // (one with a name can be a file that was sent without a text, a table of figures or a log: it is listed too, to be saved)
+      if (!part.attached) return
     }
     if (SIGNATURE.test(type)) return
     this.attach(e, type, name, depth)
@@ -608,11 +626,12 @@ class Reader {
       // the richest form that can be shown: the last one (RFC 2046) among HTML, related HTML, plain text
       const score = (p: Entity) => {
         const t = partOf(p).type
-        return t === 'text/html' ? 3 : t === 'multipart/related' || t === 'multipart/mixed' ? 2 : t === 'text/plain' ? 1 : isShown(t) || t.startsWith('multipart/') ? 0 : -1
+        // (a text with a name after one without, also where it stands among the files of a form that holds nothing else)
+        return (t === 'text/html' ? 3 : t === 'multipart/related' || t === 'multipart/mixed' ? 2 : t === 'text/plain' ? 1 : isShown(t) || t.startsWith('multipart/') ? 0 : -1) - (textIn(p, depth + 1) === 1 ? 9 : 0)
       }
       const forms = parts
-        // (the message itself can be in an S/MIME part: read when there is no other form)
-        .filter((p) => !isFile(p) || PKCS7.test(partOf(p).type))
+        // (the message itself can be in an S/MIME part, or every form of it has a name: read when there is no other form)
+        .filter((p) => !isFile(p) || PKCS7.test(partOf(p).type) || this.isText(partOf(p)))
         .map((part) => ({ part, score: score(part) }))
         .sort((a, b) => a.score - b.score)
       const rest = new Set(parts)
