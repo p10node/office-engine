@@ -353,7 +353,9 @@ function aligned(p: ImportPara, al: NonNullable<SourceUnit['al']>): ImportPara {
 /** `notes`: the text of each footnote, by its number */
 function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   const begun = new Set<object>()
-  return units.flatMap((u): ImportPara | ImportPara[] => {
+  return units.flatMap((u, at): ImportPara | ImportPara[] => {
+    // (the block behind it is a paragraph with its marker)
+    if (u.leads !== undefined) return []
     if (u.k === 'html') {
       // (in a quote or an item all of it stands in as far as they do)
       const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth ? { indent: u.depth } : {}) }
@@ -368,15 +370,16 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
     }
     const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth && !(u.k === 'text' && u.list) ? { indent: u.depth } : {}) }
     if (u.k === 'rule') return { runs: [], rule: true, ...place }
-    if (u.k === 'code') return { runs: u.text ? [{ text: u.text }] : [], code: u.lang, ...place }
+    const item = units[at - 1]?.leads !== undefined ? units[at - 1] : u
+    const first = item.listId && !begun.has(item.listId)
+    if (item.listId) begun.add(item.listId)
+    const marker = item.k === 'text' && item.list ? { list: item.list === 2 ? ('number' as const) : ('bullet' as const), level: item.depth - 1, listId: item.listId, ...(first && item.list === 2 && item.start !== 1 ? { start: item.start } : {}), ...(item.leads ? { quoteIn: item.leads } : {}) } : {}
+    if (u.k === 'code') return { runs: u.text ? [{ text: u.text }] : [], code: u.lang, ...marker, ...place }
     if (u.image) return { runs: [], align: 'center', image: { ...u.image, alt: u.runs[0].alt }, ...place }
-    const first = u.listId && !begun.has(u.listId)
-    if (u.listId) begun.add(u.listId)
     return {
       runs: importRuns(u.runs, u.pictures, false, notes),
       ...(u.h ? { heading: u.h } : {}),
-      ...(u.list ? { list: u.list === 2 ? ('number' as const) : ('bullet' as const), level: u.depth - 1, listId: u.listId } : {}),
-      ...(first && u.list === 2 && u.start !== 1 ? { start: u.start } : {}),
+      ...marker,
       ...(u.al ? { align: u.al } : {}),
       ...place,
     }

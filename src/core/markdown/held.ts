@@ -14,6 +14,7 @@ import { parseSource, type Source } from './blocks'
 import { normalizeLabel } from './inline'
 import { alignmentIn, takeAround, type Around, BOLD, CODE, HIGHLIGHT, ITALIC, MAX_WRAPS, readTag, SMALL, STRIKE, SUB, SUP, UNDER, grantedBits, wrapId } from './inlinehtml'
 import { htmlBlock, type HtmlBlock } from './htmlblock'
+import { MAX_WITHIN, quotesWithin } from './quotebar'
 import type { Block, Construct, Inline } from './tree'
 
 export { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER } from './inlinehtml'
@@ -92,6 +93,11 @@ export type SourceUnit = Unit & {
   broke?: boolean
   /** an item whose first line is also the first line of the block it begins with (`- ```sh`) */
   shares?: boolean
+  /**
+   * An item that begins with a block of code or a quote, whose paragraph has the item's bullet or number: the item is no
+   * paragraph of its own, and its `pid` is `ITEM_PID` before that one's. How many quotes begin in the item.
+   */
+  leads?: number
   /** an item: the list it is one of */
   listId?: object
   /** an item of a numbered list: the number its list starts at */
@@ -110,6 +116,17 @@ export type SourceUnit = Unit & {
 
 /** the deepest quote a document can say (see QUOTE_SPACE: a border's space ends at 31 points) */
 const MAX_QUOTE = 25
+
+/** see `leads` */
+export const ITEM_PID = 0.5
+
+/** how many quotes begin in an item before its first paragraph or its first block of code, when that can have the item's marker */
+function leadsOf(head: Block | undefined, quotes = 0): number | undefined {
+  if (head?.t === 'quote') return quotes < MAX_WITHIN ? leadsOf(head.children[0], quotes + 1) : undefined
+  // (a diagram is a picture)
+  if (head?.t === 'code') return FENCE_LANG[head.lang] ? undefined : quotes
+  return quotes && (head?.t === 'paragraph' || head?.t === 'heading') ? quotes : undefined
+}
 
 /** a raster picture of a data: URL: the only kind a document is given */
 export const DATA_PICTURE = /^data:image\/(png|jpe?g|gif|bmp|webp);base64,/i
@@ -371,7 +388,7 @@ export function unitsOfSource(md: string): SourceUnits {
     const shown = extra.html?.paras
     if (afterTable && (u.k === 'table' || !!shown?.[0].table)) pid++
     afterTable = u.k === 'table' || !!shown?.[shown.length - 1].table
-    units.push({ ...u, q: Math.min(u.q, MAX_QUOTE), from, to, pid, paras, made: [], around: chain, ...extra } as SourceUnit)
+    units.push({ ...u, q: Math.min(u.q, MAX_QUOTE), from, to, pid: paras ? pid : pid - ITEM_PID, paras, made: [], around: chain, ...extra } as SourceUnit)
     pid += paras
   }
 
@@ -704,8 +721,16 @@ export function unitsOfSource(md: string): SourceUnits {
             const [a, z] = head ? lines(head, [first + 1, last]) : [0, 0]
             const silent = head?.t === 'html' && a === first && !htmlBlock(head.text)
             textUnit([], 0, q, depth + 1, first, silent ? z : first, al, own)
-            if (silent) units[units.length - 1].hides = true
-            else if (head && a === first) units[units.length - 1].shares = true
+            const mine = units[units.length - 1]
+            if (silent) mine.hides = true
+            else if (head && a === first) mine.shares = true
+            const leads = item.checked === undefined && q + 1 < MAX_QUOTE - MAX_WITHIN ? leadsOf(head) : undefined
+            if (leads !== undefined) {
+              mine.leads = leads
+              mine.paras = 0
+              mine.pid -= ITEM_PID
+              pid--
+            }
           }
           chain += 'l'
           walk(text ? rest : item.children, q, depth + 1, [first, last], al)
@@ -752,6 +777,8 @@ export type DocUnit = Unit & {
   noted?: number[]
   /** text with a rule under it (typed on a rule, or joined to one): a file says it as the paragraph and then a rule */
   ruled?: boolean
+  /** an item whose marker the paragraph of the block behind it has: see `SourceUnit` */
+  leads?: number
   /** a block of HTML: what a save of it could not keep, by its first words */
   unkept?: string[]
   /** (of a block of HTML) a link in it has a title that is not written */
@@ -861,8 +888,7 @@ export function unitsOfDoc(blocks: (DocBlock | { html: DocUnit })[], images: Map
       items = b.html.depth
     } else if (b.t === 'tbl') {
       out.push(tableUnit(b, shown))
-    } else if (b.t === 'p') {
-      const u = paraUnit(b, shown)
+    } else if (b.t === 'p') for (const u of paraUnits(b, shown)) {
       if (!u || nothing(u)) continue
       if (u.k !== 'table') {
         // (a file says an indent only by the list around: an item is one level under the one above, at most)
@@ -964,9 +990,22 @@ const NEW_BORDER = '0.5pt solid #000000'
 /** points between a quote's bar and its text, before the quote's depth: see the writer of the document */
 export const QUOTE_SPACE = 6
 
+/** the quotes around a paragraph of the document */
+const quotesOf = ({ ps }: Paragraph): number => (ps.bLeft?.space === undefined ? 0 : Math.max(0, Math.round(ps.bLeft.space) - QUOTE_SPACE))
+
+/** the units of a paragraph: an item that begins with a block of code or a quote is a unit before that block's, see `leads` */
+function paraUnits(p: Paragraph, shown: Shown): (DocUnit | null)[] {
+  const q = quotesOf(p)
+  const within = Math.min(q, quotesWithin(p.ps.bLeft?.color))
+  if (!p.lst || (p.code === undefined && !within)) return [paraUnit(p, shown)]
+  const depth = (p.ilvl ?? 0) + 1
+  const list = p.lst === 'number' ? 2 : 1
+  const item: DocUnit = { q: q - within, depth, pid: (p.pid ?? 0) - ITEM_PID, ...(p.from !== undefined && p.from !== p.pid ? { from: p.from - ITEM_PID } : {}), k: 'text', h: 0, list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs: [], shownAl: '', leads: within }
+  return [item, paraUnit({ ...p, lst: undefined, ilvl: undefined, marker: undefined, ps: { ...p.ps, indL: depth * 36 + q * 18 } }, shown)]
+}
+
 function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
-  const space = p.ps.bLeft?.space
-  const q = space === undefined ? 0 : Math.max(0, Math.round(space) - QUOTE_SPACE)
+  const q = quotesOf(p)
   const list = p.lst === 'number' ? 2 : p.lst === 'bullet' ? 1 : 0
   const depth = list ? (p.ilvl ?? 0) + 1 : Math.max(0, Math.round(((p.ps.indL ?? 0) - q * 18) / 36))
   const base = { q, depth, pid: p.pid ?? 0, ...(p.from !== undefined && p.from !== p.pid ? { from: p.from } : {}) }

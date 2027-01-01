@@ -116,6 +116,12 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
   return { header: [...out.header], footer: [...out.footer] }
 }
 
+interface CodeItem {
+  t: 'code'
+  lang: string
+  paras: Paragraph[]
+}
+
 /**
  * What a download reads of a document: the plain text, the Markdown and the web page are written from this one walk,
  * of the body, of table cells at any depth and of text boxes. They differ in how they spell a thing, not in what
@@ -124,7 +130,7 @@ function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) =>
 type Item = (
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
-  | { t: 'code'; lang: string; paras: Paragraph[] }
+  | CodeItem
   | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number }
 ) & {
   /** the fill of the text box it is in, and the box's text color, as CSS (asked for by `walk`'s `fills`) */
@@ -182,7 +188,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false):
       if (b.code === undefined || inCell) {
         out.push({ t: 'p', p: b })
         code = null
-      } else if (code?.lang === b.code) code.paras.push(b)
+      } else if (code?.lang === b.code && !b.marker) code.paras.push(b)
       else out.push((code = { t: 'code', lang: b.code, paras: [b] }))
     }
     for (const box of boxes) {
@@ -709,30 +715,39 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   let lists: ({ indent: number; width: number; nest: number; n?: number; delim?: string } | undefined)[] = []
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
+  const fenced = (i: CodeItem) => mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))
+  // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
+  const refsOf = (i: CodeItem) =>
+    i.paras
+      .flatMap((p) => p.runs)
+      .flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (ctx.cited?.of(r) ?? [])))
+      .map((n) => `[^${n}]`)
+      .join(' ')
   const levels = new ListLevels()
   /** the last item written has no text */
   let bare = false
   // (an item without text can hold only what is right below it)
   const blank = () => !bare && out.push('')
   for (const i of walk(blocks)) {
-    if (i.t !== 'p') {
+    /** a block of code that is an item: its first paragraph has the marker */
+    const item = i.t === 'code' && i.paras[0].marker ? i : undefined
+    if (i.t !== 'p' && !item) {
       levels.apart()
       // (a block right after a list is set off from it, or it reads as more of the last item)
       if (prevList) out.push('')
       if (i.t === 'code') {
-        out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
-        // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
-        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (ctx.cited?.of(r) ?? [])))
-        if (refs.length) out.push(refs.map((n) => `[^${n}]`).join(' '), '')
+        out.push(`\u0000${codes.push(fenced(i)) - 1}\u0000`, '')
+        const refs = refsOf(i)
+        if (refs) out.push(refs, '')
       } else out.push(mdTable(i.rows, ctx), '')
       prevList = false
       lists = []
       continue
     }
-    const b = i.p
-    const level = headingOf(b)
+    const b = i.t === 'p' ? i.p : item!.paras[0]
+    const level = item ? 0 : headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx))
+    const text = item ? `\u0000${codes.length}\u0000` : trimBreaks(mdInline(b.runs, !!level, maths, ctx))
     const list = levels.item(b, !level)
     // a numbered heading stays a heading, its number in front as text
     if (list) {
@@ -766,12 +781,23 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
       lists.length = depth
       lists[depth] = { indent, width: marker.length + 1, nest, n, delim }
-      let item = mdLines(label + text, ' '.repeat(indent + marker.length + 1))
+      const inside = ' '.repeat(indent + marker.length + 1)
+      if (item) {
+        // (a fence behind a label would be none)
+        out.push(`${' '.repeat(indent)}${marker} ${label && `${mdLead(label.trim(), LEAD)}\n\n${inside}`}${text}`)
+        codes.push(fenced(item).replace(/\n(?=.)/g, `\n${inside}`))
+        const refs = refsOf(item)
+        if (refs) out.push('', inside + refs)
+        prevList = true
+        bare = false
+        continue
+      }
+      let line = mdLines(label + text, inside)
       // (`- --` is a rule, not an item of two dashes)
-      if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
-      out.push(`${' '.repeat(indent)}${marker} ${dollars(item, maths)}`)
+      if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(line)) line = `\\${line}`
+      out.push(`${' '.repeat(indent)}${marker} ${dollars(line, maths)}`)
       prevList = true
-      bare = !item
+      bare = !line
       continue
     }
     const number = level ? listItem(b)?.label : ''
@@ -1173,28 +1199,33 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     if (blanks) out.push(blanks)
     blanks = ''
   }
+  const pre = (i: CodeItem) => {
+    let code = i.paras.map((p) => codeText(p.runs)).join('\n')
+    // (the line break before the end tag is not a line)
+    if (code.endsWith('\n')) code += '\n'
+    return `<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`
+  }
   for (const i of items) {
-    if (i.t !== 'p') {
+    /** a block of code that is an item: its first paragraph has the marker */
+    const item = i.t === 'code' && i.paras[0].marker ? i : undefined
+    if (i.t !== 'p' && !item) {
       levels.apart()
       closeTo(0)
       lines()
       if (pending) out.push(take())
       if (i.t === 'code') {
-        let code = i.paras.map((p) => codeText(p.runs)).join('\n')
-        // (the line break before the end tag is not a line)
-        if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
-        out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
+        out.push(at + pre(i))
       } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r, ri) => `<tr>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
-    const b = i.p
-    const level = headingOf(b)
+    const b = i.t === 'p' ? i.p : item!.paras[0]
+    const level = item ? 0 : headingOf(b)
     const file = ctx.as === 'file'
     let list: ListItem | null = levels.item(b, file || !level)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
+    const inner = item ? pre(item) : overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     const fill = ctx.fills ? fillCss(b.ps.shd) : ''
     if (list) {

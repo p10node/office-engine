@@ -14,7 +14,7 @@
 import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
-import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, ownLine, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
+import { BOLD, CODE, ITALIC, ITEM_PID, key, marksKey, nothing, numberOf, ownLine, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
 import { rulesApart, saysNothing, type RuleNumbers } from './rules'
 import { mergeSource, type MadeTable } from '../plainmerge'
@@ -613,7 +613,12 @@ interface Item {
   num: number
   /** the column its text begins at, past the quote marks */
   column: number
+  /** what stands before every line in it but its first: spaces, and the marks of the quotes around it */
+  inside: string
 }
+
+/** the marks of a line that begins an item, as they are before its other lines */
+const insideOf = (first: string) => first.replace(/[^>\t]/g, ' ')
 
 interface Writing {
   /** the items open above the unit being written, by depth */
@@ -621,6 +626,17 @@ interface Writing {
 }
 
 const quotes = (q: number) => '> '.repeat(q)
+
+/**
+ * The marks of what stands in the item above of depth `depth`, `q` quotes around it, where quotes begin in an item
+ * (`- > text`): the item's own, and those of the quotes in it. Undefined where all quotes are around the items: there the
+ * marks of the quotes come first, then the indent.
+ */
+function inItem(w: Writing, q: number, depth: number): string | undefined {
+  const item = w.items[depth]
+  if (!item || q < item.q || (q === item.q && !/(?:^|>)[ \t]{2,}>/.test(item.inside))) return undefined
+  return item.inside + quotes(q - item.q)
+}
 
 /** the marks before the first line of a unit, and before its others */
 function marksFor(w: Writing, u: Unit): { first: string; rest: string; item?: Item } {
@@ -641,8 +657,12 @@ function marksFor(w: Writing, u: Unit): { first: string; rest: string; item?: It
       marker = (repeated ? sibling.marker.slice(0, -1) : String(u.num)) + mark
     } else if (before && before.q === u.q && before.list !== u.list) marker = '-'
     const column = indent + marker.length + 1
-    return { first: q + ' '.repeat(indent) + marker + ' ', rest: q + ' '.repeat(column), item: { q: u.q, list: u.list, marker, num: u.num, column } }
+    const lead = inItem(w, u.q, u.depth - 1) ?? q + ' '.repeat(indent)
+    const first = `${lead}${marker} `
+    return { first, rest: insideOf(first), item: { q: u.q, list: u.list, marker, num: u.num, column, inside: insideOf(first) } }
   }
+  const lead = inItem(w, u.q, u.depth)
+  if (lead !== undefined) return { first: lead, rest: lead }
   const indent = u.depth ? (w.items[u.depth]?.column ?? 2 * u.depth) : 0
   const marks = q + ' '.repeat(indent)
   return { first: marks, rest: marks }
@@ -1089,7 +1109,9 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
     const m = /([-*+]|\d+[.)])(?:[ \t]+(?:\[[ xX]\])?[ \t]*)?$/.exec(first)
     const marker = m?.[1] ?? (u.list === 2 ? `${u.num}.` : '-')
     const column = (m ? m.index + marker.length + 1 : first.length) - (/^(?: {0,3}> ?)*/.exec(first)?.[0].length ?? 0)
-    return { q: u.q, list: u.list, marker, num: u.num, column }
+    // (what follows a marker without a space, as at the end of its line, begins one column behind it)
+    const inside = insideOf(first)
+    return { q: u.q, list: u.list, marker, num: u.num, column, inside: /[ \t]$/.test(first) ? inside : `${inside} ` }
   }
   const marksOf = (line: number) => file.lines[line].slice(0, Math.max(0, file.cut[line]))
   if (u.k === 'html') {
@@ -1236,6 +1258,20 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     const next = unit(i + 1)!
     return next.shares ? together(i + 1) : levels[i + 1] < 2 || (levels[i + 1] === 2 && !next.image && behind(file, doc[i + 1], next))
   }
+  // (a blank line below an item without text ends it)
+  const bareItem = (u: DocUnit) => u.k === 'text' && !!u.list && !u.runs.length
+  /** an empty line between two units, with the marks of the quotes both are in */
+  const between = (a: DocUnit, b: DocUnit) => {
+    const q = Math.min(a.q, b.q)
+    return (inItem(w, q, Math.min(a.depth, b.k === 'text' && b.list ? b.depth - 1 : b.depth)) ?? '>'.repeat(q)).trimEnd()
+  }
+  /** an item written anew that begins with the block behind it: its marker goes before that block's first line */
+  const begins = (i: number): boolean => {
+    const u = doc[i]
+    if (!u || u.leads === undefined || doc[i + 1]?.pid !== u.pid + ITEM_PID || together(i)) return false
+    const o = unit(i)
+    return !o || !!o.shares || levels[i] > 1 || !asWas(u, o)
+  }
   copy(0, file.front)
   // (a file that shows nothing but has HTML: a comment stays above what is written into it)
   if (!file.units.length && file.html.size && doc.length) {
@@ -1245,13 +1281,20 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   let prevK: number | undefined
   let prev: DocUnit | undefined
   let apart = false
+  /** the marks of an item that `begins` with the next block */
+  let opened = ''
+  /** the empty line that must stand above an item written by its block */
+  let owed: string | undefined
   /** the units written from the document, in part or whole */
   const made: boolean[] = []
   doc.forEach((u, i) => {
     const k = tie[i]
     const o = unit(i)
-    const silent = together(i)
+    const begun = begins(i)
+    const silent = begun || together(i)
     const joins = i > 0 && together(i - 1)
+    /** the marks of the item above, which has no line of its own */
+    const opens = i > 0 && begins(i - 1) ? opened : undefined
     // (lines two drawings of one block share are written once)
     const again = !!o?.image && prevK !== undefined && !!file.units[prevK].image && o.from === file.units[prevK].from
     // (a table between items of a list, which goes on behind it, is one of the item above: at the margin it ended the
@@ -1270,13 +1313,22 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       lines = unmarked(lines, file.cut[o.from])
       anew = true
     }
+    if (opens) {
+      const inside = insideOf(opens)
+      // (kept with the marks it had, which are not those of the item any more: written with the new ones)
+      if (!lines[0].startsWith(inside)) ({ lines, item } = unitLines(file, w, u, o, 3, pictures, from(u), forms[i]))
+      // (never: the block's marks are the item's and its own)
+      lines = lines[0].startsWith(inside) ? [opens + lines[0].slice(inside.length), ...lines.slice(1)] : [opens.trimEnd(), ...lines]
+      anew = true
+    }
+    if (begun) opened = lines[0].replace(/[ \t]*$/, ' ')
     // (the first block of an item that has a line of its own now follows right after it)
     const inItem = i > 0 && tie[i - 1] !== undefined && k === tie[i - 1]! + 1 && !!unit(i - 1)!.shares
     // right under the text of the item above, a nested item that is empty would make a heading of that text, and one
     // numbered other than 1 would be more of it: a line between
-    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && !!prev.runs.length && u.depth > prev.depth && (!u.runs.length || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
+    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && !!prev.runs.length && u.depth > prev.depth && ((!u.runs.length && !silent) || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
     // the lines between it and the one before: as the file has them when they were neighbours there
-    if (joins || inItem) {
+    if (joins || inItem || opens) {
       // nothing: it is on the line the item above would have had
     } else if (k !== undefined && levels[i] < 3 && (k === 0 ? !prev : prevK === k - 1)) {
       const a = k ? file.units[k - 1].to + 1 : file.front
@@ -1284,14 +1336,16 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       copy(a, o!.from)
       passed = Math.max(passed, k + 1)
       // (written anew, it may run into the one above where nothing stood between)
-      if (prev && out.length === had && (apart || levels[i] === 2) && !(prev.k === 'text' && prev.list && u.k === 'text' && u.list)) out.push({ text: '>'.repeat(Math.min(prev.q, u.q)) })
+      if (prev && out.length === had && (apart || levels[i] === 2) && !(prev.k === 'text' && prev.list && u.k === 'text' && u.list)) out.push({ text: between(prev, u) })
     } else if (k !== undefined && k >= passed && (hidden(k), out.length && blank(out[out.length - 1].text))) {
       // what was hidden before it is written, and a blank line
     } else if (prev) {
-      const items = prev.k === 'text' && prev.list && u.k === 'text' && u.list && prev.q === u.q
-      if (!items) out.push({ text: '>'.repeat(Math.min(prev.q, u.q)) })
+      const items = u.k === 'text' && u.list ? (prev.k === 'text' && prev.list && prev.q === u.q) || (doc[i - 2]?.leads !== undefined && doc[i - 2].pid + ITEM_PID === prev.pid && prev.depth === u.depth && prev.q >= u.q) : bareItem(prev) && prev.depth === u.depth
+      if (!items) out.push({ text: between(prev, u) })
     } else if (file.front) out.push({ text: '' })
-    if (apartNeeded && !silent && out.length && !blank(out[out.length - 1].text)) out.push({ text: quotes(u.q).trimEnd() })
+    // (one on the line of the item above has what that one needs)
+    if (!joins && !opens) owed = apartNeeded ? between(prev!, u) : undefined
+    if (owed !== undefined && !silent && out.length && !blank(out[out.length - 1].text)) out.push({ text: owed })
     const start = out.length
     if (!silent && !again) lines.forEach((text, y) => out.push({ text, eol: anew || !o ? undefined : file.eols[o.from + y] }))
     ranges.push(again ? ranges[i - 1] : [start, out.length])
@@ -1310,7 +1364,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     apart = levels[i] >= 2
   })
   // (an item written by its block has the block's lines)
-  for (let i = doc.length - 2; i >= 0; i--) if (together(i)) ranges[i] = ranges[i + 1]
+  for (let i = doc.length - 2; i >= 0; i--) if (together(i) || begins(i)) ranges[i] = ranges[i + 1]
   // the end of the file: its own when the last unit is its last
   const after = file.units.length ? file.units[file.units.length - 1].to + 1 : file.front
   if (file.units.length ? prevK === file.units.length - 1 : !doc.length) copy(after, file.lines.length)

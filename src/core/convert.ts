@@ -9,6 +9,7 @@ import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT, mirrored } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { addDocProps, type DocProps } from './legacy/props'
+import { quoteColor } from './markdown/quotebar'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
 import { sheetName } from './names'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML, wmlNotesXml } from './ooxml'
@@ -830,6 +831,8 @@ export interface ImportPara {
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
+  /** of an item: how many of these begin in it (`- > text`; none in `> - text`) */
+  quoteIn?: number
   /** how deep in list items a paragraph that is no item itself is (a second paragraph or a code block of one) */
   indent?: number
   image?: ImportImage
@@ -1112,7 +1115,7 @@ class BodyWriter {
       }
       prevList = list
       // (a quote within a quote has two bars; the space after the bar says how deep it is to whoever reads it back)
-      const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="BFBFBF"/>` : ''
+      const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="${quoteColor(p.quoteIn)}"/>` : ''
       const rule = p.rule ? '<w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/>' : ''
       if (quote || rule) pPr += `<w:pBdr>${quote}${rule}</w:pBdr>`
       if (p.bidi) pPr += '<w:bidi/>'
