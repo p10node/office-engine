@@ -102,6 +102,9 @@ function relId(type: string, target: string, external: boolean, k: number): stri
   return 'R' + hexOf(hash128(`${type}\n${target}\n${external ? 'External' : 'Internal'}${k ? `\n${k}` : ''}`), 16)
 }
 
+/** the content type of relationships parts */
+const CT_RELS = 'application/vnd.openxmlformats-package.relationships+xml'
+
 /** whether a relationship id is one made here (`relId`), from what the relationship is */
 export const madeId = (id: string) => /^R[0-9a-f]{16}$/.test(id)
 
@@ -438,6 +441,7 @@ export class OpcPackage {
     await this.unsign()
     if (this.unsigned) this.onUnsigned?.()
     await this.ensureContentTypes()
+    await this.ensureRelsType()
     const m = new Map<string, PartData | null>()
     for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)
     return rebuildZip(this.zip, m, type, { dated })
@@ -764,7 +768,7 @@ export class OpcPackage {
       }
     }
     const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-    const exts = new Map<string, string>([['rels', 'application/vnd.openxmlformats-package.relationships+xml'], ['xml', 'application/xml']])
+    const exts = new Map<string, string>([['rels', CT_RELS], ['xml', 'application/xml']])
     for (const p of this.paths()) {
       const ext = (p.split('.').pop() ?? '').toLowerCase()
       if (!exts.has(ext) && mimeOf(p) !== 'application/octet-stream') exts.set(ext, mimeOf(p))
@@ -776,6 +780,16 @@ export class OpcPackage {
       [...types].map(([p, t]) => `<Override PartName="/${esc(p)}" ContentType="${esc(t)}"/>`).join('') +
       '</Types>'
     this.setPart('[Content_Types].xml', xml)
+  }
+
+  /**
+   * A type for the relationships parts written since, in a package that says it of each of its own by name and has no
+   * `Default` for them (LibreOffice wrote such files up to 6.0). Without one, a reader that goes by the types (.NET's
+   * System.IO.Packaging) takes the new slide for a slide with no layout, and the sheet for one with no comments.
+   */
+  private async ensureRelsType(): Promise<void> {
+    if (!this.dirty) return
+    for (const p of this.paths()) if (/(^|\/)_rels\/[^/]*\.rels$/i.test(p) && !(await this.contentType(p))) return this.ensureDefaultType('rels', CT_RELS)
   }
 
   /** Ensures a <Default Extension=…> entry exists (for new media types). */
