@@ -1131,13 +1131,20 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
  * of a list names. `sheet` as the formula says it (undefined: its own). Undefined when it gives values, or an error.
  */
 export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number } | undefined {
+  const all = evaluateAreas(ast, ctx)
+  return all?.length === 1 ? all[0] : undefined
+}
+
+/** the same where a formula may give several areas, as a print area does: `(A1:B9,D1:E9)`, a name for such a list */
+export function evaluateAreas(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number }[] | undefined {
   let leave: (() => void) | undefined
   try {
     leave = datesBefore()
     const ev = reader(ast, ctx)
     ev.naming = true
     const v = ev.evaluate(ast, false)
-    return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
+    const areas = v instanceof RangeV ? [v] : v instanceof UnionV ? v.areas : undefined
+    return areas?.map(({ sheet, r0, c0, r1, c1 }) => ({ sheet, r0, c0, r1, c1 }))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return undefined

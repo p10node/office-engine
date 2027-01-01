@@ -1102,6 +1102,9 @@ function stripPrefixes(text: string): string {
 // (what ANCHORARRAY — A1# — reads is known when its formula has spilled)
 const VOLATILE = new Set(['INDIRECT', 'OFFSET', 'NOW', 'TODAY', 'RAND', 'RANDBETWEEN', 'RANDARRAY', 'ANCHORARRAY'])
 
+/** functions that read cells by a text that names them */
+const ANYWHERE = new Set(['INDIRECT'])
+
 /** functions whose value is of the order of the sheets */
 const SHEET_ORDER = new Set(['SHEET', 'SHEETS'])
 
@@ -1126,6 +1129,9 @@ function callsAny(ast: Ast, names: Set<string>): boolean {
 
 /** whether the formula calls a volatile function */
 export const isVolatile = (ast: Ast): boolean => callsAny(ast, VOLATILE)
+
+/** whether the formula calls a function that may read any sheet, named in it or not (OFFSET stays on the one it starts from) */
+export const readsAnywhere = (ast: Ast): boolean => callsAny(ast, ANYWHERE)
 
 /** whether the formula calls a function that reads the order of the sheets */
 export const readsSheetOrder = (ast: Ast): boolean => callsAny(ast, SHEET_ORDER)

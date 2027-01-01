@@ -36,6 +36,7 @@ import { leanBy, leanOf, leanText, tiltOf } from './slant'
 import { mayHaveRules } from './condfmt'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span, boxState } from './textrun'
 import { MergeIndex } from './merge-index'
+import { parseFormula, type Ast } from './formula'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
 import { colName, type SheetData, type XlsxWorkbook } from './workbook'
@@ -348,6 +349,24 @@ export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: Sh
   return { pages, count }
 }
 
+/**
+ * The cells of a sheet that a formula for its print area or titles gives now, with the sheets it reads loaded: none
+ * where it fails or names those of another sheet. Undefined where the text does not read as a formula.
+ */
+async function areasNow(wb: XlsxWorkbook, sheet: number, text: string): Promise<Merge[] | undefined> {
+  // (several areas are a union, which only parses inside parentheses)
+  const formula = `(${text})`
+  let ast: Ast
+  try {
+    ast = parseFormula(formula, undefined, wb.callable)
+  } catch {
+    return undefined
+  }
+  await Promise.all(wb.calc.sheetsRead(sheet, 0, ast).map((i) => wb.loadSheet(i, () => {}).catch(() => {})))
+  await wb.settled()
+  return (wb.calc.areasOf(sheet, formula, 0, 0) ?? []).filter((a) => a.sheet === sheet)
+}
+
 /** a sheet's pages laid out (`plan`) and drawn one by one (`page`) */
 /** the left edge on paper of something `w` wide at `x` of the sheet, in a block `width` wide */
 type Mirror = (x: number, w?: number) => number
@@ -470,7 +489,7 @@ export class SheetDrawer {
       if (row) row.push(s)
       else dr.sparks.set(s.r, [s])
     }
-    const names = printNames(await wb.pkg.xml(wb.mainPath, false), info.name)
+    const names = await printNames(await wb.pkg.xml(wb.mainPath, false), info.name, (formula) => areasNow(wb, sheet, formula))
     const setup = (dr.setup = pageSetup(d.page, d.shifts))
     for (const { range, link } of await fileLinks(wb, sheet, d)) dr.links.set(range, link)
     await dr.widenImported()
