@@ -870,6 +870,35 @@ describe('two of a like are told apart by where each came from, not by what it l
     expect(await after(md, link)).toEqual(as(md.replace('visit example.com', 'visit [example.com](http://example.com)')))
   })
 
+  test('a link that says its own address, which is not read to its end where it stands bare', async () => {
+    const at_ = 'https://example.org/'
+    const made: [text: string, address: string, saved: string][] = [
+      [`${at_}a(b)`, `${at_}a(b)`, `${at_}a(b)`],
+      [`${at_}a)`, `${at_}a)`, `<${at_}a)>`],
+      [`${at_}a|b)`, `${at_}a|b)`, `<${at_}a|b)>`],
+      [`${at_}datamodel.html#object.__init__`, `${at_}datamodel.html#object.__init__`, `<${at_}datamodel.html#object.__init__>`],
+      ['www.example.org/a)', 'http://www.example.org/a)', '[www.example.org/a)](<http://www.example.org/a)>)'],
+      ['root@10.0.0.1', 'mailto:root@10.0.0.1', '[root@10.0.0.1](mailto:root@10.0.0.1)'],
+      ['ann@example.org', 'mailto:ann@example.org', 'ann@example.org'],
+    ]
+    const file = (x: string) => `see ${x} now\n\n| a | b |\n| --- | --- |\n| of ${x.replace('|', '\\|')} then | c |\n`
+    for (const [text, address, saved] of made) {
+      const link = async (d: Doc) => {
+        for (const word of ['see ', 'of ']) {
+          const [pa, p] = find(d, word)
+          const o = textOf(p).indexOf('here')
+          opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } }, text)
+          await d.ed.setLink(address, { a: { pa, o }, f: { pa, o: o + text.length } })
+        }
+      }
+      expect(await after(file('here'), link)).toEqual(as(file(saved)))
+      const d = await open(file(saved))
+      const links = paragraphs(d).flatMap(([, p]) => p.runs.flatMap((r) => (r.t === 'text' && r.href ? [[r.text, r.href]] : [])))
+      d.client.destroy()
+      expect(links).toEqual([[text, address], [text, address]])
+    }
+  })
+
   test('a line break deleted beside its tag written as text', async () => {
     const md = 'type \\<br> to break<br> now\n'
     const cut = (d: Doc) => {

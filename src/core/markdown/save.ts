@@ -23,7 +23,7 @@ import { htmlBlock } from './htmlblock'
 import { grantedBits } from './inlinehtml'
 import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
-import { NOTE_MARK, normalizeLabel, TAG } from './inline'
+import { NOTE_MARK, normalizeLabel, readBare, TAG } from './inline'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, titleOf, type Resolved, type Table as Constructs } from './marks'
 import { quoted, titleIn } from './titles'
@@ -163,9 +163,10 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       let flag = 0
       let linked = false
       let element: Construct | undefined
-      // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`)
+      // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`; so does one whose end would be left out: `<http://a.com/b)>`)
       const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href) && !titleOf(r, pictures.table)
-      const angle = own && !link && !html && (r.angle || !startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
+      const whole = !own || html || readBare(r.t)
+      const angle = own && !link && !html && (r.angle || !startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1) || (!whole && r.href === r.t)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
       // (bold, or in an element, that is not written yet: that goes around the brackets)
       if (angle && !MARKS.some(([bit]) => r.m & bit & ~used) && !within(r, around)) {
         out += `<${cell ? r.t.replace(/\|/g, '\\|') : r.t}>`
@@ -173,7 +174,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
         continue
       }
       // (the address of an `<a>` is in its tag)
-      if (!link && r.href && !angle && !(own && (html || startsThere(r, runs[i - 1])) && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
+      if (!link && r.href && !angle && !(own && whole && (html || startsThere(r, runs[i - 1])) && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
         let j = i
         // (a formula and a footnote's mark have no address of their own; the link of the file goes around them)
         const within = (x: Run) => x.link === r.link && (x.href === r.href || (!!r.link && !!(x.math || x.note)))

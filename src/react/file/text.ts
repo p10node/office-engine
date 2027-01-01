@@ -567,6 +567,20 @@ function following(segs: Seg[], k: number): string | undefined {
   return n.t === 'text' && !n.b && !n.i && !n.s && !n.code && !n.va && !n.href ? n.text[0] : '.'
 }
 
+/**
+ * The address of a link, so that it is read back as it is (see `destination`). With its parentheses in pairs it needs no
+ * `<…>` around it (CommonMark 6.3), if they are not more than three deep: a reader may stop there.
+ */
+function linkTo(href: string): string {
+  const to = destination(href.replace(/\s/g, encodeURIComponent))
+  let open = 0
+  for (const c of to.match(/[()]/g) ?? []) {
+    open += c === '(' ? 1 : -1
+    if (open < 0 || open > 3) return to
+  }
+  return open ? to : to.replace(/^<(.*)>$/, '$1')
+}
+
 /** segments as Markdown; `before`: the character they stand after */
 function mdSegs(segs: Seg[], before = ''): string {
   const out = new Out(before)
@@ -590,7 +604,7 @@ function mdSegs(segs: Seg[], before = ''): string {
       }
       k--
       out.escapeBang()
-      out.add(`[${mdSegs(inner, '[')}](${x.href.replace(/[()\s]/g, encodeURIComponent)})`)
+      out.add(`[${mdSegs(inner, '[')}](${linkTo(x.href)})`)
       continue
     }
     const lines = x.text.replace(/\t/g, ' ').split('\n')
