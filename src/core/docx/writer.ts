@@ -3937,7 +3937,12 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const borders = style
       ? ''
       : `<${W}tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<${W}${b} ${val}="single" ${W}sz="4" ${W}space="0" ${W}color="auto"/>`).join('')}</${W}tblBorders>`
-    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
+    // (the space the editor shows at the sides of a cell, where no style says any: Word would leave none)
+    const { whole, cond } = doc.styles.table(style ? 'TableGrid' : undefined)
+    const said = { ...whole.mar, ...cond.wholeTable?.region.mar }
+    const sides = (['left', 'right'] as const).filter((b) => said[b] === undefined)
+    const space = sides.length ? `<${W}tblCellMar>${sides.map((b) => `<${W}${b} ${W}w="108" ${W}type="dxa"/>`).join('')}</${W}tblCellMar>` : ''
+    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}${space}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
     tbl.c.unshift(tblPr)
   }
   const oldGrid = kidOf(tbl, 'tblGrid')
