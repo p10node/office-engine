@@ -1,5 +1,6 @@
 import type { MNode } from '../math/tex'
 import type { ChartModel } from '../xlsx/chart'
+import type { TextSize } from './fit'
 import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
@@ -386,8 +387,11 @@ export interface LayoutInfo {
 }
 
 export type ShapeOp =
-  /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
-  | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
+  /**
+   * `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized. `size`: of
+   * a shape that grows to its text and got another width, what the text takes in it
+   */
+  | { op: 'xfrm'; top: number; box: Box; rows?: number[]; size?: TextSize }
   /** of a placeholder that holds something an empty one stays, which the next deletion takes */
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
@@ -406,9 +410,15 @@ export type ShapeOp =
   | { op: 'layout'; layout: string }
   /**
    * Formats all the text of a shape: of a group each it holds, of a table every cell. `set`: what every run and every
-   * paragraph mark gets; `step`: one size larger or smaller, each from its own; `para`: what every paragraph gets
+   * paragraph mark gets; `step`: one size larger or smaller, each from its own; `para`: what every paragraph gets.
    */
   | { op: 'format'; top: number; set?: PRunSet; step?: 1 | -1; para?: ParaSet }
+  /**
+   * What texts of a shape take, by the ids of their shapes, after they got another look or their font came: those that
+   * grow to their text get that size (laid out where the command was given: every copy of a room gives the same). A call
+   * of these alone is no step of its own: it belongs to the last one made on the slide, and does nothing when that is undone
+   */
+  | { op: 'fit'; top: number; sizes: [sid: number, size: TextSize][] }
   /** slide background color (null = follow layout) */
   | { op: 'bg'; color: string | null }
   | { op: 'insert'; kind: ShapeKind; box: Box; text?: string; rid?: string }

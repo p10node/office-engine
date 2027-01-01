@@ -719,6 +719,9 @@ await doc.call('xlsx.block', 0, 1000, 1100) // formatted cells, rows [1000, 1100
 await doc.call('pptx.slide', 12)           // slide model with layout/master/theme resolved
 await doc.call('pptx.setText', 12, sid, [{ runs: [{ text: 'Hi' }] }], undefined, true, { h: 120 }) // the paragraphs of a shape's text; the last argument: the size the text takes as laid out (px, with its insets; `w` where lines do not wrap), which a shape that grows to its text (`text.autofit` is 'shape') is given in the same undo step. Nothing is measured in the worker: without it the shape keeps its size
 await doc.call('pptx.shapes', 12, [{ op: 'delete', top: 3 }]) // shapes of a slide deleted, by the ids its model has as `top`, in one undo step; the slide as it is then. A placeholder that holds something becomes an empty one, with another id: the answer's `left` lists those, and deleting them takes them off the slide
+await doc.call('pptx.shapes', 12, [{ op: 'format', top: 3, step: 1 }]) // all the text of a shape one size larger. Called so, the shape keeps its height: nothing is measured in the worker (the viewer's own commands do it)
+await doc.call('pptx.shapes', 12, [{ op: 'fit', top: 3, sizes: [[sid, { h: 120 }]] }]) // what the text of shape `sid` (`top`, or one inside that group) takes now, as for `pptx.setText`: a shape that grows to its text is given it. A call of `fit` alone is a part of the last undo step of the slide, and does nothing when that step is undone
+await doc.call('pptx.shapes', 12, [{ op: 'xfrm', top: 3, box, size: { h: 120 } }]) // a shape moved, resized or turned; `size`: what its text takes at the new width (a shape that grows to its text gets that height, whatever `box` says)
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '=SUM(A1:A4)' }])
 await doc.call('xlsx.set', 0, [{ r: 5, c: 1, input: '1.234,5' }], { locale: 'de-DE' }) // numbers typed in a locale: 1234.5
 const set = await doc.call('xlsx.set', 0, [{ r: 6, c: 1, input: '$1,234,567.50' }])
@@ -774,6 +777,8 @@ const comments = await doc.call('comments.list')  // DocComment[]: threads are r
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator; also sent when Accept all, Reject all or their Undo changes its text
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`); in XLSX a text over 32,767 characters rejects,
                                                      // also one the file came with, once it was deleted here
+// a place on a slide is `{ slide, x, y }` (px); with `on: { shape, x, y }` the thread goes with that shape (its `top`): `x` and `y` of `on` are the way
+// from the shape's top left corner, and the outer ones where that is on the slide now (setting these alone moves nothing)
 // in a workbook or a presentation a thread is kept whole: deleting it (`null`) deletes its replies, and a reply to a thread that is not there is not kept:
 // an import sets each thread before its replies
 const blob = await doc.call('save')        // edited file

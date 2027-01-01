@@ -334,7 +334,14 @@ export class Engine {
     if (!WRITES.has(method)) return this.dispatch(method, args)
     // (pages wait their turn too: a cancel heard meanwhile counts, so what had been given up by now is kept)
     if (method === 'pages.svg') args = [args[0], this.pagesGiven]
-    const run = this.writes.then(() => this.dispatch(method, args))
+    const run = this.writes.then(async () => {
+      // (a change of a slide may move the shape a comment is on, or take it away: where it was is known then)
+      const slides = /^(collab\.)?pptx\./.test(method) ? this.pptx?.comments : undefined
+      if (slides?.unsettled) await slides.settle()
+      const done = await this.dispatch(method, args)
+      await slides?.settle()
+      return done
+    })
     this.writes = run.catch(() => {})
     return run
   }
@@ -419,8 +426,12 @@ export class Engine {
       }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
-      case 'comments.list':
-        return this.comments().list()
+      case 'comments.list': {
+        const store = this.comments()
+        // (nothing to wait for: answered at once, a change made next is not later for it)
+        if (this.pptx?.comments.unsettled) await this.pptx.comments.settle()
+        return store.list().map((c) => store.said(c))
+      }
       case 'comments.set':
       case 'xlsx.comment': {
         const id = args[0] as string
@@ -429,7 +440,15 @@ export class Engine {
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
         if (method === 'xlsx.comment') return this.withHistory(this.xed().setComment(id, c, false, args[2] === true))
-        return this.comments().put(id, c, args[2] === true)
+        const store = this.comments()
+        const at = this.pptx && c?.at && 'slide' in c.at ? c.at : undefined
+        if (at?.on) this.pptx!.comments.seen({ ...at, on: at.on })
+        // (at once: what asks next whether the document changed sees it)
+        const prev = store.put(id, c, args[2] === true)
+        const was = prev && store.said(prev)
+        // (what the views are told of a comment on a shape is where that shape is)
+        if (this.pptx) await this.pptx.comments.settle(at?.on && at.slide)
+        return was
       }
       case 'save':
         return this.save(args[0] as 'docx' | undefined, args[1] as SaveMark | undefined).catch((e: unknown) => {
@@ -892,7 +911,7 @@ export class Engine {
   private comments(): CommentStore {
     const store = this.docx?.comments ?? this.xlsx?.comments ?? this.pptx?.comments
     if (!store) throw new Error('Document not opened')
-    store.onChange ??= (id, c) => this.emit('comment', { id, c })
+    store.onChange ??= (id, c) => this.emit('comment', { id, c: c && store.said(c) })
     return store
   }
 

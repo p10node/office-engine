@@ -4,7 +4,7 @@ import { linkedFrame } from './linked'
 import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
 import type { DocComment } from '../comments'
-import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
+import { readPptxComments, PptxComments, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { flowOf } from './direction'
@@ -21,7 +21,7 @@ import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
 import { boundsOf, diagramIn, unshadow } from './group-fx'
 import { spansOf, tableEdges, type StylePart } from './table-edges'
-import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
+import { DELETED_PART, deletedIds, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, readPlaces, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
@@ -51,7 +51,7 @@ const RPR_KIDS = ['ln', 'noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill
 const FILLS = new Set(['noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill'])
 const ALGN_OUT: Record<string, string> = dict({ left: 'l', center: 'ctr', right: 'r', justify: 'just' })
 
-function findShape(nodes: RChild[], sid: number): RNode | undefined {
+export function findShape(nodes: RChild[], sid: number): RNode | undefined {
   let found: RNode | undefined
   for (const n of nodes) {
     if (!isNode(n)) continue
@@ -571,10 +571,11 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.placeholders(slide)).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.corners(slide)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
+    pres.comments.gone = await readPlaces(pkg)
     return pres
   }
 
@@ -878,18 +879,29 @@ export class PptxPresentation {
 
   private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
   /**
-   * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
-   * slide is another, or has another layout: the comments ask at every save.
+   * Where the shapes of slide `slide` stand, by their ids (none where the slide or its layout cannot be read). Kept until
+   * the slide is another, or has another layout: the comments ask after every change.
    */
-  async placeholders(path: string): Promise<Map<number, Box>> {
-    const xml = await this.pkg.text(path)
-    const layout = relOfType(await this.pkg.rels(path), 'slideLayout')?.target
-    const had = this.places.get(path)
+  async corners(slide: string): Promise<Map<number, Box>> {
+    if (!this.pkg.has(slide)) return new Map()
+    const xml = await this.pkg.text(slide)
+    const layout = relOfType(await this.pkg.rels(slide), 'slideLayout')?.target
+    const had = this.places.get(slide)
     if (had?.xml === xml && had.layout === layout) return had.of
-    const read = async () => (await this.renderer(this.meta.slides.findIndex((s) => s.path === path), await this.part(path), new Date())).placeholders()
+    const read = async () => {
+      const part = await this.part(slide)
+      const r = await this.renderer(this.meta.slides.findIndex((s) => s.path === slide), part, new Date()).catch(() => undefined)
+      // (a layout that cannot be read: the places the slide itself says)
+      return r?.corners() ?? cornersOf(part.spTree, (el, xf) => ((raw) => raw && xf(raw))(readXfrm(path(el, 'spPr', 'xfrm'))))
+    }
     const of = read().catch(() => new Map<number, Box>())
-    this.places.set(path, { xml, layout, of })
+    this.places.set(slide, { xml, layout, of })
     return of
+  }
+
+  /** the ids no new shape of slide `path` gets: those of deleted shapes, and of the shapes its comments go with */
+  takenIds(path: string): number[] {
+    return [...deletedIds(this.deleted.get(path)), ...this.comments.tiedTo(path)]
   }
 
   /** see `SlideRenderer.placeOf` */
@@ -1391,7 +1403,7 @@ export class PptxPresentation {
     // a copy of the package: the presentation goes on as it was, and what it saves later is what a copy that never
     // saved does.
     const pkg = this.pkg.fork()
-    if (this.keepDeleted) writeDeleted(pkg, this.deleted)
+    if (this.keepDeleted) writeDeleted(pkg, this.deleted, this.comments.gone)
     else {
       for (const { path } of this.meta.slides) {
         if (!this.pkg.has(path)) continue
@@ -1401,8 +1413,7 @@ export class PptxPresentation {
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
     }
-    // (also when a shape a thread was anchored to moved from under it: the file would give the thread back elsewhere)
-    if (this.comments.dirty || (await staleAnchors(pkg, this.comments, this.meta.slides))) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides)
+    if (this.comments.dirty || (!this.keepDeleted && this.comments.gone.length)) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides, this.keepDeleted)
     return pkg.save(PPTX_MIME)
   }
 }
@@ -1413,6 +1424,34 @@ function clrMapOf(root: XEl, inherited: Record<string, string>): Record<string, 
 }
 
 type Xform = (b: Box) => Box
+
+/** the boxes on the slide of all shapes and groups of `tree`, by their ids; `placeOf`: that of what is no frame and no group */
+function cornersOf(tree: XEl | undefined, placeOf: (el: XEl, xf: Xform) => Box | undefined): Map<number, Box> {
+  const out = new Map<number, Box>()
+  const visit = (tree: XEl | undefined, xf: Xform) => {
+    for (const c of tree?.c ?? []) {
+      const id = Number(kid(c.c[0], 'cNvPr')?.a.id)
+      const own = c.n === 'graphicFrame' ? kid(c, 'xfrm') : c.n === 'grpSp' ? path(c, 'grpSpPr', 'xfrm') : undefined
+      const raw = readXfrm(own)
+      const box = raw ? xf(raw) : /^(sp|pic|cxnSp)$/.test(c.n) ? placeOf(c, xf) : undefined
+      if (box && !Number.isNaN(id) && !out.has(id)) out.set(id, box)
+      if (c.n === 'grpSp') visit(c, insideOf(own, xf) ?? xf)
+    }
+  }
+  visit(tree, identity)
+  return out
+}
+
+/** `xf` for what stands in a group whose transform is `x` (none: it says no frame) */
+function insideOf(x: XEl | undefined, xf: Xform): Xform | undefined {
+  const [ext, chOff, chExt] = [kid(x, 'ext'), kid(x, 'chOff'), kid(x, 'chExt')]
+  if (!kid(x, 'off') || !ext) return undefined
+  const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
+  const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
+  const frame = readXfrm(x)!
+  const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
+  return (b) => xf(throughGroup(b, frame, ch))
+}
 const identity: Xform = (b) => b
 
 /** a fill that does not turn with its shape */
@@ -1923,19 +1962,9 @@ class SlideRenderer {
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
   }
 
-  /** `placeOf` for every placeholder of the slide, in one pass */
-  placeholders(): Map<number, Box> {
-    const out = new Map<number, Box>()
-    const visit = (tree: XEl | undefined) => {
-      for (const c of tree?.c ?? []) {
-        const id = phOf(c) ? Number(kid(c.c[0], 'cNvPr')?.a.id) : NaN
-        const box = !Number.isNaN(id) && !out.has(id) && this.boxOf(this.inheritChain(c, this.slide).chain, ['spPr', 'xfrm'], identity)
-        if (box) out.set(id, box)
-        if (c.n === 'grpSp') visit(c)
-      }
-    }
-    visit(this.slide.spTree)
-    return out
+  /** `cornersOf` the slide: of a placeholder where its layout puts it */
+  corners(): Map<number, Box> {
+    return cornersOf(this.slide.spTree, (el, xf) => this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], xf))
   }
 
   /** the shape of the slide with the id `id`, one of a group too */
@@ -2503,19 +2532,12 @@ class SlideRenderer {
     const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
     const start = out.length
-    const off = kid(x, 'off')
-    const ext = kid(x, 'ext')
-    const chOff = kid(x, 'chOff')
-    const chExt = kid(x, 'chExt')
-    if (!off || !ext) {
+    const local = insideOf(x, xf)
+    if (!local) {
       this.walk(part, el, xf, out, skipPh, top, inAction, grp)
       return this.groupEffects(el, part, undefined, out, start)
     }
-    const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
-    const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
-    const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
-    const local: Xform = (b) => xf(throughGroup(b, frame, ch))
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)

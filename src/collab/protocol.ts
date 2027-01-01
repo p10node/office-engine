@@ -480,8 +480,12 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list); a
+ *   shape that grows to its text gets the size that takes after a format of the shape (operation `fit`, a part of the
+ *   step before it) and with a new width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every
+ *   copy keeps the shape and the way from its corner, and no new shape gets the id of a shape a comment goes with
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

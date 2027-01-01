@@ -1160,6 +1160,8 @@ async function pptxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       const e = await pickEl()
       if (!e) return `${a.fam}: no shape on slide ${slide}`
       await c.call('pptx.shapes', slide, [a.fam === 'line' ? { op: 'line', top: e.top, color: a.color as string, w: a.w as number } : { op: 'format', top: e.top, ...(a.how as { step: 1 }) }])
+      // (as the view does for a shape that grows to its text: some height)
+      if (a.fam === 'formatShape' && e.t === 'shape' && e.sid !== undefined) await c.call('pptx.shapes', slide, [{ op: 'fit', top: e.top, sizes: [[e.sid, { h: 20 + ((a.pick as number) % 180) }]] }])
       return `slide ${slide} shape ${e.top} ${a.fam} ${JSON.stringify(a.how ?? a.color)}`
     }
     case 'anchor': {
@@ -1189,8 +1191,15 @@ async function pptxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       return 'redo'
     case 'comment': {
       const path = c.info.pptx!.slides[slide].path
+      const m = await model()
+      // (every other one is made on a shape, and goes with it)
+      const e = Math.round(a.x as number) % 2 ? touchable(m)[0] : undefined
+      const on = e?.top === undefined ? undefined : { shape: e.top, x: a.x as number, y: 28 }
+      // (the place on the slide goes with it, as a view says it)
+      const from = on ? (m.groups?.[e!.top!] ?? e!.box) : undefined
+      const at = on && from ? { x: from.x + on.x, y: from.y + on.y, on } : { x: a.x as number, y: a.y as number }
       const cm: DocComment | null =
-        a.text === null ? null : { id: a.cid as string, author: { name: `u${rep.who}` }, time: '2026-01-01T00:00:00.000Z', text: a.text as string, at: { slide: path, x: a.x as number, y: a.y as number } }
+        a.text === null ? null : { id: a.cid as string, author: { name: `u${rep.who}` }, time: '2026-01-01T00:00:00.000Z', text: a.text as string, at: { slide: path, ...at } }
       await c.call('comments.set', a.cid as string, cm)
       return `comment ${a.cid} on slide ${slide} ${cm ? JSON.stringify(cm.text) : 'delete'}`
     }
