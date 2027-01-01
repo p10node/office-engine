@@ -519,7 +519,9 @@ export function setMerge(d: SheetData, range: Range, merge: boolean) {
   d.dirtyMerges = true
 }
 
+/** (as far as the sheet reaches, here and in `setRowHeight`: in a room others may have put in columns or rows before them) */
 export function setColWidth(d: SheetData, c0: number, c1: number, px: number) {
+  c1 = Math.min(c1, MAX_COL - 1)
   const w = Math.max(0, Math.round(px))
   const out: ColInfo[] = []
   const covered: [number, number][] = []
@@ -624,7 +626,8 @@ export function clearRowHeights(d: SheetData, rows: number[]) {
 }
 
 export function setRowHeight(d: SheetData, r0: number, r1: number, px: number) {
-  for (let r = r0; r <= r1; r++) {
+  const last = Math.min(r1, d.rowLimit - 1)
+  for (let r = r0; r <= last; r++) {
     const cur = d.rowAttrs.get(r)
     d.rowAttrs.set(r, px > 0 ? { ht: +(px * 0.75).toFixed(2), ...(cur?.x && { x: cur.x }), ...(d.zeroHeight && { shown: true as const }) } : { ...(cur ?? {}), hidden: true })
     d.dirtyRows.add(r)

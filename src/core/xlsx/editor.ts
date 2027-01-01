@@ -4203,6 +4203,7 @@ export class XlsxEditor {
     // could read a hidden formula and write over a locked cell. In a room every copy refuses it alike)
     if (d.protection && (given.locked !== undefined || given.hidden !== undefined)) throw new Error('This sheet is protected: what protection does to a cell cannot be changed. Unprotect the sheet (in Excel) to change it.')
     const ed = await this.styles()
+    range = onSheet(d, range)
     const wholeCols = range.r0 === 0 && range.r1 >= MAX_ROWS - 1
     const wholeRows = !wholeCols && range.c0 === 0 && range.c1 >= MAX_COL - 1
     const R = wholeCols || wholeRows ? this.used(d, range) : range
@@ -5888,7 +5889,8 @@ export class XlsxEditor {
       }
       case 'merge':
       case 'unmerge': {
-        const R = op.range
+        const R = onSheet(d, op.range)
+        if (R.r1 < R.r0 || R.c1 < R.c0) throw new Error('No cells to merge')
         let blocks: Range[] =
           op.op === 'unmerge' || !op.mode || op.mode === 'all'
             ? [R]
@@ -6002,14 +6004,15 @@ export class XlsxEditor {
           // (rows hidden because the file does not list them, shown to the last one there is: said of the sheet, or
           // each of its rows would be written)
           if (!op.hidden && d.zeroHeight && op.b >= d.rowLimit - 1 && op.a < d.rowLimit / 2) return d.showFrom(op.a)
-          for (let r = op.a; r <= op.b; r++) {
+          const last = Math.min(op.b, d.rowLimit - 1)
+          for (let r = op.a; r <= last; r++) {
             if (op.hidden) d.rowAttrs.set(r, { ...(d.rowAttrs.get(r) ?? {}), hidden: true })
             else d.showRow(r)
             d.dirtyRows.add(r)
           }
         })
       case 'hideCols':
-        return lay(() => hideCols(d, op.a, op.b, op.hidden))
+        return lay(() => hideCols(d, op.a, Math.min(op.b, MAX_COL - 1), op.hidden))
       case 'outline': {
         const rows = op.axis === 'rows'
         const size = rows ? d.rowLimit : MAX_COL
@@ -9224,6 +9227,8 @@ const rowsOf = (d: SheetData) => Math.max(MAX_ROWS, d.maxRow + 1)
 /** `range`, a whole column of it running to the last row of a sheet longer than Excel's */
 const toEnd = (d: SheetData, range: Range): Range => (wholeColumns(range) && d.maxRow >= MAX_ROWS ? { ...range, r1: d.maxRow } : range)
 const fillRange = (d: SheetData, range: Range): Range => ({ r0: Math.max(0, range.r0), c0: Math.max(0, range.c0), r1: Math.min(toEnd(d, range).r1, rowsOf(d) - 1), c1: Math.min(range.c1, MAX_COL - 1) })
+/** the cells of `range` on the sheet: in a room, rows or columns put in before them at the same moment may have pushed the last ones past its end */
+const onSheet = (d: SheetData, range: Range): Range => ({ r0: Math.max(0, range.r0), c0: Math.max(0, range.c0), r1: Math.min(range.r1, d.rowLimit - 1), c1: Math.min(range.c1, MAX_COL - 1) })
 
 /**
  * the cells a fill writes: all but those it copies from (the first row / column), or reads the series from (`src`);

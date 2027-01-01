@@ -283,6 +283,68 @@ describe('cells filled from a row or column deleted at the same moment', () => {
   })
 })
 
+describe('whole rows and cells to the end of the sheet, with a column or row put in or deleted at the same moment', () => {
+  const [COL, ROW] = [16383, 1048575]
+  const bold = (range: ReturnType<typeof R>): Act => (c) => c.call('xlsx.format', 0, range, { b: true })
+  /** the sheet as it is saved, the bold cells, rows and columns marked as such */
+  async function sheet(c: DocumentClient) {
+    const zip = await unzip(await c.call('save'))
+    const styles = zip.has('xl/styles.xml') ? await zip.text('xl/styles.xml') : ''
+    const fonts = [...styles.matchAll(/<font>.*?<\/font>/gs)].map(([f]) => f.includes('<b/>'))
+    const xfs = [...(/<cellXfs.*?<\/cellXfs>/s.exec(styles)?.[0] ?? '').matchAll(/<xf [^>]*fontId="(\d+)"/g)].map((m) => fonts[Number(m[1])])
+    return (await zip.text('xl/worksheets/sheet1.xml')).replace(/ (?:s|style)="(\d+)"/g, (_, i) => (xfs[Number(i)] ? ' bold' : ''))
+  }
+  /** what one person gets who does both, and a room that takes the second first; `then`: in the room alone */
+  async function both(acts: [Act, Act], then?: Act) {
+    const file = await book({ sheets: [{ name: 'One', rows: rows([['h', 'i', 'j', 'k'], [1, 2, 3, 4], [5, 6, 7, 8], [9]]) }] })
+    const client = await DocumentClient.open(file, { worker: false })
+    await client.call('xlsx.load', 0)
+    for (const act of acts) await act(client)
+    const one = await sheet(client)
+    client.destroy()
+    let xml = ''
+    await room(file, acts, [1, 0], async (c) => {
+      await then?.(c)
+      xml = await sheet(c)
+    }, 1)
+    if (!then) expect(xml).toBe(one)
+    return xml
+  }
+  test('whole rows formatted are formatted as rows, and Undo takes it back', async () => {
+    const two = { ...R('A2:A3'), c1: COL }
+    for (const act of [gone('deleteCols', 2), gone('deleteCols', 0), gone('insertCols', 1), gone('insertCols', 0, 2)]) {
+      const xml = await both([bold(two), act])
+      expect([...xml.matchAll(/<row r="(\d+)"[^>]* bold/g)].map((m) => m[1])).toEqual(['2', '3'])
+      expect(xml.match(/<c /g)!.length).toBeLessThan(20)
+      expect(await both([bold(two), act], (c) => c.call('xlsx.undo'))).not.toContain('bold')
+    }
+  })
+  test('whole rows cleared, filled, sorted or pasted lose nothing and bring nothing else', async () => {
+    const [two, all] = [{ ...R('A2:A3'), c1: COL }, { ...R('A1:A4'), c1: COL }]
+    for (const act of [gone('deleteCols', 2), gone('deleteCols', 0), gone('insertCols', 0, 2)]) {
+      for (const made of [op({ op: 'clear', range: two }), op({ op: 'sort', range: all, col: 1, desc: true }), op({ op: 'fill', range: two, dir: 'down' }), paste('A2:D3', 'A6', false), paste('A2:D3', 'A6', true)]) await both([made, act])
+    }
+  })
+  test('cells to the last column go on to the last one, and never into the next row', async () => {
+    const two = { ...R('C2:C2'), c1: COL }
+    const act = gone('insertCols', 1)
+    expect((await both([bold(two), act])).match(/<c r="A3"[^>]*>/)![0]).not.toContain('bold')
+    expect(await both([op({ op: 'merge', range: two }), act])).toContain('<mergeCell ref="D2:XFD2"/>')
+    expect(await both([op({ op: 'merge', range: { ...two, c0: 0 } }), act])).toContain('<mergeCell ref="A2:XFD2"/>')
+    expect(await both([op({ op: 'hideCols', a: 2, b: COL, hidden: true }), act])).toMatch(/<col min="4" max="16384"[^>]* hidden="1"/)
+    expect(await both([op({ op: 'colWidth', c0: 2, c1: COL, px: 40 }), act])).toMatch(/<col min="4" max="16384"/)
+  })
+  test('cells to the last row go on to the last one: the workbook can be saved', async () => {
+    const end = { r0: ROW - 3, c0: 1, r1: ROW, c1: 1 }
+    const act = gone('insertRows', 1)
+    const last = (xml: string) => Math.max(...[...xml.matchAll(/<row r="(\d+)"/g)].map((m) => Number(m[1])))
+    expect(last(await both([bold(end), act]))).toBe(ROW + 1)
+    expect(await both([op({ op: 'merge', range: end }), act])).toContain(`<mergeCell ref="B${ROW - 1}:B${ROW + 1}"/>`)
+    expect(last(await both([op({ op: 'hideRows', a: end.r0, b: ROW, hidden: true }), act]))).toBe(ROW + 1)
+    expect(last(await both([op({ op: 'rowHeight', r0: end.r0, r1: ROW, px: 40 }), act]))).toBe(ROW + 1)
+  })
+})
+
 test('random rooms: cells pasted, rows and columns deleted at the same moment', async () => {
   const first = Number(process.env.LINE_FIRST ?? 1)
   const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]

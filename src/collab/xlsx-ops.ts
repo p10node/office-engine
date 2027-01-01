@@ -234,7 +234,8 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'unmerge':
     case 'link':
     case 'validate': {
-      const range = shiftRange(op.range, axis, at, n)
+      // (a merged cell and a rule of whole rows go as those the sheet has: a column less for each one deleted)
+      const range = shiftRange(op.range, axis, at, n, op.op === 'clear' || op.op === 'link')
       if (!range) return null
       return op.op === 'clear' && op.cut ? { ...op, range, cut: shiftRange(op.cut, axis, at, n) ?? range } : { ...op, range }
     }
