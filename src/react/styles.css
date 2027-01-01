@@ -595,10 +595,12 @@
   padding: 0;
 }
 /* a cell in a row of exact height: what is over it is cut (and not scrolled to by the caret) */
-.de-cut, .de-turn[style] { overflow: hidden; overflow: clip; }
+.de-cut, .de-turn[style]:not([data-wraps]), .de-turn[data-wraps='cut'] { overflow: hidden; overflow: clip; }
 /* text turned a quarter: as long as its cell is high, or as its longest paragraph up to 450 pt (as in the PDF, see TURNED) */
 .de-turn { display: flex; flex-direction: column; width: 100%; height: max-content; min-height: 100%; max-height: 450pt; }
-.de-turn[style] { min-height: 0; max-height: none; }
+.de-turn[style]:not([data-wraps]) { min-height: 0; max-height: none; }
+/* (in rows that say their height: as long as the cell comes to without it) */
+.de-turn[data-wraps] { height: 0; max-height: none; }
 /* (what goes past the text at its sides, a box around it, is cut by the cell and not by the text) */
 .de-tbl td > div.de-cut { margin-inline: -4px; padding-inline: 4px; }
 /* the sides emphasis marks stand on: `over` alone says nothing of turned text */

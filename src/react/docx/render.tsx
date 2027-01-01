@@ -10,7 +10,7 @@ import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
 import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
-import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
+import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -41,7 +41,7 @@ import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
 import { drawnKey } from './walk'
 import { highlight, languageOf, type Token } from '../../core/syntax'
-import { sizeObserver } from '../common/dom'
+import { sizeObserver, winOf } from '../common/dom'
 
 export interface RenderCtx {
   client: DocumentClient
@@ -64,6 +64,8 @@ export interface RenderCtx {
   repeat?: boolean
   /** in a table cell */
   cell?: boolean
+  /** in a cell whose text is turned: what is above a line there is at its side on the page */
+  turned?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
   inHeading?: boolean
   /** a header or footer: it is on every page, its headings are none of the document's */
@@ -423,6 +425,14 @@ function paraCss(ps: ParaStyle, { above, below }: Space, flow?: boolean): CSSPro
   return css
 }
 
+/** the space and the indents of a paragraph whose text is turned: by its lines, not by the page (a box of borders is not) */
+function byLines(css: CSSProperties, bidi: boolean | undefined): CSSProperties {
+  const { paddingTop, paddingBottom, paddingLeft, paddingRight, marginLeft, marginRight, ...rest } = css
+  const [start, end] = bidi ? [paddingRight, paddingLeft] : [paddingLeft, paddingRight]
+  const [outStart, outEnd] = bidi ? [marginRight, marginLeft] : [marginLeft, marginRight]
+  return { ...rest, paddingBlockStart: paddingTop, paddingBlockEnd: paddingBottom, paddingInlineStart: start, paddingInlineEnd: end, marginInlineStart: outStart, marginInlineEnd: outEnd }
+}
+
 /**
  * The box of a paragraph's borders and its shading: drawn under the text by its `::before`, whose place and lines these
  * are (`.de-boxed`). It stands inside the space before and after the paragraph and between its indents, the lines out
@@ -563,6 +573,78 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
       {x.beside.after && <Beside ctx={ctx} d={x.beside.after} />}
     </>
   )
+}
+
+const px = (v: string) => parseFloat(v) || 0
+
+/**
+ * Gives turned texts that have not the room for their lines the height they need (as `turned` of the PDF): the shortest
+ * lines that all stand in the cell, or that take no more room than lines as long as can be. Those of a table together,
+ * out of the table while lengths are tried: it is laid out once for all of them, not for each.
+ */
+function fitTurned(els: HTMLElement[]) {
+  for (const el of els) el.style.height = ''
+  const at = els.map((el) => {
+    const { width, height } = getComputedStyle(el)
+    // (`z`: what the page is zoomed by)
+    return { el, room: px(width), lo: px(height), hi: TURNED, z: el.getBoundingClientRect().width / (px(width) || 1) || 1 }
+  })
+  /** how wide the lines are, one beside the other */
+  const wide = ({ el, z }: (typeof at)[number]) => [...el.children].reduce((a, x) => {
+    const s = getComputedStyle(x)
+    return a + x.getBoundingClientRect().width / z + px(s.marginLeft) + px(s.marginRight)
+  }, 0)
+  const low = at.filter((x) => x.room && x.lo < x.hi && wide(x) > x.room + 0.5)
+  if (!low.length) return
+  for (const { el, room, hi } of low) Object.assign(el.style, { position: 'absolute', width: `${room}px`, minHeight: '0', height: `${hi}px` })
+  const most = low.map((x) => Math.max(x.room, wide(x)) + 0.5)
+  while (low.some((x) => x.hi - x.lo > 0.5)) {
+    const mid = low.map((x) => (x.lo + x.hi) / 2)
+    low.forEach((x, i) => (x.el.style.height = `${mid[i]}px`))
+    const over = low.map((x, i) => wide(x) > most[i])
+    low.forEach((x, i) => (x[over[i] ? 'lo' : 'hi'] = mid[i]))
+  }
+  for (const { el, hi } of low) Object.assign(el.style, { position: '', width: '', minHeight: '', height: `${hi}px` })
+}
+
+/** Turned text in rows that say their height: wrapped at the height they come to (see `.de-turn[data-wraps]`), or `fitTurned`, unless the last of these rows is of exact height (`cut`). */
+function TurnedText({ turn, va, cut, measuring, children }: { turn: 'lr' | 'rl'; va?: string; cut: boolean; measuring: boolean; children: ReactNode }) {
+  const host = useRef<HTMLDivElement>(null)
+  useIsoLayoutEffect(() => {
+    const el = host.current
+    let table = el?.closest('table')
+    for (let up = table; up; up = up.parentElement?.closest('table')) table = up
+    const all = [...(table?.querySelectorAll<HTMLElement>('.de-turn[data-wraps]') ?? [])]
+    // (the first of a table sees to all of them, also to those of tables in its cells)
+    if (!el || all[0] !== el) return
+    const own = new Map<Element, HTMLElement[]>()
+    for (const x of all) own.set(x.closest('table')!, [...(own.get(x.closest('table')!) ?? []), x])
+    /** how many tables `x` is in */
+    const depth = (x: Element | null | undefined): number => (x ? 1 + depth(x.parentElement?.closest('table')) : 0)
+    // (a table in a cell first: the cells beside it are as high as that)
+    const tables = [...own].sort(([a], [b]) => depth(b) - depth(a)).map(([, els]) => els)
+    const fit = () => tables.forEach((els) => fitTurned(els.filter((x) => x.dataset.wraps !== 'cut')))
+    fit()
+    if (measuring || typeof ResizeObserver === 'undefined') return
+    const seen = all.flatMap((x) => [x, ...x.children])
+    const sizes = () => seen.map((x) => { const s = getComputedStyle(x); return `${s.width} ${s.height}` }).join()
+    // (a font that comes late, a column made wider. Not while the sizes are told: that would be a loop)
+    let was = sizes(), frame = 0
+    const again = () => {
+      frame = 0
+      fit()
+      was = sizes()
+    }
+    const watch = sizeObserver(el, () => {
+      if (!frame && sizes() !== was) frame = winOf(el).requestAnimationFrame(again)
+    })
+    for (const x of seen) watch.observe(x)
+    return () => {
+      watch.disconnect()
+      if (frame) winOf(el).cancelAnimationFrame(frame)
+    }
+  })
+  return <div ref={host} className={`de-turn de-turn-${turn}`} data-va={va} data-wraps={cut ? 'cut' : ''}>{children}</div>
 }
 
 /**
@@ -1199,7 +1281,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const floats = p.runs.filter((x) => lifted(x, ctx))
   const onlyFloats = floats.length > 0 && floats.length === p.runs.length
   const visible = p.runs.length > 0 && !onlyFloats
-  const style = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
+  let style: CSSProperties = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) Object.assign(style, { fontFamily: p.markFont, '--docx-ratio': lineRatio(p.markFont) })
@@ -1251,6 +1333,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const tabbed = !!ctx.flow && boxed === undefined && -(p.ps.indFirst ?? 0) <= ((p.ps.bidi ? p.ps.indR : p.ps.indL) ?? 0) && p.runs.some((x) => x.t === 'text' && x.text.includes('\t'))
   const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
   if (round?.textIndent) style.textIndent = round.textIndent
+  if (ctx.turned && boxed === undefined && !cap) style = byLines(style, p.ps.bidi)
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
@@ -1498,7 +1581,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
           // (turned text: its floats stay in the line)
-          ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
+          ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined, turned: true } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
           frame={frameOf(blocks, i)}
@@ -1562,7 +1645,10 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
         padding: `${goesOn ? 0 : look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
-      {!rest && (c.turn || exact !== undefined) ? (
+      {/* (in a table that is turned itself the height of a row is no height on the page: as in a row without one) */}
+      {!rest && c.turn && exact === undefined && !ctx.flow && !ctx.turned && wrapsTurned(under.filter((r) => !isHidden(r))) ? (
+        <TurnedText turn={c.turn} va={c.vAlign} cut={!!under.filter((r) => !isHidden(r)).at(-1)?.exact} measuring={ctx.measuring}>{shown}</TurnedText>
+      ) : !rest && (c.turn || exact !== undefined) ? (
         <div className={c.turn ? `de-turn de-turn-${c.turn}` : 'de-cut'} data-va={c.turn && c.vAlign} style={exact === undefined ? undefined : { [c.turn ? 'height' : 'maxHeight']: `${Math.max(0, exact)}pt` }}>
           {shown}
         </div>

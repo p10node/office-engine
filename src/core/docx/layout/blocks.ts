@@ -10,7 +10,7 @@ import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Ta
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
-import { CHANGED_FILL, shownIn } from '../spec'
+import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../spec'
 import { columnWidths } from '../table-fit'
 import { shownCell, tableFrame, tableLeft, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
@@ -543,28 +543,28 @@ function cssBorder(v: string | undefined): Border | undefined {
   return parseLine(v)
 }
 
-/** how long the lines of turned text get in a row that says no height, or less (px): the page of the view has the same (`.de-turn`) */
-export const TURNED = 450 * PX
-
 /**
- * The content of a cell whose text is turned: laid out in lines `room` px long, or as long as its longest paragraph
- * takes where `grow` (no longer than `TURNED`), then turned to stand in `width` px. It is not cut between pages.
+ * The content of a cell whose text is turned: laid out in lines `room` px long, or longer (no longer than `TURNED`):
+ * where `grow` is `all` as long as its longest paragraph takes, where it is `fit` as long as its lines need to stand
+ * beside one another in `width` px. Then it is turned. It is not cut between pages.
  */
-async function turned(env: Env, cell: TableCell, blocks: Block[], width: number, room: number, grow: boolean, f: FieldValues, depth: number): Promise<Stack> {
+async function turned(env: Env, cell: TableCell, blocks: Block[], width: number, room: number, grow: 'all' | 'fit' | undefined, f: FieldValues, depth: number): Promise<Stack> {
   // (turned text: its floats are placed as before, not by a cell that lies on its side)
   const at = (l: number) => stack(over(inCell(env, l), cell.shd), blocks, l, f, depth, 0, false)
   let len = Math.max(1, room)
   let s = await at(len)
-  if (grow && len < TURNED) {
+  if (grow && len < TURNED && (grow === 'all' || s.h > width + 0.01)) {
     const least = await at(TURNED)
-    // (by halving: the shortest lines that take no more of them than the longest do)
-    if (least.h < s.h - 0.01) {
+    /** what its lines may take beside one another */
+    const most = grow === 'fit' ? Math.max(width, least.h) : least.h
+    // (by halving: the shortest lines that take no more of them than that)
+    if (most < s.h - 0.01) {
       let lo = len
       ;[s, len] = [least, TURNED]
       while (len - lo > 0.5) {
         const mid = (lo + len) / 2
         const m = await at(mid)
-        if (m.h > least.h + 0.01) lo = mid
+        if (m.h > most + 0.01) lo = mid
         else [s, len] = [m, mid]
       }
     }
@@ -672,8 +672,12 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const inner = Math.max(1, cw - pad[1] - pad[3])
       const shown = shownIn(t.rows, ri, cell)
       const said = (row.h ?? 0) * PX - (out ? pad[0] - out[0] + pad[2] - out[2] : pad[0] + pad[2])
+      const exact = row.exact && rspan === 1 && said > 0
       const content = cell.turn
-        ? await turned(env, cell, shown, inner, rspan > 1 ? 0 : said, !(row.exact && rspan === 1 && said > 0), f, depth)
+        ? // (wrapped at the height of its rows: laid out below, when that is known)
+          !exact && wrapsTurned(t.rows.slice(ri, ri + rspan))
+          ? { ...(await stack(env, [], inner, f, depth)), h: 0 }
+          : await turned(env, cell, shown, inner, rspan > 1 ? 0 : said, exact ? undefined : 'all', f, depth)
         : await stack(over(inCell(env, inner), cell.shd), shown, inner, f, depth, 0, true, exactly(t, ri, rspan, said))
       const tc = cell.tc ?? row.tc
       cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
@@ -687,24 +691,23 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     h = row.exact && want > 0 ? want : Math.max(h, want)
     rows.push({ h, line: lines[ri], cells, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
   }
-  // merged cells: the last row they cover grows for what they hold
-  for (let ri = 0; ri < rows.length; ri++) {
-    for (const c of rows[ri].cells) {
-      const span = Math.min(Math.max(1, c.cell.rowSpan), rows.length - ri)
-      if (span <= 1) continue
-      let h = 0
-      for (let k = ri; k < ri + span; k++) h += rows[k].h
-      const need = c.content.h + c.pad[0] + c.pad[2]
-      if (need > h && !t.rows[ri + span - 1].exact) rows[ri + span - 1].h += need - h
-    }
-  }
+  /** how high the rows of a cell are, without the room around its text */
+  const inside = (c: CellBox) => rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
+  const turn = (c: CellBox, grow?: 'fit') => turned(env, c.cell, shownIn(t.rows, c.ri, c.cell), Math.max(1, c.w - c.pad[1] - c.pad[3]), inside(c), grow, f, depth)
+  // (cells of one row first: what the merged ones need more goes to the last row they cover)
+  for (const merged of [false, true])
+    for (const r of rows)
+      for (const c of r.cells) {
+        const end = Math.min(c.ri + Math.max(1, c.cell.rowSpan), rows.length)
+        if (c.cell.rowSpan > 1 !== merged) continue
+        // (text wrapped at the height of its rows; where it has not the room, its rows grow)
+        if (c.cell.turn && wrapsTurned(t.rows.slice(c.ri, end))) c.content = await turn(c, t.rows[end - 1].exact ? undefined : 'fit')
+        else if (!merged) continue
+        const more = c.content.h - inside(c)
+        if (more > 0 && !t.rows[end - 1].exact) rows[end - 1].h += more
+      }
   // (turned text is as long as its cell is high: its paragraphs stand at the top, in the middle or at the bottom of that)
-  for (const r of rows)
-    for (const c of r.cells) {
-      if (!c.cell.turn) continue
-      const high = rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
-      if (high > c.content.h + 0.01) c.content = await turned(env, c.cell, shownIn(t.rows, c.ri, c.cell), Math.max(1, c.w - c.pad[1] - c.pad[3]), high, false, f, depth)
-    }
+  for (const r of rows) for (const c of r.cells) if (c.cell.turn && inside(c) > c.content.h + 0.01) c.content = await turn(c)
   let head = headerRows(rows)
   // (a table of header rows only has none to repeat: it is split like any other, as in the view)
   if (head === rows.length) head = 0

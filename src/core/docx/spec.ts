@@ -75,6 +75,15 @@ export function goneWith(rows: { tc?: TrackMark | null }[], ri: number, c: { tc?
   return rows.slice(ri, ri + Math.max(1, c.rowSpan)).every((r) => r.tc?.k === 'del') ? rows[ri].tc! : undefined
 }
 
+/** how long the lines of turned text get where its rows do not say how long (px): the page of the view has the same (`.de-turn`) */
+export const TURNED = 600
+
+/**
+ * Whether the turned text of a cell is wrapped at the height of its rows, as Word does where each of them gives one. In
+ * a row that gives none it is as long as it needs (`TURNED`): there the height comes from what is in it.
+ */
+export const wrapsTurned = (rows: TableRow[]): boolean => rows.length > 0 && rows.every((r) => !!r.h)
+
 /** what cell `c`, which starts in row `ri` of `rows`, holds as it is shown: a table in a cell that is deleted is not edited, and is deleted with it */
 export function shownIn(rows: TableRow[], ri: number, c: TableCell): Block[] {
   const tc = goneWith(rows, ri, c)
