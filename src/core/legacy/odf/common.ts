@@ -451,7 +451,7 @@ export class OdfPackage {
    * package (ODF 1.3 part 2, 3.7): `../plan.odt` is a file next to the document.
    */
   target(href: string): string {
-    return this.flat ? href : href.replace(/^\.\.\//, '') || './'
+    return this.flat ? href : href.replace(/^\.\.\//, '')
   }
 
   /** the text of content.xml and styles.xml with their elements' places in it (a package opened to be saved, see `open`) */

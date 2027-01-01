@@ -791,7 +791,11 @@ class OdsConverter {
           const r = rangeOnSheet(t)
           const loc = r?.sheet !== undefined ? `${quoteSheet(this.sheetOf(r.sheet))}!${r.range}` : this.names.has(t) ? `${quoteSheet(this.sheetOf(t))}!A1` : t
           links += `<hyperlink ref="${l.ref}" location="${escAttr(loc)}" display="${escAttr(t)}"/>`
-        } else if (l.target.length < 2080) links += `<hyperlink ref="${l.ref}" r:id="${part.rel('hyperlink', l.target.replace(/ /g, '%20'), true)}"/>`
+        } else if (l.target.length < 2080) {
+          // (the folder of the file itself has no name of its own from there)
+          const target = this.pkg.target(l.target).replace(/ /g, '%20') || './'
+          links += `<hyperlink ref="${l.ref}" r:id="${part.rel('hyperlink', target, true)}"/>`
+        }
       }
       let drawing = ''
       if (s.notes.length) {

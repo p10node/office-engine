@@ -57,9 +57,13 @@ async function ods(body: string, opts: { auto?: string; styles?: string; setting
   return new Uint8Array(await (await writeZip(files)).arrayBuffer())
 }
 
-/** the parts of the XLSX an .ods converts to */
+/** a flat .fods around spreadsheet content */
+const fods = (body: string) =>
+  new TextEncoder().encode(`<office:document ${NS} office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>${body}</office:spreadsheet></office:body></office:document>`)
+
+/** the parts of the XLSX an .ods or a .fods converts to */
 async function converted(bytes: Uint8Array) {
-  const conv = await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>]))))
+  const conv = bytes[0] === 0x3c ? await convertFlatOdf(bytes) : await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>]))))
   const zip = await ZipArchive.open(new BlobSource(conv!.file))
   return (path: string) => zip.text(path)
 }
@@ -437,6 +441,15 @@ describe('ods → xlsx: tables', () => {
     const part = await converted(bytes)
     expect(await part('xl/worksheets/sheet1.xml')).toContain('<hyperlink ref="A1" location="Two!B2" display="Two.B2"/>')
     expect(await part('xl/drawings/vmlDrawing1.vml')).toContain('visibility:visible')
+  })
+
+  test('a link to a file beside the spreadsheet is one to a file beside the workbook', async () => {
+    const hrefs = ['../report.pdf', '../docs/plan%20a.odt', '../../other/my file.ods', '../', 'https://example.org/../a']
+    const body = `<table:table table:name="S">${hrefs.map((x) => `<table:table-row>${cellXml('office:value-type="string"', `<text:a xlink:type="simple" xlink:href="${x}">x</text:a>`)}</table:table-row>`).join('')}</table:table>`
+    const targets = async (bytes: Uint8Array) => [...(await (await converted(bytes))('xl/worksheets/_rels/sheet1.xml.rels')).matchAll(/ Target="([^"]*)"/g)].map((m) => m[1])
+    // an address in a package counts from inside it, one in a flat file from the folder
+    expect(await targets(await ods(body))).toEqual(['report.pdf', 'docs/plan%20a.odt', '../other/my%20file.ods', './', 'https://example.org/../a'])
+    expect(await targets(fods(body))).toEqual(['../report.pdf', '../docs/plan%20a.odt', '../../other/my%20file.ods', '../', 'https://example.org/../a'])
   })
 
   test('password-protected packages are refused with a clear error', async () => {
@@ -904,11 +917,8 @@ describe('formulas that read another file (.ods)', () => {
     const target = async (source: string, flat = false, name = 'prices.ods') => {
       const read = formula('[FILE$Prices.A1]', num(1), '1').replace('prices.ods', name.replace('&apos;', '&apos;&apos;'))
       const body = order(rowXml(read)) + kept('Prices', rowXml(number(1)), source).replace('prices.ods&apos;', `${name}&apos;`)
-      const bytes = flat
-        ? new TextEncoder().encode(`<office:document ${NS} office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>${body}</office:spreadsheet></office:body></office:document>`)
-        : await ods(body)
-      const { file } = flat ? await convertFlatOdf(bytes) : (await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>])))))!
-      return / Target="([^"]*)"/.exec(await (await ZipArchive.open(new BlobSource(file))).text('xl/externalLinks/_rels/externalLink1.xml.rels'))![1]
+      const part = await converted(flat ? fods(body) : await ods(body))
+      return / Target="([^"]*)"/.exec(await part('xl/externalLinks/_rels/externalLink1.xml.rels'))![1]
     }
     expect(await target(source('../../my prices.ods'))).toBe('../my%20prices.ods')
     expect(await target(source('../prices.ods'), true)).toBe('../prices.ods')
