@@ -156,6 +156,18 @@ describe('where a save puts things (#575)', () => {
     test(name, async () => void expect(await saved(src, change)).toBe(want))
   }
 
+  test('an edit beside a numbered list leaves its items, where they are not right in the list', async () => {
+    for (const list of [
+      // (the table has no end: to a browser, what follows is in its cell, and in the first item with it)
+      '<ol><li>one<table><tr><td>x</td></tr></li><li>two</li><li>three</li></ol>',
+      '<ol>\n<li>one<table>x\n<li>two\n<li>three\n</ol>',
+      '<ol><div><li>one</li><li>two</li></div></ol>',
+    ]) {
+      const src = `<p>top</p>\n${list}\n<p>end</p>\n`
+      expect(await saved(src, type('top', 'X'))).toBe(src.replace('top', 'topX'))
+    }
+  })
+
   test('text before and behind a paragraph that is deleted does not run together', async () => {
     const gone: Change = (bs) => void bs.splice(find(bs, 'gone'), 1)
     expect(await saved('<div>one<p>gone</p>two</div>\n', gone)).toBe('<div>one<p>two</p></div>\n')

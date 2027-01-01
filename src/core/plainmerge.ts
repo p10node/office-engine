@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, RunSet, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { backOf, element, isBlock, lookIn, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { backOf, element, isBlock, lookIn, numberIn, sourceChars, styleOf, VOID, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -411,6 +411,9 @@ const endOf = (n: LNode) => (n.nodeType === 3 ? (n as LText).segs[(n as LText).s
 
 /** elements that are a paragraph themselves when they hold one and nothing else; in any other it is text in a box */
 const OWNS = /^(?:P|H[1-6]|PRE|DIV|LI|DT|DD)$/
+const CELL = /^T[DH]$/
+/** the cells of a row */
+const cellsOf = (row: LElement) => row.childNodes.filter((k): k is LElement => CELL.test((k as LElement).tagName))
 
 function readFile(src: string, away = false): File {
   const from = new Map<Inline, LNode>()
@@ -459,11 +462,14 @@ function readFile(src: string, away = false): File {
       let el = p.el ?? root
       if (nodes.length) {
         el = nodes[0].parent!
-        while (el.parent && el !== box.el && !isBlock(el) && !blocky.has(el)) el = el.parent
+        // (a line of a table in a cell, which is read as lines: what is written for it goes into the cell it is in)
+        while (el.parent && el !== box.el && !isBlock(el) && !blocky.has(el) && !(CELL.test(el.tagName) && tableOf(el))) el = el.parent
         // (its line may go on behind the element it began in, where that holds a block too: `<a><div>…</div>text</a> more`)
         const last = nodes[nodes.length - 1]
         while (el.parent && el !== box.el && !within(last.parent, el)) el = el.parent
       } else if (p.atom) el = p.el!
+      // (the empty line of a row of one: the cell its `<br>` is in, or the block that ends it)
+      else if (el.tagName === 'TR' && tableOf(el)) el = cellsOf(el).find((x) => (p.br ? within(p.br as LElement, x) : blocky.has(x))) ?? cellsOf(el)[0] ?? el
       // (a line made by a `<br>` alone, in an element that holds no block: the box around it)
       else if (p.br) while (el.parent && el !== box.el && el !== body && !isBlock(el) && !blocky.has(el)) el = el.parent
       const unit = fileUnit(units[i], page)
@@ -662,9 +668,9 @@ const escAttr = (s: string) => escText(s).replace(/"/g, '&quot;')
 class Writer {
   constructor(readonly file: File) {}
 
-  /** the start tag of an element of the file, or of one made here */
+  /** the start tag of an element of the file (a row has none where its cells are in none), or of one made here */
   tag(el: LElement): string {
-    return el.from < 0 ? this.made.get(el)! : this.file.src.slice(el.from, el.inner)
+    return el.from < 0 ? this.made.get(el)! : this.file.src.slice(el.from, el.inner) || `<${this.name(el.tagName.toLowerCase())}>`
   }
   /** elements made here, and their start tags */
   private made = new Map<LElement, string>()
@@ -1348,6 +1354,12 @@ const listsOf = (item: LElement): LElement[] => {
   return out
 }
 const listKind = (list: LElement) => (list.tagName === 'OL' ? 2 : 1)
+/** the table a row, or a cell, is in */
+const tableOf = (el: LElement): LElement | undefined => {
+  let a: LElement | undefined = el
+  while (a && a.tagName !== 'TABLE') a = a.parent
+  return a
+}
 
 /** the edits of the source that make the file read as the document */
 class Edits {
@@ -1647,11 +1659,7 @@ class Edits {
     const apart = (from: number, to: number, at: Place) => (at === inside ? items.slice(from, to) : put(group.slice(from, to), at))
     const itemEnd = (el: LElement) => this.trimmed(el.to)
     /** the table a paragraph is a row of (one inside a cell, read as lines): nothing is put among its rows */
-    const around = (el: LElement) => {
-      if (!/^(?:TR|TBODY|THEAD|TFOOT)$/.test(el.tagName)) return undefined
-      while (el.tagName !== 'TABLE' && el.parent) el = el.parent
-      return el
-    }
+    const around = (el: LElement) => (/^(?:TR|TBODY|THEAD|TFOOT)$/.test(el.tagName) ? tableOf(el) : undefined)
     const endOfPara = (f: FilePara) => {
       const table = around(f.el)
       return table ? this.trimmed(table.to) : f.own ? this.trimmed(f.el.to) : f.ce
@@ -1808,7 +1816,8 @@ class Edits {
     const members = new Map<LElement, number[]>()
     paras.forEach((f, i) => {
       const list = f.item?.parent
-      if (!list) return
+      // (an item may stand in something else: in another item, where a table in that one has no end, or in a `<div>`)
+      if (!list || !/^[OU]L$/.test(list.tagName)) return
       let m = members.get(list)
       if (!m) members.set(list, (m = []))
       m.push(i)
@@ -1866,14 +1875,16 @@ class Edits {
         : ['', '']
       const part = f.enter.length || f.exit.length ? f : undefined
       let inner = this.content(j, f.el, f.ce, box ? undefined : part)
-      // (a paragraph whose text is all deleted stays as an empty line, whatever it stands in; a cell that holds no other
-      // is one without a `<br>`)
-      const alone = paras.length === 1 && /^T[DH]$/.test(f.el.tagName)
-      if (!doc[j].unit.chars.length && f.unit.chars.length && !f.atom && !alone && showsNothing(inner)) inner = inner.replace(/\s*$/, (end) => `<${w.name('br')}>${end}`)
+      // (a paragraph whose text is all deleted stays as an empty line, whatever it stands in, in the last cell of a row
+      // that is one line; a cell that holds no other is one without a `<br>`)
+      const alone = paras.length === 1 && CELL.test(f.el.tagName)
+      if (!doc[j].unit.chars.length && f.unit.chars.length && !f.atom && !alone && showsNothing(inner)) inner = inner.replace(/(?:<\/t[dh]\s*>)?\s*$/i, (end) => `<${w.name('br')}>${end}`)
       if (box && part) {
         const [end, begin] = w.apart(part)
         inner = end + box + inner + unbox + begin
       }
+      // (a row of a table in a cell, without a cell: a browser has no text in one, and shows it before the table)
+      if (f.el.tagName === 'TR' && inner.trim() && tableOf(f.el) && !cellsOf(f.el).length) inner = `<${w.name('td')}>${inner}</${w.name('td')}>`
       if (inner !== this.src.slice(f.cs, f.ce)) this.put(f.cs, f.ce, inner)
       if (gone) return
       if (moved && whole) {
@@ -2060,6 +2071,104 @@ function words(u: Unit): string {
   return s.length <= 32 ? s : s.slice(0, 32) + '…'
 }
 
+// ---------------------------------------------------------------- tables out of order
+
+/** whether the file does not say where the element ends. `away`: where the file ends is not where the page does (see `mergeSource`) */
+const unended = (el: LElement, { src }: File, away: boolean) => el.to === el.innerEnd && !VOID.has(el.tagName) && !(away && el.to === src.length)
+
+/** of a table: what the page shows before it, though it stands in it (in none of its cells), and what is before that */
+interface Loose {
+  parts: LNode[]
+  prev?: LNode
+}
+
+/** the tables whose source is not in the order of the page (see `put` in html.ts), and those the file does not end */
+function looseTables(file: File, away: boolean): Map<LElement, Loose> {
+  const out = new Map<LElement, Loose>()
+  const todo = [file.root]
+  while (todo.length) {
+    const kids = todo.pop()!.childNodes as LNode[]
+    kids.forEach((k, i) => {
+      if (k.nodeType !== 1) return
+      const el = k as LElement
+      todo.push(el)
+      if (el.tagName !== 'TABLE') return
+      let n = i
+      while (n && endOf(kids[n - 1]) > el.from) n--
+      if (n < i || unended(el, file, away)) out.set(el, { parts: kids.slice(n, i), prev: kids[n - 1] })
+    })
+  }
+  return out
+}
+
+/** those of `tables` that the edits come to */
+function reached(src: string, tables: Map<LElement, Loose>, splices: Splice[]): Map<LElement, Loose> {
+  const order = tables.size ? [...splices].sort((a, b) => a.from - b.from) : []
+  // (where the furthest of the first ones ends)
+  let end = -1
+  const ends = order.map((x) => (end = Math.max(end, x.to)))
+  return new Map([...tables].filter(([el, { parts }]) => {
+    const n = atLeast(order.length, (k) => order[k].from > el.to)
+    if (!n) return false
+    if (parts.length) return ends[n - 1] >= el.from
+    // (one in order, but not ended: what is put behind it, or taken out there, would be of it)
+    let at = el.to
+    while (' \t\r\n'.includes(src[at - 1])) at--
+    return order[n - 1].from >= at
+  }))
+}
+
+/**
+ * The source with these tables in the order of the page, and ended: the edits change stretches of it, which have to
+ * follow each other as what they show does.
+ */
+function ordered(file: File, tables: Map<LElement, Loose>, away: boolean): string {
+  const { src } = file
+  const w = new Writer(file)
+  type Out = (string | Out)[]
+  const flat = (o: Out): string => o.map((x) => (typeof x === 'string' ? x : flat(x))).join('')
+  const all: Out = []
+  let out = all
+  /** the places where something begins or ends */
+  const cuts: { at: number; from: number; ends: boolean; then: () => void }[] = []
+  const ended = new Set<LElement>()
+  /** writes the end tags that the node, and what it ends with, does not have */
+  const end = (n: LNode | undefined, away = false) => {
+    for (; n?.nodeType === 1 && unended(n as LElement, file, away); n = n.childNodes[n.childNodes.length - 1] as LNode) {
+      const el = n as LElement
+      // (a row without a start tag needs no end)
+      if (!ended.has(el) && el.inner > el.from) cuts.push({ at: el.to, from: el.from, ends: true, then: () => void out.push(`</${w.name(el.tagName.toLowerCase())}>`) })
+      ended.add(el)
+    }
+  }
+  for (const [table, { parts, prev }] of tables) {
+    const before: Out = []
+    cuts.push({ at: table.from, from: table.from, ends: false, then: () => void out.push(before) })
+    end(table, away)
+    // (a paragraph, or a table, that ends where this one begins would take in what is put between)
+    if (parts.length && prev && endOf(prev) === table.from) end(prev)
+    for (const part of parts) {
+      end(part)
+      const at = part.nodeType === 3 ? (part as LText).segs : [(part as LElement).from, (part as LElement).to]
+      for (let k = 0; k < at.length; k += 2) {
+        if (at[k] < table.from) continue
+        let around = out
+        cuts.push({ at: at[k], from: at[k], ends: false, then: () => void ([around, out] = [out, before]) }, { at: at[k + 1], from: at[k], ends: true, then: () => void (out = around) })
+      }
+    }
+  }
+  // (at one place what ends before what begins, the innermost first)
+  cuts.sort((x, y) => x.at - y.at || +y.ends - +x.ends || (x.ends ? y.from - x.from : 0))
+  let at = 0
+  for (const x of cuts) {
+    out.push(src.slice(at, x.at))
+    at = x.at
+    x.then()
+  }
+  out.push(src.slice(at))
+  return flat(all)
+}
+
 // ---------------------------------------------------------------- tables
 
 type DocCell = Table['rows'][number]['cells'][number]
@@ -2104,13 +2213,13 @@ function pair(count: number, from: (k: number) => number[], files: number): Int3
  * The source of a table that moves, with the changes made in it, and the changes that are not its own. Its caption is
  * left out: in the document that is a paragraph of its own, written wherever it now is.
  */
-function moved(src: string, el: LElement, splices: Splice[]): [string, Splice[]] {
+function moved(file: File, el: LElement, splices: Splice[]): [string, Splice[]] {
   const inside = (x: Splice) => x.from >= el.from && x.to <= el.to
   const caption = el.childNodes.find((c): c is LElement => c.nodeType === 1 && (c as LElement).tagName === 'CAPTION')
   const own = splices.filter((x) => inside(x) && !(caption && x.from >= caption.from && x.to <= caption.to))
   if (caption) own.push({ from: caption.from, to: caption.to, text: '', rank: 0 })
   const shifted = own.map((x) => ({ ...x, from: x.from - el.from, to: x.to - el.from }))
-  return [spliced(src.slice(el.from, el.to), shifted), splices.filter((x) => !inside(x))]
+  return [spliced(file.src.slice(el.from, el.to), shifted) + (unended(el, file, false) ? `</${new Writer(file).name('table')}>` : ''), splices.filter((x) => !inside(x))]
 }
 
 /** the start tag of an element of the file to make one like it by, its spans as `cell` has them */
@@ -2165,7 +2274,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   const dropped: [number, number][] = []
   /** and the rows and cells themselves, whichever way */
   const out = new Set<number>()
-  const remove = (el: LElement, deleted: boolean) => {
+  const remove = (el: LElement, deleted: boolean, text = '') => {
     if (deleted) dropped.push([el.from, el.to])
     out.add(el.from)
     let from = el.from
@@ -2174,7 +2283,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
     else from = el.from
     let to = el.to
     while (to > el.from && ' \t\r\n'.includes(src[to - 1])) to--
-    structure.push({ from, to, text: '', rank: 0 })
+    structure.push({ from, to, text, rank: 0 })
   }
   /** elements put after `prev`, else before `next` */
   const insert = (prev: LElement | undefined, next: LElement | undefined, html: string) => {
@@ -2244,7 +2353,10 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
       }
       const cells = pair(row.cells.length, (c) => hit(row.cells[c], (at) => own.has(`${at[1]}.${at[2]}`)).filter((at) => at[1] === rows[r]).map((at) => at[2]), fr.length)
       const stay = new Set(cells)
-      fr.forEach((cell, c) => !stay.has(c) && remove(cell.el, smaller))
+      // (a row that the file does not write is there only as long as a cell of it is)
+      const tr = fr[0]?.el.parent
+      const bare = tr?.inner === tr?.from && cells.every((x) => x < 0) ? `<${w.name('tr')}></${w.name('tr')}>` : ''
+      fr.forEach((cell, c) => !stay.has(c) && remove(cell.el, smaller, c ? '' : bare))
       let before: LElement | undefined
       row.cells.forEach((cell, c) => {
         const fc = cells[c] >= 0 ? fr[cells[c]] : undefined
@@ -2355,8 +2467,9 @@ export const firstWords = (paras: Paragraph[]): string[] => paras.map((p) => wor
  * The text of the HTML file `source` after the document it opened as was edited into `blocks`. `images`: the document's
  * pictures by the part that holds them, as data: URLs; `table`: the elements of a table made in the editor. `opened`:
  * the document `source` opens as, which tells its pictures in `blocks` (without it, a picture changed is written anew).
+ * `inOrder`: the tables that the edits come to were put in order (see `ordered`).
  */
-export function mergeSource(source: string, blocks: Block[], table: MadeTable, images: Map<string, string> = new Map(), opened: Block[] = [], away = false): SavedHtml {
+export function mergeSource(source: string, blocks: Block[], table: MadeTable, images: Map<string, string> = new Map(), opened: Block[] = [], away = false, inOrder = false): SavedHtml {
   const file = readFile(source, away)
   file.pictures = filePictures(file.boxes, file.from, opened)
   const { boxes, whole, structure, dropped, out } = align(file, blocks, images, table)
@@ -2370,6 +2483,8 @@ export function mergeSource(source: string, blocks: Block[], table: MadeTable, i
   const levels = new Set<DocPara>()
   const deep = new Map(file.boxes.flatMap((box) => box.paras.map((f) => [f.pid, f.unit.lv])))
   for (const d of whole) if (d.unit.list && (deep.get(d.pid) ?? 0) !== d.unit.lv) levels.add(d)
+  const loose = inOrder ? new Map<LElement, Loose>() : looseTables(file, away)
+  let come = loose
   let asItStands = false
   const save = () => {
     let splices: Splice[] = [...structure]
@@ -2388,14 +2503,16 @@ export function mergeSource(source: string, blocks: Block[], table: MadeTable, i
     for (const cell of cells) if (boxes.has(cell)) edit(cell, boxes.get(cell)!)
     edit(page, boxes.get(page)!, (p) =>
       boxes.get(page)!.forEach((d, j) => {
-        if (d.moves && !p.kept[j]) [d.source, splices] = moved(source, d.moves, splices)
+        if (d.moves && !p.kept[j]) [d.source, splices] = moved(file, d.moves, splices)
       }),
     )
     const text = spliced(source, splices)
+    come = reached(source, loose, splices)
     return text === source && !levels.size ? text : levelled(text, whole, new Set([...touched, ...levels]), away)
   }
   let text = save()
   if (text === source) return { text, lost: [] }
+  if (come.size) return mergeSource(ordered(file, come, away), blocks, table, images, opened, away, true)
   const gone = keptCheck(file, whole, dropped, out, levels)
   let { bad, extra, root } = wrong(text, whole, away)
   let lost = gone(text, root)

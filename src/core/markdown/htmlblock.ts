@@ -11,10 +11,13 @@ export interface HtmlBlock {
   paras: ImportPara[]
   /** how many paragraphs of a document they are */
   count: number
+  /** it has tags out of place (see `OpenResult.misnested`) */
+  misnested?: true
 }
 
 /** what a block of HTML shows; undefined: nothing (a comment, a script, the end of an element) */
 export function htmlBlock(text: string): HtmlBlock | undefined {
-  const paras = importParas(readPage(text, undefined, true).paras, { levels: true, away: true })
-  return paras.length ? { paras, count: paragraphOrder(paras).length } : undefined
+  const { root, paras: read } = readPage(text, undefined, true)
+  const paras = importParas(read, { levels: true, away: true })
+  return paras.length ? { paras, count: paragraphOrder(paras).length, ...(root.misnested ? { misnested: true } : {}) } : undefined
 }

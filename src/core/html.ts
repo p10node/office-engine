@@ -446,7 +446,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
 const cssOf = (el: HElement) => parseStyle(el.getAttribute('style') ?? '') as Record<string, string | undefined>
 
 /** whether an element of a file is a block: one of `BLOCK`, but not one that says it is part of its sentence */
-export const isBlock = (el: LElement): boolean => BLOCK.has(el.tagName) && !(PARTS.has(el.tagName) && INLINE.test(cssOf(el as unknown as HElement).display ?? ''))
+export const isBlock = (el: LElement): boolean => BLOCK.has(el.tagName) && !el.unshown && !(PARTS.has(el.tagName) && INLINE.test(cssOf(el as unknown as HElement).display ?? ''))
 
 const NOTHING = /^(?:0+\.?0*|\.0+)(?:%|[a-z]+)?$/i
 /**
@@ -1435,8 +1435,7 @@ const textRows = (text: string): string[][] =>
  * Extracts top-level HTML tables into spreadsheet sheets (one sheet per <table>, with colspan/rowspan merges).
  * The text around them is kept as rows: above the table it comes before, or below the last one.
  */
-export function htmlToSheets(html: string): HtmlSheet[] {
-  const root = parseHtml(html)
+export function htmlToSheets(html: string, root = parseHtml(html)): HtmlSheet[] {
   const tables: { table: HElement; above: string[][] }[] = []
   const rest = textRows(plainCellText(root, (table, before) => tables.push({ table, above: textRows(before) })))
   if (!tables.length) return [{ rows: rest, merges: [] }]
@@ -1495,6 +1494,10 @@ export interface LElement extends HElement {
   to: number
   /** a `<style>`'s text (it is not a text node: nothing of it is read as the page's) */
   css?: string
+  /** of a form: it stands among the parts of a table, where a browser ends it at once and shows nothing of it */
+  unshown?: true
+  /** of the root: tags of the page are out of place, and it was read as another page before revision 165 of the operations (see `MISNESTED_REV`) */
+  misnested?: true
 }
 export interface LText extends HNode {
   nodeType: 3
@@ -1506,7 +1509,7 @@ export interface LText extends HNode {
 }
 export type LNode = LElement | LText
 
-const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
+export const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
 /** content is text up to the end tag (only TEXTAREA's is shown) */
 const RAW = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'TITLE', 'XMP', 'IFRAME', 'NOEMBED', 'NOFRAMES', 'NOSCRIPT'])
 const HEAD_CONTENT = new Set(['BASE', 'LINK', 'META', 'NOSCRIPT', 'SCRIPT', 'STYLE', 'TEMPLATE', 'TITLE'])
@@ -1517,6 +1520,20 @@ const ENDS_P = new Set([
 ])
 const SCOPE = ['TABLE', 'TD', 'TH', 'CAPTION', 'HTML', 'TEMPLATE', 'OBJECT', 'BUTTON']
 const HEADING = /^H[1-6]$/
+const SECTIONS = ['THEAD', 'TBODY', 'TFOOT']
+const TABLE_ROOT = ['TABLE', 'TEMPLATE']
+/** the parts of a table: `like`, the open ones that the start tag of each usually ends; `within`, what it stands in, where it ends all that is open */
+const TABLE_PART = new Map<string, { like: string[]; within: string[] }>()
+for (const tag of ['CAPTION', 'COLGROUP']) TABLE_PART.set(tag, { like: [], within: TABLE_ROOT })
+TABLE_PART.set('COL', { like: [], within: ['COLGROUP', ...TABLE_ROOT] })
+for (const tag of SECTIONS) TABLE_PART.set(tag, { like: SECTIONS, within: TABLE_ROOT })
+TABLE_PART.set('TR', { like: ['TR'], within: [...SECTIONS, ...TABLE_ROOT] })
+const IN_ROW = ['TD', 'TH']
+for (const tag of IN_ROW) TABLE_PART.set(tag, { like: IN_ROW, within: ['TR', ...SECTIONS, ...TABLE_ROOT] })
+/** those that hold text, and whatever else a page does; the others hold only parts, and these */
+const HOLDS_TEXT = ['TD', 'TH', 'CAPTION', 'TEMPLATE']
+const AMONG_PARTS = new Set(['STYLE', 'SCRIPT', 'TEMPLATE', 'FORM'])
+const HOLDS_PARTS = new Set(['TABLE', ...SECTIONS, 'TR'])
 
 /** HTML 4 Latin-1 entities, U+00A0 to U+00FF */
 const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));?/g
@@ -1597,51 +1614,106 @@ export function parseHtml(html: string, file = false): LElement {
   let tagEnd = 0
   /** the body and the page that were closed: they stay open (`file`) */
   const closed = new Set<LElement>()
+  /** how many tables and templates are open */
+  let tables = 0
   const popTo = (k: number, ended?: LElement) => {
     while (stack.length > Math.max(k, 1)) {
       const el = stack.pop()!
+      if (TABLE_ROOT.includes(el.tagName)) tables--
       if (closed.has(el)) continue
       el.innerEnd = tagAt
       el.to = el === ended ? tagEnd : tagAt
     }
   }
-  /** closes the nearest open `tags` element, unless one of `until` comes first */
-  const closeIn = (tags: string[], until: string[]) => {
+  /** where in the stack the nearest open `tags` element is; 0: there is none, or one of `until` comes first */
+  const nearest = (tags: string[], until: string[]): number => {
     for (let k = stack.length - 1; k > 0; k--) {
       const t = stack[k].tagName
-      if (tags.includes(t)) return popTo(k)
-      if (until.includes(t)) return
+      if (tags.includes(t)) return k
+      if (until.includes(t)) return 0
     }
+    return 0
+  }
+  /** closes that element, and says whether there is one */
+  const closeIn = (tags: string[], until: string[]): boolean => {
+    const k = nearest(tags, until)
+    if (k) popTo(k)
+    return k > 0
   }
   const leaveHead = () => closeIn(['HEAD'], [])
+  /**
+   * Where the page has come to: an element, and the place in it. What is in a table but in none of its cells (`loose`)
+   * goes before the table, the last node there: no row can hold it, and browsers show it so (HTML Standard, 13.2.6.1,
+   * "foster parenting").
+   */
+  const spot = (loose: boolean): [LElement, number] => {
+    const table = loose && HOLDS_PARTS.has(top().tagName) ? nearest(['TABLE'], ['TEMPLATE']) : 0
+    const box = table ? stack[table].parent! : top()
+    return [box, box.childNodes.length - (table ? 1 : 0)]
+  }
+  const put = (n: LNode, loose: boolean) => {
+    const [box, at] = spot(loose)
+    if (at < box.childNodes.length) root.misnested = true
+    const last = box.childNodes[at - 1] as LText | undefined
+    if (n.nodeType === 3 && last?.nodeType === 3) {
+      last.textContent += n.textContent
+      last.segs.push(...(n as LText).segs)
+      return
+    }
+    n.parent = box
+    if (at < box.childNodes.length) box.childNodes.splice(at, 0, n)
+    else box.childNodes.push(n)
+  }
+  /** the columns of a table end where something else begins */
+  const leaveColumns = () => {
+    if (top().tagName !== 'COLGROUP') return
+    popTo(stack.length - 1)
+    root.misnested = true
+  }
   const text = (raw: string, at: number) => {
     if (!raw) return
+    tagAt = at
     if (/\S/.test(raw)) leaveHead()
     const t = decodeEntities(raw)
-    const parent = top()
-    const last = parent.childNodes[parent.childNodes.length - 1] as LText | undefined
-    if (last?.nodeType === 3) {
-      last.textContent += t
-      last.segs.push(at, at + raw.length)
-    } else parent.childNodes.push({ nodeType: 3, textContent: t, childNodes: [], parent, segs: [at, at + raw.length] })
+    const shows = /[^ \t\r\n\f]/.test(t)
+    if (shows) leaveColumns()
+    put({ nodeType: 3, textContent: t, childNodes: [], segs: [at, at + raw.length] }, shows)
   }
   const open = (tag: string, attrText: string, inner: number) => {
     if (!HEAD_CONTENT.has(tag) && tag !== 'HEAD' && tag !== 'HTML') leaveHead()
-    if (ENDS_P.has(tag)) closeIn(['P'], SCOPE)
-    if (tag === 'LI') closeIn(['LI'], [...SCOPE, 'UL', 'OL'])
+    if (tag !== 'COL' && tag !== 'TEMPLATE') leaveColumns()
+    // (a form around the rows of a table holds none of them: it is empty)
+    const empty = tag === 'FORM' && nearest(['TABLE'], HOLDS_TEXT) > 0
+    // (a table right in another one, not in a cell of it, ends that one)
+    if (empty || (tag === 'TABLE' && closeIn(['TABLE'], HOLDS_TEXT))) root.misnested = true
+    if (ENDS_P.has(tag) && !empty) closeIn(['P'], SCOPE)
+    const part = TABLE_PART.get(tag)
+    if (part && tables) {
+      const k = nearest(part.within, []) + 1
+      if (k < stack.length && !part.like.includes(stack[k].tagName)) root.misnested = true
+      popTo(k)
+      // (a cell that is in no row begins one)
+      if ((tag === 'TD' || tag === 'TH') && top().tagName !== 'TR' && top().tagName !== 'TEMPLATE') {
+        const row = element('TR', '', tagAt, tagAt)
+        put(row, false)
+        if (stack.length < MAX_HTML_DEPTH) stack.push(row)
+        root.misnested = true
+      }
+    } else if (part) closeIn(part.like, part.like === IN_ROW ? ['TR'] : part.within)
+    else if (tag === 'LI') closeIn(['LI'], [...SCOPE, 'UL', 'OL'])
     else if (tag === 'DD' || tag === 'DT') closeIn(['DD', 'DT'], [...SCOPE, 'DL'])
-    else if (tag === 'TR') closeIn(['TR'], ['TABLE', 'THEAD', 'TBODY', 'TFOOT'])
-    else if (tag === 'TD' || tag === 'TH') closeIn(['TD', 'TH'], ['TR', 'TABLE'])
-    else if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') closeIn(['THEAD', 'TBODY', 'TFOOT'], ['TABLE'])
     else if (tag === 'OPTION') closeIn(['OPTION'], ['SELECT'])
     else if (HEADING.test(tag) && HEADING.test(top().tagName)) popTo(stack.length - 1)
     const el = element(tag, attrText, tagAt, inner)
-    el.parent = top()
-    el.parent.childNodes.push(el)
+    put(el, !part && !AMONG_PARTS.has(tag) && !(tag === 'INPUT' && /^hidden$/i.test(el.getAttribute('type') ?? '')))
+    if (empty && HOLDS_PARTS.has(el.parent!.tagName)) el.unshown = true
     // nested deeper than a browser's own parser allows: what follows stays at this depth
     // (in MathML `<mspace/>` is all of the element, as a browser reads it)
-    const closedAtOnce = attrText.endsWith('/') && (tag === 'MATH' || stack.some((x) => x.tagName === 'MATH'))
-    if (!VOID.has(tag) && !closedAtOnce && stack.length < MAX_HTML_DEPTH) stack.push(el)
+    const closedAtOnce = empty || (attrText.endsWith('/') && (tag === 'MATH' || stack.some((x) => x.tagName === 'MATH')))
+    if (!VOID.has(tag) && !closedAtOnce && stack.length < MAX_HTML_DEPTH) {
+      stack.push(el)
+      if (TABLE_ROOT.includes(tag)) tables++
+    }
     return el
   }
   const n = html.length
@@ -1687,15 +1759,14 @@ export function parseHtml(html: string, file = false): LElement {
     i = Math.min(j + 1, n)
     if (end) {
       tagEnd = i
-      for (let k = stack.length - 1; k > 0; k--) if (stack[k].tagName === tag) {
-        const el = stack[k]
-        if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
-        else {
-          popTo(k + 1)
-          if (!closed.has(el)) [el.innerEnd, el.to] = [tagAt, tagEnd]
-          closed.add(el)
-        }
-        break
+      const k = nearest([tag], [])
+      const el = stack[k]
+      if (!k) continue
+      if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
+      else {
+        popTo(k + 1)
+        if (!closed.has(el)) [el.innerEnd, el.to] = [tagAt, tagEnd]
+        closed.add(el)
       }
       continue
     }
