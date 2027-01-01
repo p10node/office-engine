@@ -95,7 +95,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
   const left = new Undrawn('PlantUML', (line) => raw[line - at])
   const expanded = preprocess({ lines: checked(raw), nums: raw.map((_, k) => at + k) }, left)
   checked(expanded.lines)
-  const { lines, nums, title, dir, separator, elements, footer } = clean(expanded, left)
+  const { lines, nums, title, dir, separator, elements, footer, auto } = clean(expanded, left)
   const read = { lines, nums, left }
   // kinds PlantUML writes inside @startuml: they would otherwise be read as a description diagram and come out empty or bogus
   const inner =
@@ -115,7 +115,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
     case 'activity':
       return { t: 'graph', graph: { ...activity(read), title }, left }
     case 'sequence':
-      return { t: 'sequence', seq: { ...sequence(read), title, footer }, left }
+      return { t: 'sequence', seq: { ...sequence(read, auto), title, footer }, left }
     case 'state':
       return { t: 'graph', graph: { ...state(read, dir), title }, left }
     default:
@@ -348,15 +348,17 @@ const ELEMENTS_ONLY = /^(?:(?:left\s+to\s+right|top\s+to\s+bottom)\s+direction$|
  *
  * Left out on purpose, each because it only tunes PlantUML's own drawing or writes around it: `skinparam` and
  * `<style>` (looks), `hide` / `show` / `remove` / `restore` (filters), `scale`, `page`, `newpage` (paper), `header`,
- * `footer`, `caption`, `legend`, `mainframe` (words around the diagram), `sprite` (icons), `set`, `allowmixing`,
- * `autoactivate` (switches), every other `!` line of the preprocessor, and what `NO_PICTURE` and `unaddressed` take.
+ * `footer`, `caption`, `legend`, `mainframe` (words around the diagram), `sprite` (icons), `set`, `allowmixing`
+ * (switches), every other `!` line of the preprocessor, and what `NO_PICTURE` and `unaddressed` take.
+ * `auto`: before which lines `autoactivate` is switched on or off, for a sequence diagram.
  */
-function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
+function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean; auto: Map<number, boolean> } {
   const lines: string[] = []
   const at: number[] = []
   let title: string | undefined
   /** a line that is left out is one that only diagrams of elements have, not those of messages */
   let elements = false
+  const auto = new Map<number, boolean>()
   let footer: boolean | undefined
   let dir: 'LR' | 'TB' | undefined
   let separator: string | undefined
@@ -464,6 +466,7 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     if (set) separator = set[1]
     if (ELEMENTS_ONLY.test(t)) elements = true
     if (/^hide\s+footbox$/i.test(t)) footer = false
+    if (/^autoactivate\s+(?:on|off)$/i.test(t)) auto.set(lines.length, /on$/i.test(t))
     if (/^(?:skinparam|hide|show|remove|restore|scale|page|newpage|ignore\s+newpage|caption|mainframe|sprite|set|allow_?mixing|autoactivate)(?![\w.-])(?!\s*(?:--|\.\.|<\||<-|\*-|o-|->|:))/i.test(t) || t.startsWith('!')) continue
     if (/^(?:(?:left|right|center)\s+)?(?:header|footer)\s/i.test(t) || /^legend\s*:/i.test(t) || NO_PICTURE.test(t)) continue
     if ((m = /^title(?![\w.-])(?!\s*(?:[-.<*|]|o[-.]))\s*:?\s*(.*)$/i.exec(t))) {
@@ -490,7 +493,7 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     if (line !== styled && message(line)) elements = true
     lines.push(unaddressed(line))
   }
-  return { lines, nums: at, title, dir, separator, elements, footer }
+  return { lines, nums: at, title, dir, separator, elements, footer, auto }
 }
 
 /** the first line of a note, or of a `ref`, whose text is on the lines after it */
@@ -526,7 +529,7 @@ function oneEnded(l: string): boolean {
 const OF_SEQUENCE = new RegExp(
   [
     String.raw`(?:create\s+)?(?:participant|actor|boundary|control|entity|database|collections|queue)\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*")(?:\s+as\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*"))?(?:\s*<<[^>]*>>)*(?:\s+order\s+-?\d+)?(?:\s+#\S+)?$`,
-    String.raw`(?:create|activate|deactivate|destroy)\s|(?:autonumber|return)(?![\w-])|ref\s+over\s`,
+    String.raw`(?:create|activate|deactivate|destroy)\s|deactivate$|(?:autonumber|return)(?![\w-])|ref\s+over\s`,
     String.raw`(?:[\/&]\s*)?[rh]?note\s+(?:left|right|over|across|(?:top|bottom)(?!\s+of))\b(?!\s+on\s+link)`,
     String.raw`(?:alt|opt|loop|par2?|break|critical|group|partition|else|also|end|box)(?![\w-])(?!.*\{$)`,
     String.raw`==.*==$|\.\.\.(?:.*\.\.\.)?$|\|\|\d*\|\|$|\|\|\|$`,
@@ -610,7 +613,8 @@ function ground(colors: string): string | undefined {
 
 const KIND: Record<string, PKind> = dict({ participant: 'participant', actor: 'actor', boundary: 'boundary', control: 'control', entity: 'entity', database: 'database', collections: 'collections', queue: 'queue' })
 
-function sequence({ lines, nums, left }: Read) {
+/** `switched`: before which lines `autoactivate` is switched on or off */
+function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
   left.what = 'PlantUML sequence diagram'
   const b = new SequenceBuilder()
   /** the frames that are open, and the line that began the note being read */
@@ -618,17 +622,47 @@ function sequence({ lines, nums, left }: Read) {
   /** the boxes around participants that are open */
   const grouped: { line: number; l: string; drawn: boolean }[] = []
   let noteAt = { line: 0, l: '' }
-  const calls: { from: string; to: string }[] = []
   let noteLines: string[] | null = null
   let note: { pos: 'left' | 'right' | 'over'; who: string[] } | null = null
-  let last: { from: string; to: string } | null = null
+  let last = null as Message | null
+  /** whether what begins or ends a life line belongs to the last message: not after a divider or the end of a group */
+  let near = false
+  /** the messages at which the life lines began that run now: `return` answers the last of them */
+  const calls: Message[] = []
+  /** `autoactivate on`: a call begins a life line of its receiver, an answer ends one of its sender */
+  let auto = false
   const id = (s: string) => {
     const t = s.trim().replace(/^"(.*)"$/, '$1')
     return t
   }
+  /** a message, and what it does to the life lines: `++` begins one of its receiver, `--` ends one of its sender */
+  const send = (msg: Message, num: number, l: string) => {
+    const { from, to, text, dashed, head, both } = msg
+    const drawn = !!from && !!to
+    // (at one from or to the outside the first sign counts alone)
+    const act = msg.act?.slice(0, drawn ? undefined : 2) ?? (!auto || head === 'cross' ? '' : dashed ? '--' : '++')
+    if (drawn) b.push({ t: 'msg', from, to, text, dashed, head, both, activate: act.includes('++'), deactivate: act.includes('--') })
+    else {
+      // (one end is outside the diagram: named as not drawn, but it has its number, and its life line)
+      left.add(num, l)
+      b.skip()
+    }
+    last = msg
+    near = true
+    for (const sign of act.match(/\+\+|--/g) ?? []) {
+      if (!drawn) b.s.events.push({ t: 'act', who: from || to, on: sign === '++' })
+      if (sign === '++') calls.push(msg)
+      else calls.pop()
+    }
+  }
+  /** `activate who`, `deactivate who`: at the last message, if `who` has sent or received it, else by itself */
+  const live = (who: string, on: boolean) => {
+    b.s.events.push({ t: 'act', who, on })
+    if (!near || (last?.from !== who && last?.to !== who)) return
+    if (on) calls.push(last)
+    else calls.pop()
+  }
   for (let [k, l] of lines.entries()) {
-    // (`&`: at the same time as the line before; drawn after it)
-    if (!noteLines) l = l.replace(/^&\s*/, '')
     if (noteLines) {
       if (/^end\s*(note|ref|rnote|hnote)$/i.test(l)) {
         if (note && note.who.length) b.push({ t: 'note', pos: note.pos, who: note.who, text: pText(noteLines.join('\n')) })
@@ -637,20 +671,17 @@ function sequence({ lines, nums, left }: Read) {
       } else noteLines.push(l)
       continue
     }
+    auto = switched.get(k) ?? auto
+    // (`&`: at the same time as the line before; drawn after it)
+    l = l.replace(/^&\s*/, '')
     // (before all others: a participant may be called `end`, `loop` or `database`)
     const msg = message(l)
     if (msg) {
-      const { from, to, dashed, head, both, act, text, ends } = msg
       // (`A <- B`: A is on the left, though B sends)
-      for (const [name, label] of ends) b.participant(name, { label })
-      const activate = act === '++' || act === '--++'
-      const deactivate = act === '--' || act === '--++' || act === '++--'
-      if (act === '**') b.create(to, () => {})
-      b.push({ t: 'msg', from, to, text, dashed, head, both, activate, deactivate })
-      last = { from, to }
-      if (deactivate && calls.length) calls.pop()
-      if (activate) calls.push({ from, to })
-      if (act === '!!') b.push({ t: 'destroy', who: to })
+      for (const [name, label] of msg.ends) b.participant(name, { label })
+      if (msg.act === '**') b.create(msg.to, () => {})
+      send(msg, nums[k], l)
+      if (msg.act === '!!') b.push({ t: 'destroy', who: msg.to })
       continue
     }
     let m: RegExpExecArray | null
@@ -670,23 +701,36 @@ function sequence({ lines, nums, left }: Read) {
       continue
     }
     if ((m = /^autonumber(?![\w-])\s*(.*)$/i.exec(l)) && autonumber(b, m[1])) continue
-    if ((m = /^(activate|deactivate|destroy)\s+(\S+)/i.exec(l))) {
+    if ((m = /^(activate|deactivate|destroy)\s+("[^"]*"|[^\s#]+)/i.exec(l))) {
       const who = id(m[2])
+      b.participant(who)
       if (m[1].toLowerCase() === 'destroy') b.push({ t: 'destroy', who })
-      else b.push({ t: 'act', who, on: m[1].toLowerCase() === 'activate' })
+      else live(who, m[1].toLowerCase() === 'activate')
       continue
     }
-    if ((m = /^return\b\s*(.*)$/i.exec(l))) {
-      const c = calls.pop() ?? (last ? { from: last.from, to: last.to } : null)
-      if (c) b.push({ t: 'msg', from: c.to, to: c.from, text: pText(m[1]), dashed: true, head: 'filled', deactivate: true })
+    // (`deactivate` alone is for the last call that runs)
+    if (/^deactivate$/i.test(l) && calls.length) {
+      const { from, to } = calls[calls.length - 1]
+      live(to || from, false)
+      continue
+    }
+    // (`return #red text`: the color of an arrow is not drawn)
+    if ((m = /^return\b(?:\s*#\w+(?=\s))?\s*(.*)$/i.exec(l))) {
+      // (where no message began a life line that runs, the last message is answered, and none ends)
+      const call = calls[calls.length - 1] ?? last
+      if (call) send({ ...call, from: call.to, to: call.from, text: pText(m[1]), dashed: true, act: calls.length ? '--' : '' }, nums[k], l)
       else left.add(nums[k], l)
       continue
     }
     if ((m = /^(?:\/\s*)?[rh]?note\s+(left|right|over)(?:\s+of)?\s*([^:]*?)\s*(?:#\w+)?\s*(?::\s*(.*))?$/i.exec(l)) || (m = /^ref\s+over\s+()([^:]+?)\s*(?::\s*(.*))?$/i.exec(l))) {
       const pos = (m[1] || 'over').toLowerCase() as 'left' | 'right' | 'over'
       let who = m[2] ? m[2].split(',').map(id).filter(Boolean) : []
-      if (!who.length && last) who = [pos === 'left' ? last.from : last.to]
-      if (!who.length && b.s.participants.length) who = [b.s.participants[0].id]
+      // (beside a message, whichever way that goes: left of both its ends, or right of them)
+      // (the one of a message from outside comes into the row with it, where there is one)
+      if (!who.length && b.s.participants.length) {
+        who = last ? [last.from, last.to].filter(Boolean) : []
+        if (!who.length) who = [b.s.participants[0].id]
+      }
       if (m[3] !== undefined) {
         if (who.length) b.push({ t: 'note', pos, who, text: pText(m[3]) })
         else left.add(nums[k], l)
@@ -718,8 +762,10 @@ function sequence({ lines, nums, left }: Read) {
     // (what follows `end` is a comment to PlantUML, `end alt`)
     if (/^end(?![\w-])(?!\s*box\b)/i.test(l)) {
       // (one `end` too many: PlantUML refuses the text, here it closes nothing and is named)
-      if (frames.pop()) b.push({ t: 'end' })
-      else left.add(nums[k], l)
+      if (frames.pop()) {
+        b.push({ t: 'end' })
+        near = false
+      } else left.add(nums[k], l)
       continue
     }
     if (/^end\s*box$/i.test(l)) {
@@ -741,6 +787,7 @@ function sequence({ lines, nums, left }: Read) {
     }
     if ((m = /^==\s*(.*?)\s*==$/.exec(l))) {
       b.push({ t: 'divider', text: pText(m[1]) })
+      near = false
       continue
     }
     if ((m = /^\.\.\.\s*(.*?)\s*(?:\.\.\.)?$/.exec(l))) {
@@ -751,10 +798,19 @@ function sequence({ lines, nums, left }: Read) {
       b.push({ t: 'space', h: m?.[1] ? Math.min(400, Number(m[1])) : 20 })
       continue
     }
-    // (among them messages with one end outside the diagram: `[-> A`, `A ->]`, `?-> A`)
-    left.add(nums[k], l)
+    // `A++` is `activate A`
+    if ((m = /^([\w.$\u00C0-\uFFFF]+)\s*(\+\+|--)\s*(?:#\w+)?$/.exec(l)) && b.has(m[1])) {
+      live(m[1], m[2] === '++')
+      continue
+    }
+    // a message with one end outside the diagram: `[-> A`, `A ->]`, `?-> A`, `-> A`
+    const lone = arrow(l)
+    if (lone) send(lone, nums[k], l)
+    else left.add(nums[k], l)
   }
   b.settle()
+  // (who is named by such messages alone is not in the row)
+  b.s.events = b.s.events.filter((e) => e.t !== 'act' || b.has(e.who))
   // (the lines of a note that nothing closes are in no drawing)
   for (const x of [...frames, ...grouped, ...(noteLines ? [noteAt] : [])]) left.unclosed(x.line, x.l)
   // (sorting leaves those of one place as they were declared)
@@ -764,7 +820,7 @@ function sequence({ lines, nums, left }: Read) {
 
 /**
  * `autonumber [start [step]] ["format"]`, `autonumber stop`, `autonumber resume [step] ["format"]`,
- * `autonumber inc A` (of 1.1.1, `A` is the first level).
+ * `autonumber inc A` (of 1.1.1, `A` is the first level; without a letter, the last but one).
  */
 function autonumber(b: SequenceBuilder, rest: string): boolean {
   const quoted = /"([^"]*)"/.exec(rest)
@@ -772,7 +828,7 @@ function autonumber(b: SequenceBuilder, rest: string): boolean {
   const words = (quoted ? rest.slice(0, quoted.index) : rest).trim().split(/\s+/).filter(Boolean)
   const op = words[0]?.toLowerCase()
   if (op === 'stop') b.autonumber('stop')
-  else if (op === 'inc') b.increment(Math.max(0, (words[1] ?? 'A').toUpperCase().charCodeAt(0) - 65))
+  else if (op === 'inc') b.increment(words[1] ? Math.max(0, words[1].toUpperCase().charCodeAt(0) - 65) : undefined)
   else {
     if (op === 'resume') words.shift()
     if (words.some((w) => !/^\d+(?:[.;,:]\d+)*$/.test(w))) return false
@@ -785,9 +841,10 @@ function autonumber(b: SequenceBuilder, rest: string): boolean {
 // In the patterns of this file, a part that may be absent takes the white space before it: `(?:\s*x)?(?:\s*y)?\s*$`,
 // not `\s*(x)?\s*(y)?$`. Written the second way, a run of spaces is shared out between the `\s*` in every way there
 // is before the line is given up: with five of them, a line of 800 spaces took half a minute.
-const ARROW = /^(\[|\]|[\w.$À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-+|\.{1,2})(?:\[[^\]]*\](-*))?(>>?|[\\/]{1,2})?([ox](?=[\s"]))?(?:\s*(\[|\]|[\w.$À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
+const ARROW = /^([[\]?]|[\w.$À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-+|\.{1,2})(?:\[[^\]]*\](-*))?(>>?|[\\/]{1,2})?([ox](?=[[\]?\s"]))?(?:\s*([[\]?]|[\w.$À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
 
 interface Message {
+  /** the names of its ends; that of one outside the diagram (`[-> A`, `A ->]`, `?-> A`, `-> A`) is empty */
   from: string
   to: string
   text: string
@@ -801,11 +858,17 @@ interface Message {
   ends: [id: string, label?: string][]
 }
 
+/** the message a line stands for, if both its ends are in the diagram */
+function message(l: string): Message | null {
+  const msg = arrow(l)
+  return msg?.from && msg.to ? msg : null
+}
+
 /**
  * The message a line stands for. What is not drawn of it is passed over: the mark `{start}` of a time, the `&` of one
  * at the same time as the one before, the slant `->(30)`, the colour of its line and of its activation.
  */
-function message(l: string): Message | null {
+function arrow(l: string): Message | null {
   const colon = /:(?!:)/.exec(l.replace(/"[^"]*"/g, (q) => ' '.repeat(q.length)))?.index ?? l.length
   // (most lines that are none have no arrow)
   if (!/[<>\\/]|-x\s/.test(l.slice(0, colon))) return null
@@ -819,19 +882,19 @@ function message(l: string): Message | null {
       named.set(id, pText(label))
       return id
     })
-  // "o->", "x<-", `o\\--`: marks before the arrow, a space after the name (`Hugo->B` is Hugo's)
+  // "o->", "x<-", `o\\--`: marks before the arrow, a space after the name (`Hugo->B` is Hugo's), none after `[`
   let before = ''
   const m = ARROW.exec(
-    head.replace(/^(\S+)\s+([ox])(?=[<\\\/-])/, (_, name: string, mark: string) => {
+    head.replace(/^(\S+\s+|[[\]?])([ox])(?=[<\\\/-])/, (_, name: string, mark: string) => {
       before = mark
-      return name + ' '
+      return name
     }) + l.slice(colon),
   )
   if (!m) return null
-  const [, a, left, line, more, right, mark, z, act, text] = m
+  const [, a = '', left, line, more, right, mark, z = '', act, text] = m
   if (!left && !right && mark !== 'x') return null
-  if (!a || !z || /^[\[\]]$/.test(a) || /^[\[\]]$/.test(z)) return null
-  const clean = (s: string) => s.replace(/^"(.*)"$/, '$1')
+  if (!a && !z) return null
+  const clean = (s: string) => s.replace(/^"(.*)"$|^[[\]?]$/, '$1')
   const headOf = (s: string): MsgHead => (s === '>>' || s === '<<' ? 'open' : /[\\/]/.test(s) ? 'half' : 'filled')
   const back = !!left && !right
   return {

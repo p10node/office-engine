@@ -913,7 +913,7 @@ describe('PlantUML: the forms of #281, and no line dropped', () => {
     expect(nums('autonumber 10 10\nA -> B\nB -> A')).toEqual(['10', '20'])
     expect(nums('autonumber\nA -> B\nautonumber stop\nA -> B\nautonumber resume\nA -> B')).toEqual(['1', undefined, '2'])
     expect(nums('autonumber "<b>[000]"\nA -> B\nautonumber 15 "<b>(<u>##</u>)"\nA -> B\nautonumber 40 10 "<font color=red>Message 0"\nA -> B')).toEqual(['[001]', '(15)', 'Message 40'])
-    expect(nums('autonumber 1.1.1\nA -> B\nautonumber inc A\nA -> B')).toEqual(['1.1.1', '2.1.2'])
+    expect(nums('autonumber 1.1.1\nA -> B\nautonumber inc A\nA -> B')).toEqual(['1.1.1', '2.1.1'])
   })
 
   test('groups take the colour of their ground', () => {

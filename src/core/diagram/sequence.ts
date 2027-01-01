@@ -74,9 +74,16 @@ export class SequenceBuilder {
     }
   }
 
-  /** `autonumber inc A`: a level of 1.1.1 counts up */
-  increment(level: number) {
-    if (level < this.numbers.at.length) this.numbers.at[level]++
+  /** `autonumber inc A`: a level of 1.1.1 counts up (the last but one, if none is named), and those after it begin again */
+  increment(level = Math.max(0, this.numbers.at.length - 2)) {
+    const { at } = this.numbers
+    if (level < at.length) at[level]++
+    at.fill(1, level + 1)
+  }
+
+  /** a message that is not drawn has its number too */
+  skip() {
+    if (this.numbers.on) this.number()
   }
 
   private number(): string {
