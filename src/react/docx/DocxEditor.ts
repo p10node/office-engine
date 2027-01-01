@@ -54,7 +54,7 @@ import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
 import { Repeat, repeats } from '../edit/repeat'
-import { collapsed, cutRuns, deleteRange, formatRange, formatted, insertText, linkFieldAt, linkFields, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, cutRuns, deleteRange, formatRange, formatted, insertText, linkFieldAt, linkFields, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, ownLink, placeAfter, plen, quiet, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -4777,7 +4777,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const span = !held && collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
     const inLink = span ? { a: { pa: sel.a.pa, o: span[0] }, f: { pa: sel.a.pa, o: span[1] } } : held?.text && this.asked.at(held)
     if (inLink) sel = inLink
-    if (!collapsed(sel)) sel = this.wholeFieldLinks(sel)
+    if (!collapsed(sel)) sel = this.wholeFieldLinks(sel, lk)
     // (a new link at the caret is text put in; on text that is there it is a format of it)
     if ((!url || !collapsed(sel) || inLink) && this.untracked()) return
     if (!url || href === undefined || lk === undefined) {
@@ -4797,10 +4797,13 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * `sel` with a link made by a field taken whole where it is taken in part: such a link is its field, which stays or
-   * goes as one.
+   * goes as one. Not for another link `to` in a link within that one: the field stays around it.
    */
-  private wholeFieldLinks(sel: Sel): Sel {
+  private wholeFieldLinks(sel: Sel, to?: string): Sel {
     const [s, e] = ordered(this, sel)
+    // (a selection of the words of that link may reach over a mark of the field beside them, which nobody sees)
+    const own = to && s.pa === e.pa ? sliceRuns((this.para(s.pa)?.runs ?? []) as RRun[], s.o, e.o).filter((r) => !quiet(r)).map(ownLink) : []
+    if (own.length && own.every(Boolean)) return sel
     const out = [s, e].map((at, end) => {
       const runs = (this.para(at.pa)?.runs ?? []) as RRun[]
       let pos = 0
@@ -4830,8 +4833,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       const fields = link ? linkFields(p.runs as RRun[]).filter((f) => a <= f.a && f.b <= b) : []
       const dead = new Set(fields.flatMap((f) => f.own))
       const inside = new Set(link?.lk ? fields.flatMap((f) => (p.runs as RRun[]).slice(f.from, f.to)) : [])
-      // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it)
-      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) || (inside.has(x) && !dead.has(x)) ? fn(x) : x)), ...right]
+      // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it. Not the marks that go:
+      // the last one of a field may stand in the element of a link within that field)
+      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (!dead.has(x) && ((link && x.lk) || inside.has(x))) ? fn(x) : x)), ...right]
       if (dead.size) {
         let o = 0
         const at: number[] = []

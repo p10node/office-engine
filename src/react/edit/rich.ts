@@ -402,6 +402,9 @@ export function linkFields<R extends RRun>(runs: R[]): { from: number; to: numbe
 /** the one of these the run `i` is in, the innermost */
 export const linkFieldAt = (runs: RRun[], i: number) => linkFields(runs).find((f) => f.from <= i && i < f.to)
 
+/** the link of a run that is an element of the file, none that a field makes: in the result of such a field, a link within that link */
+export const ownLink = (r: RRun | undefined) => (r?.lk?.startsWith('f:') ? undefined : r?.lk)
+
 /**
  * Where text put in at caret `o` goes, so that it is no part of a field: the marks of a field take no room, so the start
  * of its result and the place before it are one point on the page, as are its end and the place after it. Typed there it
@@ -462,8 +465,9 @@ export function runAt<R extends RRun>(runs: R[], o: number): R | undefined {
 
 /**
  * [start, end) of the link a caret at `o` is in: the run it follows (or the first text at 0) and the runs around it in the
- * same link, null when that run is in none. The result of a field that makes a link is one whatever is in it; else the
- * text with the same target and the objects (a note's mark, a symbol, a field) in a link of that text.
+ * same link, null when that run is in none. The result of a field that makes a link is one whatever is in it, but for a
+ * link within it, which is the nearer one; else the text with the same target and the objects (a note's mark, a symbol,
+ * a field) in a link of that text.
  */
 export function linkSpan(runs: RRun[], o: number): [number, number] | null {
   let pos = 0
@@ -472,9 +476,9 @@ export function linkSpan(runs: RRun[], o: number): [number, number] | null {
   if (k < 0) k = runs.findIndex((r) => r.t === 'text')
   if (k < 0 || o < at[k].a || o > at[k].b) return null
   const whole = linkFieldAt(runs, k)
-  if (whole) return [whole.a, whole.b]
+  if (whole && !ownLink(runs[k])) return [whole.a, whole.b]
   const href = (runs[k].t === 'text' ? runs[k] : runs.find((r) => r.t === 'text' && r.lk === runs[k].lk))?.href
-  if (!href) return null
+  if (!href) return whole ? [whole.a, whole.b] : null
   const lks = new Set(runs.flatMap((r) => (r.t === 'text' && r.href === href && r.lk ? [r.lk] : [])))
   const linked = (r?: RRun) => !!r && (r.t === 'text' ? r.href === href : !!r.lk && lks.has(r.lk))
   let i = k
@@ -516,6 +520,9 @@ export function unlinked<R extends RRun>(run: R): R {
 /** the link a run is in, if any */
 export const linkOf = (r: RRun | undefined) => r?.lk ?? r?.href
 
+/** text of a link that a field makes */
+const ofField = (r: RRun | undefined) => r?.t === 'text' && !!r.lk?.startsWith('f:')
+
 /** `run` as text outside its link: the look a link has is not told from the author's own, so `beside`, text outside the link, says what is likely */
 export function outOfLink<R extends RRun>(run: R, beside?: RRun): R {
   if (linkOf(run) === undefined) return run
@@ -544,15 +551,22 @@ export function lookAt<R extends RRun>(runs: R[], o: number, within?: string): R
   const link = linkOf(near)
   if (!near || link === undefined) return near
   if (sides.every((x) => linkOf(x) === link)) return near.text === '\n' ? inLink(link) : near
+  // (beside a link within the words of a link that a field makes: in that one, as no mark of the field stands there)
+  const outer = sides.every((x) => linkOf(x) !== undefined) ? sides.find(ofField) : undefined
+  if (outer) return outer
   return outOfLink(near, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
 }
 
-/** the link that what `[from, to)` holds is a part of: it starts in the link, and some of that stays beside it (`to` none: to the end) */
+/**
+ * the link that what `[from, to)` holds is a part of: it starts in the link, and some of that stays beside it (`to` none:
+ * to the end). Of a link replaced whole among the words of a link that a field makes, that of the field
+ */
 export function linkOver(runs: RRun[], from: number, to?: number): string | undefined {
   const [l, r] = splitRuns(runs, from)
   const link = linkOf(r[0])
   if (link === undefined) return undefined
-  return linkOf(l[l.length - 1]) === link || (to !== undefined && linkOf(splitRuns(runs, to)[1][0]) === link) ? link : undefined
+  const sides = [l[l.length - 1], to === undefined ? undefined : splitRuns(runs, to)[1][0]]
+  return sides.some((x) => linkOf(x) === link) ? link : sides.find(ofField)?.lk
 }
 
 /**
