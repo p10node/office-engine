@@ -533,6 +533,10 @@
 .de-tabchar[data-on] { tab-size: 0; -moz-tab-size: 0; letter-spacing: 0; }
 .de-tabchar[data-on]::before { content: '\a0'; letter-spacing: var(--docx-gap, 0px); text-decoration-skip-spaces: none; }
 .de-tabchar[data-on]::after { content: '\200b'; }
+/* (a slide's, see docx/tabs.ts: one that begins a line, and one whose gap is not known yet) */
+.de-tabchar[data-on][data-next]::before { content: '\a\a0'; }
+.de-tabchar[data-on][data-wait]::before { content: none; }
+.de-tabchar[data-on][data-wait][data-next]::before { content: '\a'; }
 /* (the direction mark after it: before it, the caret behind the tab has no place) */
 .de-tabchar[data-on][data-dir="ltr"]::after { content: '\200b\200e'; }
 .de-tabchar[data-on][data-dir="rtl"]::after { content: '\200b\200f'; }

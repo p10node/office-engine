@@ -207,7 +207,7 @@ export interface TextEdit {
 function runContent(r: TRun, tabbed: boolean, alone: boolean): ReactNode {
   if (r.math) return mathEl(alone && r.math.a?.displaystyle ? { ...r.math, a: { ...r.math.a, display: 'block' } } : r.math)
   const text = r.sym ? symbolShown(r.symText ? symbolTyped(r.text, r.sym) : r.text, r.sym) : r.text
-  const out = tabbed ? tabPieces(text) : text
+  const out = tabbed ? tabPieces(text, undefined, undefined, false, true) : text
   return struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
 }
 

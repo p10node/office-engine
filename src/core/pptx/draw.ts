@@ -633,7 +633,8 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
+    // (`tabBreaks`: as on the slide, where the tabs of vertical text are the browser's)
+    for (const [i, p] of t.paras.entries()) out.push(Object.assign(await this.para(p, i), { tabBreaks: !t.vert }))
     return out
   }
 

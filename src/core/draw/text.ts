@@ -7,6 +7,7 @@
 import { mirrored, orderLine, resolveBidi, RTL } from '../bidi'
 import { around, type Around } from '../font/joining'
 import { decimalAt } from '../decimal'
+import { hasInk, TAB_SLACK } from '../tab-line'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
@@ -84,6 +85,8 @@ export interface ParaSpec {
    */
   tabs?: { pos: number; a: 'left' | 'center' | 'right' | 'decimal' }[]
   tabDef?: number
+  /** a tab whose stop is past the line's end begins the next line, before the text after it (PowerPoint); else that text alone goes there */
+  tabBreaks?: boolean
 }
 
 export interface LayoutOptions {
@@ -500,6 +503,13 @@ function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number
   return Math.max(0, w - (stop.a === 'center' ? after / 2 : after))
 }
 
+/** whether text stands after the tab at (`k`, `i`), before the paragraph ends or a line break: more than spaces and tabs */
+function goesOn(runs: Measured[], k: number, i: number): boolean {
+  let text = ''
+  for (let kk = k, at = i + 1; kk < runs.length && !runs[kk].br && !/[\n\r\v]/.test(text); kk++, at = 0) text += runs[kk].text.slice(at)
+  return hasInk(text)
+}
+
 /** greedy line breaking: a line ends at the last break opportunity that fits, or inside a word longer than the line */
 function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean, para: ParaSpec, edge: number, firstX: number): Line[] {
   const lines: Line[] = []
@@ -541,6 +551,17 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
           const first = lines.length === 0
           // (from the box's left: where the line starts, and what is on it)
           w = tabWidth(para, runs, k, i, width + (first ? firstX : para.marL), first, wrap ? edge : Infinity)
+          const over = width + w - avail(first)
+          if (wrap && para.tabBreaks && over > 0) {
+            // (a hair past it is at the end; with no text after it a tab makes no line)
+            if (over <= TAB_SLACK || !goesOn(runs, k, i)) w = Math.max(0, w - over)
+            else if (width > 0) {
+              push({ run: k, at: i }, inked, true)
+              width = inked = 0
+              brk = null
+              w = tabWidth(para, runs, k, i, para.marL, false, edge)
+            }
+          }
         } else w = (Math.floor(width / DEFAULT_TAB) + 1) * DEFAULT_TAB - width
         r.adv[i] = w
       }

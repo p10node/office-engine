@@ -1,0 +1,101 @@
+/** On a slide a tab whose stop is past the end of its line begins the next line, with the text after it (#1792) */
+import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
+
+useBrowser()
+
+const e = (px: number) => px * 9525
+/** (stops every 100 px; the box is 330 px wide, without insets) */
+const para = (text: string, at = '') =>
+  `<a:p><a:pPr defTabSz="${e(100)}"${at}/>${text.split('|').map((t) => (t === 'BR' ? '<a:br/>' : `<a:r><a:rPr lang="en-US" sz="1200"><a:latin typeface="Arial"/></a:rPr><a:t>${t.replace(/\t/g, '&#9;')}</a:t></a:r>`)).join('')}</a:p>`
+const box = (id: number, y: number, paras: string, body = '') =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="T${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="${e(y)}"/><a:ext cx="${e(330)}" cy="${e(100)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"${body}/><a:lstStyle/>${paras}</p:txBody></p:sp>`
+
+async function open(shapes: string) {
+  const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
+  const xml = strFromU8(z['ppt/slides/slide1.xml'])
+  z['ppt/slides/slide1.xml'] = strToU8(xml.slice(0, xml.indexOf('<p:grpSpPr')) + '<p:grpSpPr/>' + shapes + xml.slice(xml.indexOf('</p:spTree>')))
+  const file = Buffer.from(zipSync(z))
+  const v = await viewer({ src: 'gen/tabs.pptx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/tabs.pptx', (r) => r.fulfill({ body: file })) })
+  await text(v, 10).waitFor()
+  await v.page.waitForTimeout(300)
+  return v
+}
+const text = (v: Viewer, id: number) => v.page.locator(`.de-slide-frame[data-slide="1"] [data-top="${id}"] .de-txt`)
+/** the words of each paragraph of a box, each with `x,line` (a place within 1.5 px of a multiple of 50 is that), and how many lines it is high */
+const words = (v: Viewer, id: number) =>
+  text(v, id).evaluate((box) => {
+    const all = box.getBoundingClientRect()
+    const scale = all.width / 330
+    return [...box.querySelectorAll('[data-tabs]')].map((p) => {
+      const top = p.getBoundingClientRect().top
+      const high = parseFloat(getComputedStyle(p).fontSize) * 1.2 * scale
+      const walk = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+      const out: string[] = []
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        for (const m of n.nodeValue!.matchAll(/[^\s\u200b]+/g)) {
+          const r = document.createRange()
+          r.setStart(n, m.index)
+          r.setEnd(n, m.index + m[0].length)
+          const b = r.getClientRects()[0]
+          const x = (b.left - all.left) / scale
+          const stop = Math.round(x / 50) * 50
+          out.push(`${m[0]} ${Math.abs(x - stop) < 1.5 ? stop : Math.round(x)},${Math.round((b.top - top) / high)}`)
+        }
+      return `${out.join(' ')} (${Math.round(p.getBoundingClientRect().height / high)})`
+    })
+  })
+
+test('the word before the tab stays on its line, the tab goes to the first stop of the next; with no text after it, it makes no line', async () => {
+  const v = await open(
+    box(10, 0, para('ab\tcd\tef\tgh') + para('ab\tcd\tef\tgh\tij') + para('ab\tcd\tef\tgh\t') + para('ab\tcd|\tef\tgh|\t|ij')) +
+      box(11, 150, para('ab\tcd\tef\tgh\t\tij') + para('ab\tcd\tef\tgh\t|BR|ij') + para('\tab\tcd\tef\tgh', ` marL="${e(50)}" indent="${e(-50)}"`)) +
+      box(12, 300, para('mmmmm\tab\tcd\tef\tgh'), ' wrap="none"') +
+      box(13, 450, para('ab\tcd\tef\tgh\tij', ' algn="r"')),
+  )
+  const want = {
+    10: ['ab 0,0 cd 100,0 ef 200,0 gh 300,0 (1)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1 (2)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 (1)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1 (2)'],
+    11: ['ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 200,1 (2)', 'ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 0,1 (2)', 'ab 50,0 cd 100,0 ef 200,0 gh 300,0 (1)'],
+    12: ['mmmmm 0,0 ab 100,0 cd 200,0 ef 300,0 gh 400,0 (1)'],
+  }
+  for (const [id, lines] of Object.entries(want)) expect(await words(v, Number(id)), id).toEqual(lines)
+  // (a line at the right: its last word ends at the edge)
+  expect((await words(v, 13))[0]).toMatch(/ gh 31\d,0 ij 32\d,1 \(2\)$/)
+  expect(v.errors).toEqual([])
+})
+
+test('while it is typed: the tab goes to the next line when text comes after it, and back when that is taken away', async () => {
+  const v = await open(box(10, 0, para('ab\tcd\tef\tgh')) + box(11, 150, para('other')))
+  await text(v, 10).click({ position: { x: 4, y: 6 } })
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.keyboard.press('ControlOrMeta+End')
+  const one = 'ab 0,0 cd 100,0 ef 200,0 gh 300,0'
+  const two = one.replace('gh', 'ghk')
+  const shows = async (want: string) => {
+    await v.page.waitForTimeout(150)
+    expect(await words(v, 10)).toEqual([want])
+  }
+  await v.page.keyboard.press('Tab')
+  await shows(`${one} (1)`)
+  await v.page.keyboard.type('ij')
+  await shows(`${one} ij 100,1 (2)`)
+  // the caret goes by characters: before the tab it is behind "gh", where typed text goes on
+  for (let i = 0; i < 3; i++) await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.type('k')
+  await shows(`${two} ij 100,1 (2)`)
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.type('l')
+  await shows(`${two} lij 100,1 (2)`)
+  for (let i = 0; i < 2; i++) await v.page.keyboard.press('Delete')
+  await v.page.keyboard.press('Backspace')
+  await shows(`${two} (1)`)
+  await v.page.keyboard.type('m')
+  await v.page.keyboard.press('Escape')
+  await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+  await shows(`${two} m 100,1 (2)`)
+  const saved = strFromU8(unzipSync((await v.save()).bytes)['ppt/slides/slide1.xml'])
+  expect([...saved.matchAll(/<a:t[^>]*>([^<]*)/g)].map((m) => m[1]).join('').replace(/&#9;/g, '\t')).toBe('ab\tcd\tef\tghk\tmother')
+  expect(v.errors).toEqual([])
+})
