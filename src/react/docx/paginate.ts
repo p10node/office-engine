@@ -354,8 +354,13 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
   return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(notes ? { notes } : {}) } }
 }
 
-/** the header rows of a table (none when it has no other rows) */
-const headRows = (l: Lines | undefined): number => (l?.head && l.head < l.ys.length - 1 ? l.head : 0)
+/** the header rows of a table, with rows below them that take no place (none when it shows no other rows) */
+function headRows(l: Lines | undefined): number {
+  const n = l ? l.ys.length - 1 : 0
+  let head = l?.head ?? 0
+  while (head && head < n && l!.ys[head + 1] - l!.ys[head] < EPS) head++
+  return head < n && l!.ys[head] - l!.ys[0] > EPS ? head : 0
+}
 
 /** those it repeats at the top of the pages it goes on on */
 export function headOf(l: Lines | undefined, avail: number): number {
@@ -739,8 +744,12 @@ function cutPages(
     return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n], ps: b.t === 'p' ? b.ps : undefined }
   }
   type Shape = ReturnType<typeof shape>
-  /** a cut before line / row `j` the block allows: a table below its header rows, not inside a merged cell kept whole */
-  const cuts = (s: Shape, j: number) => j > 0 && j < s.n && j > s.head && !s.keep?.has(j)
+  /**
+   * a cut before line / row `j` the block allows: a table below its header rows (only at the top of a page do those it
+   * does not repeat stand alone, where nothing below them fits), not inside a merged cell kept whole, nor below rows
+   * that take no place at the top of it: nothing of the table would be on the page
+   */
+  const cuts = (s: Shape, j: number) => j > 0 && j < s.n && j > (atTop() ? s.head : s.heads) && !s.keep?.has(j) && s.ys[j] - s.ys[0] > EPS
   /**
    * the keep rules of a paragraph allow a part [k, j): it is not split when it keeps its lines together (and fits a
    * page); widow / orphan control (on unless turned off) leaves neither its first nor its last line alone on a page
@@ -798,7 +807,7 @@ function cutPages(
         // its rows down to the first that does not keep with the next, after the header rows
         const keeps = keptOf(b, s)
         let r = 0
-        while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
+        while (r < s.n - 1 && (keeps[r] || r < s.heads || s.ys[r + 1] - s.ys[0] < EPS)) r++
         last = !keeps[r]
         need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
       } else if (s.ps?.keepNext) need += Math.max(s.h + down, low)
@@ -1107,7 +1116,7 @@ function cutPages(
         const above = apart ? pieceH(k, k) - (h - ys[n]) + apart / 2 : k > 0 ? headH : 0
         const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, atTop(), after)
         // (not after the header rows alone)
-        if (upto !== undefined && upto < stop && (upto === k || (upto <= s.heads && !atTop()))) {
+        if (upto !== undefined && upto < stop && (upto === k || ((upto <= s.heads || ys[upto] - ys[k] < EPS) && !atTop()))) {
           next(k)
           continue
         }
@@ -1128,12 +1137,14 @@ function cutPages(
       // the most lines / rows that fit
       let j = best(k, room, (x) => cuts(s, x) && kept(s, k, x))
       // the first row that does not fit, cut between lines of its cells into what is left
-      const first = k === 0 ? s.heads : k
+      // (where not even one fits it is the first, or the one below the header rows that stand above it on every page)
+      let first = k === 0 ? s.head : k
+      while (first < n - 1 && ys[first + 1] - ys[first] < EPS) first++
       const r = j < 0 ? first : j
       const row = rows?.[r]
       // (nor is that row the first after header rows not yet at the top of a page: they would stand alone with its start)
       // (a header row is cut only when it is higher than the page it begins)
-      if (row && (r >= heads || (atTop() && row.h > avail)) && !(!atTop() && r === heads && r > k)) {
+      if (row && (r >= heads || (atTop() && r === first && row.h > avail)) && !(!atTop() && r === heads && r > k)) {
         // (what the part takes beside the text of that row: everything of one that ends where the row's text begins)
         const before = notesOf(k, r)?.h ?? 0
         const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 }) - before

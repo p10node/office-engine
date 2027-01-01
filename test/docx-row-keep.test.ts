@@ -37,7 +37,7 @@ async function pdf(body: string): Promise<string[][]> {
   })
 }
 
-/** the same pages by the view's pagination, with the heights of one line a paragraph or row (a row of `tall` lines) */
+/** the same pages by the view's pagination, with the heights of one line a paragraph, and of its first cell's a row (or of `tall` lines) */
 async function view(body: string, tall: Record<string, number> = {}, cols = 1): Promise<string[][]> {
   const { blocks } = await open(body)
   const text = (b: Block): string => (b.t === 'p' ? b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('') : '')
@@ -47,7 +47,7 @@ async function view(body: string, tall: Record<string, number> = {}, cols = 1): 
   for (const b of blocks) {
     const ys = [0]
     if (b.t === 'tbl') {
-      b.rows.forEach((_, r) => ys.push(ys[r] + 16 * (tall[rowText(b, r)] ?? 1)))
+      b.rows.forEach((_, r) => ys.push(ys[r] + 16 * (tall[rowText(b, r)] ?? rowText(b, r).split('\n').length)))
       let head = 0
       while (b.rows[head]?.header) head++
       lines.set(b, { ys, head })
@@ -63,7 +63,7 @@ async function view(body: string, tall: Record<string, number> = {}, cols = 1): 
       else {
         const from = i === p.start ? p.from : 0
         const to = i === p.end - 1 && p.to !== undefined ? p.to : b.rows.length
-        for (let r = from; r < to; r++) out.push(rowText(b, r))
+        for (let r = from; r < to; r++) out.push(...rowText(b, r).split('\n'))
       }
     }
     return out.filter(Boolean)
@@ -75,6 +75,8 @@ const cell = (text: string, pPr = '') => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type
 const row = (text: string, pPr = '', trPr = '<w:cantSplit/>', second = '') => `<w:tr><w:trPr>${trPr}</w:trPr>${cell(text, pPr)}${second}</w:tr>`
 const tbl = (...rows: string[]) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${rows.join('')}</w:tbl>`
 const before = (n: number) => Array.from({ length: n }, (_, i) => para(`p${i}`)).join('')
+/** the text of a row of `n` lines */
+const high = (text: string, n: number) => Array.from({ length: n }, (_, i) => `${text}${i + 1}`).join('\n')
 const signature = tbl(row('Title', KEEP), row('Sign', KEEP), row('Name', KEEP)) + para('End')
 
 /** the page each of `words` is on, by both, which agree */
@@ -130,6 +132,14 @@ describe('rows kept with the next', () => {
     expect(await pages(before(PAGE - 3) + from, ['H', 'a', 'c'])).toEqual([2, 2, 2])
   })
 
+  test('a paragraph kept with a table goes with its header rows and the first row below them, however high they are (#1936)', async () => {
+    const t = (n: number) => tbl(row(high('H', n), '', '<w:cantSplit/><w:tblHeader/>'), row('a'), row('b')) + para('End')
+    for (const n of [5, 30]) {
+      expect(await pages(before(PAGE - n - 2) + para('Lead', KEEP) + t(n), ['Lead', 'H1', 'a', 'b'])).toEqual([1, 1, 1, 2])
+      expect(await pages(before(PAGE - n - 1) + para('Lead', KEEP) + t(n), ['Lead', 'H1', 'a', 'b'])).toEqual([2, 2, 2, 2])
+    }
+  })
+
   test('in text columns the rows move to the next page together from the last column', async () => {
     const two = '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:pPr></w:p>'
     expect(await pages(before(PAGE * 2 - 2) + signature + two, rows.slice(0, 3), undefined, 2)).toEqual([2, 2, 2])
@@ -139,6 +149,48 @@ describe('rows kept with the next', () => {
   test('without "keep with next" the table is cut as before', async () => {
     const t = tbl(row('a'), row('b'), row('c')) + para('End')
     expect(await pages(before(PAGE - 1) + t, ['a', 'b', 'c'])).toEqual([1, 2, 2])
+  })
+})
+
+describe('header rows of any height (#1936)', () => {
+  const HEAD = '<w:cantSplit/><w:tblHeader/>'
+
+  test('go to the next page with the first row below them, where that does not fit', async () => {
+    const t = (...heads: number[]) => tbl(...heads.map((n, i) => row(high(`H${i}-`, n), '', HEAD)), row('a'), row('b')) + para('End')
+    // (the first is lower than half a page: repeated)
+    for (const heads of [[20], [27], [40], [10, 20, 5]]) {
+      const n = heads.reduce((a, b) => a + b, 0)
+      const first = heads.map((_, i) => `H${i}-1`)
+      expect(await pages(before(PAGE - n - 1) + t(...heads), [...first, 'a', 'b'])).toEqual([...first.map(() => 1), 1, 2])
+      for (const less of [0, 2, 9]) expect(await pages(before(PAGE - n + less) + t(...heads), [...first, 'a', 'b'])).toEqual([...first.map(() => 2), 2, 2])
+    }
+    // those that fill a page have it alone
+    expect(await pages(before(3) + t(30, 24), ['p2', 'H0-1', 'H1-24', 'a', 'b'])).toEqual([1, 2, 2, 3, 3])
+  })
+
+  test('made-up documents: both make the same pages, and a header row ends one only at its top', async () => {
+    let seed = 1936
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+    for (let d = 0; d < 80; d++) {
+      const words: string[] = []
+      const heads = new Set<string>()
+      let body = ''
+      for (let t = 0; t < 3; t++) {
+        for (let i = rnd(50); i > 0; i--) body += para((words.push(`p${words.length}`), words.at(-1)!), rnd(8) ? '' : KEEP)
+        const k = 1 + rnd(3)
+        const rows = Array.from({ length: k + 1 + rnd(30) }, (_, r) => {
+          const text = high(`r${words.length}-`, r < k ? 1 + rnd(18) : 1 + rnd(3))
+          words.push(...text.split('\n'))
+          if (r < k) for (const w of text.split('\n')) heads.add(w)
+          return row(text, '', r < k ? HEAD : '<w:cantSplit/>')
+        })
+        body += tbl(...rows) + para((words.push(`e${words.length}`), words.at(-1)!))
+      }
+      const [a, b] = [await pdf(body), await view(body)]
+      const of = (got: string[][]) => words.map((w) => `${w} ${got.findIndex((p) => p.includes(w)) + 1}`)
+      expect({ d, pages: of(b) }).toEqual({ d, pages: of(a) })
+      expect({ d, ends: b.filter((p) => heads.has(p.at(-1)!) && !p.every((w) => heads.has(w))) }).toEqual({ d, ends: [] })
+    }
   })
 })
 
