@@ -57,9 +57,13 @@ async function ods(body: string, opts: { auto?: string; styles?: string; setting
   return new Uint8Array(await (await writeZip(files)).arrayBuffer())
 }
 
-/** the parts of the XLSX an .ods converts to */
+/** a flat .fods around spreadsheet content */
+const fods = (body: string) =>
+  new TextEncoder().encode(`<office:document ${NS} office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>${body}</office:spreadsheet></office:body></office:document>`)
+
+/** the parts of the XLSX an .ods or a .fods converts to */
 async function converted(bytes: Uint8Array) {
-  const conv = await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>]))))
+  const conv = bytes[0] === 0x3c ? await convertFlatOdf(bytes) : await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>]))))
   const zip = await ZipArchive.open(new BlobSource(conv!.file))
   return (path: string) => zip.text(path)
 }
@@ -424,6 +428,17 @@ describe('ods → xlsx: tables', () => {
     expect(two).toContain('<pane ySplit="3" topLeftCell="A11" activePane="bottomLeft" state="frozen"/>')
   })
 
+  test('settings: zeros and headings that are not shown', async () => {
+    const item = (name: string, v: boolean) => `<config:config-item config:name="${name}" config:type="boolean">${v}</config:config-item>`
+    const view = async (on: boolean) => {
+      const settings = `<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>${item('ShowZeroValues', on)}${item('ShowGrid', true)}${item('HasColumnRowHeaders', on)}</config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>`
+      const part = await converted(await ods(`<table:table table:name="Plan">${rowXml(cellXml(num(0), '0'))}</table:table>`, { settings }))
+      return /<sheetView [^>]*>/.exec(await part('xl/worksheets/sheet1.xml'))![0]
+    }
+    expect(await view(false)).toBe('<sheetView workbookViewId="0" tabSelected="1" showRowColHeaders="0" showZeros="0">')
+    expect(await view(true)).toBe('<sheetView workbookViewId="0" tabSelected="1">')
+  })
+
   test('hyperlinks into the workbook and comments shown on the sheet', async () => {
     const link = '<table:table-cell office:value-type="string"><text:p><text:a xlink:href="#Two.B2" xlink:type="simple">Go</text:a></text:p></table:table-cell>'
     const note = '<office:annotation office:display="true"><dc:creator>Ann</dc:creator><text:p>First line</text:p><text:p>Second line</text:p></office:annotation>'
@@ -437,6 +452,15 @@ describe('ods → xlsx: tables', () => {
     const part = await converted(bytes)
     expect(await part('xl/worksheets/sheet1.xml')).toContain('<hyperlink ref="A1" location="Two!B2" display="Two.B2"/>')
     expect(await part('xl/drawings/vmlDrawing1.vml')).toContain('visibility:visible')
+  })
+
+  test('a link to a file beside the spreadsheet is one to a file beside the workbook', async () => {
+    const hrefs = ['../report.pdf', '../docs/plan%20a.odt', '../../other/my file.ods', '../', 'https://example.org/../a']
+    const body = `<table:table table:name="S">${hrefs.map((x) => `<table:table-row>${cellXml('office:value-type="string"', `<text:a xlink:type="simple" xlink:href="${x}">x</text:a>`)}</table:table-row>`).join('')}</table:table>`
+    const targets = async (bytes: Uint8Array) => [...(await (await converted(bytes))('xl/worksheets/_rels/sheet1.xml.rels')).matchAll(/ Target="([^"]*)"/g)].map((m) => m[1])
+    // an address in a package counts from inside it, one in a flat file from the folder
+    expect(await targets(await ods(body))).toEqual(['report.pdf', 'docs/plan%20a.odt', '../other/my%20file.ods', './', 'https://example.org/../a'])
+    expect(await targets(fods(body))).toEqual(['../report.pdf', '../docs/plan%20a.odt', '../../other/my%20file.ods', '../', 'https://example.org/../a'])
   })
 
   test('password-protected packages are refused with a clear error', async () => {
@@ -475,7 +499,8 @@ describe('ods → xlsx: formulas and number formats', () => {
       ['of:=([.A2]=[.C2])AND([.B2]=[.D2])', 'AND((A2=C2),(B2=D2))'],
       ['of:="say ""hi"" ; [.A1]"', '"say ""hi"" ; [.A1]"'],
       ['of:=[#REF!]+1', '#REF!+1'],
-      ["of:=['file:///x.ods'#$Sheet1.A1]", '#REF!'],
+      // (a file this one keeps nothing of: the cell keeps its value)
+      ["of:=['file:///x.ods'#$Sheet1.A1]+1", undefined],
       ['oooc:=SUM([.A1:.B2])', 'SUM(A1:B2)'],
       ['msoxl:=SUM(A1:B2)', 'SUM(A1:B2)'],
       ['of:=TRUE()', 'TRUE()'],
@@ -574,6 +599,106 @@ describe('ods → xlsx: formulas and number formats', () => {
     expect(f('bool')).toBe('"TRUE";"TRUE";"FALSE"')
     expect(f('txt')).toBe('"Code "@')
     expect(f('three')).toBe('#,##0;[Red]-#,##0.00;0')
+  })
+})
+
+describe('names that Excel does not take (.ods)', () => {
+  const num = (v: number, formula = '') => cellXml(`${formula && `table:formula="of:=${formula}"`} office:value-type="float" office:value="${v}"`, String(v))
+  const line = (...cells: string[]) => `<table:table-row>${cells.join('')}</table:table-row>`
+  const link = (to: string) => `<table:table-cell office:value-type="string"><text:p><text:a xlink:href="${to}" xlink:type="simple">${to}</text:a></text:p></table:table-cell>`
+  const range = (name: string, addr: string) => `<table:named-range table:name="${name}" table:base-cell-address="$Order.$A$1" table:cell-range-address="${addr}"/>`
+  const expression = (name: string, e: string) => `<table:named-expression table:name="${name}" table:base-cell-address="$Order.$A$1" table:expression="of:=${e}"/>`
+  const names = (...list: string[]) => `<table:named-expressions>${list.join('')}</table:named-expressions>`
+  const table = (name: string, attrs: string, ...inner: string[]) => `<table:table table:name="${name}" ${attrs}>${inner.join('')}</table:table>`
+  const definedNames = (wb: string) => Object.fromEntries([...wb.matchAll(/<definedName name="([^"]*)"(?: localSheetId="(\d+)")?[^>]*>([^<]*)/g)].map((m) => [m[2] ? `${m[1]} of ${m[2]}` : m[1], m[3]]))
+  const formulas = (xml: string) => [...xml.matchAll(/<f>([^<]*)/g)].map((m) => m[1])
+
+  // (the columns of LibreOffice ended at AMJ: `TAX2024` was no cell there)
+  test('one that is a cell there is called otherwise, and so it is in each formula, name and link', async () => {
+    const bytes = await ods(
+      table('Order', '', line(num(100), num(0.2)), line(num(20, '[.A1]*TAX2024')), line(num(20, '[.A1]*tax2024')), line(num(41, 'Twice+1')), line(num(20, 'SUM(INDEX(ROW2;2))')), line(link('#TAX2024'))) +
+        names(range('TAX2024', '$Order.$B$1'), expression('Twice', '[$Order.$A$1]*TAX2024*2'), range('ROW2', '$Order.$A$1:.$B$2')),
+    )
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    expect([1, 2, 3, 4].map((r) => after.text(r, 0))).toEqual(['40', '40', '81', '40'])
+    const saved = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(definedNames((await saved.text('xl/workbook.xml'))!)).toEqual({ _TAX2024: 'Order!$B$1', Twice: 'Order!$A$1*_TAX2024*2', _ROW2: 'Order!$A$1:$B$2' })
+    const xml = (await saved.text('xl/worksheets/sheet1.xml'))!
+    expect(formulas(xml)).toEqual(['A1*_TAX2024', 'A1*_TAX2024', 'Twice+1', 'SUM(INDEX(_ROW2,2,0))'])
+    expect(xml).toContain('location="_TAX2024"')
+  })
+
+  // ([MS-XLSB] 2.5.166: no address of a cell, and nothing that begins with a row or a column by its number. The one past
+  // the last row is a name to Excel, and a row of a large text file here)
+  test('only those are, and no two become the same', async () => {
+    const list = ['XFD1', 'XFE1', 'YTD2024', 'T0', 'Q20241231', 'C2H6', 'r1', 'Rate', '_TAX1', 'TAX1', '_TAX1_2', 'Net_', 'Net?', 'Größe', 'µ']
+    const part = await converted(await ods(table('Order', '', ...list.map((n) => line(num(1, `${n}*2`)))) + names(...list.map((n, i) => range(n, `$Order.$B$${i + 1}`)))))
+    const called = ['_XFD1', 'XFE1', 'YTD2024', 'T0', '_Q20241231', '_C2H6', '_r1', 'Rate', '_TAX1', '_TAX1_3', '_TAX1_2', 'Net_', 'Net__2', 'Größe', 'µ']
+    expect(definedNames(await part('xl/workbook.xml'))).toEqual(Object.fromEntries(called.map((n, i) => [n, `Order!$B$${i + 1}`])))
+    expect(formulas(await part('xl/worksheets/sheet1.xml'))).toEqual(called.map((n) => `${n}*2`))
+  })
+
+  test('a name of one sheet, used on another', async () => {
+    const bytes = await ods(
+      table('Order', '', line(num(6, 'Two.rate*2'), num(10, "'It''s'.VAT19*2"), num(10, "$'It''s'.$$VAT19*2"), num(14, 'rate*2')), line(num(8, "['It''s'.A1]+Two.rate"), link('#Two.rate'))) +
+        table('Two', '', line(num(3)), names(range('rate', '$Two.$A$1'))) +
+        table("It's", '', line(num(5, 'VAT19'), num(5)), names(range('VAT19', "$'It''s'.$B$1"))) +
+        names(expression('rate', '7')),
+    )
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(1)
+    await sheet(2)
+    await sheet(0)
+    await engine.call('xlsx.set', [1, [{ r: 0, c: 0, input: '30' }]])
+    await engine.call('xlsx.set', [2, [{ r: 0, c: 1, input: '50' }]])
+    const after = await sheet(0)
+    expect([after.row(0, 4), after.text(1, 0)]).toEqual([['60', '100', '100', '14'], '80'])
+    const part = await converted(bytes)
+    const xml = await part('xl/worksheets/sheet1.xml')
+    expect(formulas(xml)).toEqual(['Two!rate*2', "'It''s'!_VAT19*2", "'It''s'!_VAT19*2", 'rate*2', "'It''s'!A1+Two!rate"])
+    expect(xml).toContain('location="Two!rate"')
+    expect(definedNames(await part('xl/workbook.xml'))).toEqual({ rate: '7', 'rate of 1': 'Two!$A$1', '_VAT19 of 2': "'It''s'!$B$1" })
+  })
+
+  // (LibreOffice keeps Excel's own names of an .xlsx beside what it made of them: two of one name are a damaged file)
+  test("the print area is the table's, whatever name there is for it besides", async () => {
+    const part = await converted(await ods(table('Order', 'table:print-ranges="$Order.$A$1:$Order.$B$3"', line(num(1)), names(range('_xlnm.Print_Area', '$Order.$A$1:.$C$9'), range('rate', '$Order.$A$1')))))
+    expect((await part('xl/workbook.xml')).match(/<definedName [^/]*/g)).toEqual(['<definedName name="_xlnm.Print_Area" localSheetId="0">Order!$A$1:$B$3<', '<definedName name="rate" localSheetId="0">Order!$A$1<'])
+  })
+})
+
+describe('how formulas are computed (.ods)', () => {
+  const line = (formula: string, v: number, style = '') => `<table:table-row>${cellXml(`${style && `table:style-name="${style}"`} ${formula && `table:formula="of:=${formula}"`} office:value-type="float" office:value="${v}"`, String(v))}</table:table-row>`
+  const book = (settings: string, ...lines: string[]) => ods(`${settings}<table:table table:name="S">${lines.join('')}</table:table>`, { auto: '<number:number-style style:name="N1"><number:number number:decimal-places="0" number:min-integer-digits="1"/></number:number-style><style:style style:name="whole" style:family="table-cell" style:data-style-name="N1"/>' })
+  const calcPr = async (bytes: Uint8Array) => /<calcPr[^>]*>/.exec(await (await converted(bytes))('xl/workbook.xml'))?.[0]
+  const afterwards = async (bytes: Uint8Array) => {
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    return [1, 2].map((r) => Math.round(Number(after.text(r, 0)) * 100) / 100)
+  }
+
+  test('in rounds, where they are in a circle and the file says so', async () => {
+    const rounds = (attrs: string) => `<table:calculation-settings table:case-sensitive="false"><table:null-date table:date-value="1904-01-01"/><table:iteration ${attrs}/></table:calculation-settings>`
+    // the interest is 10% of what is left once it is paid
+    const interest = (attrs: string) => book(rounds(attrs), line('', 100), line('[.A3]*0.1', 9), line('[.A1]-[.A2]', 91))
+    expect(await afterwards(await interest('table:status="enable"'))).toEqual([18.18, 181.82])
+    expect(await calcPr(await interest('table:status="enable"'))).toBe('<calcPr iterate="1" iterateCount="100" iterateDelta="0.001"/>')
+    expect(await calcPr(await interest('table:status="enable" table:steps="7" table:maximum-difference="0.05"'))).toBe('<calcPr iterate="1" iterateCount="7" iterateDelta="0.05"/>')
+    expect(await calcPr(await interest('table:status="enable" table:steps="1000000" table:maximum-difference="-1"'))).toBe('<calcPr iterate="1" iterateCount="32767" iterateDelta="0.001"/>')
+    expect(await calcPr(await interest('table:steps="7"'))).toBeUndefined()
+  })
+
+  test('with what the cells show, where the file says so', async () => {
+    const third = (attrs: string) => book(`<table:calculation-settings ${attrs}/>`, line('', 100), line('[.A1]/3', 33, 'whole'), line('[.A2]+[.A2]', 66, 'whole'))
+    expect(await afterwards(await third('table:precision-as-shown="true"'))).toEqual([67, 134])
+    expect(await calcPr(await third('table:precision-as-shown="true"'))).toBe('<calcPr fullPrecision="0"/>')
+    expect(await afterwards(await third('table:precision-as-shown="false"'))).toEqual([67, 133])
+    expect(await calcPr(await third(''))).toBeUndefined()
   })
 })
 
@@ -754,5 +879,213 @@ describe('number styles (.ods)', () => {
         ['N', 'currency', '2', 'office:currency="EUR"'], ['gb', 'currency', '3'],
       ]),
     ).toEqual(['-$1,234.50', '$1,234.50', '-$1,235', '€2.00', '£3.00'])
+  })
+})
+
+const num = (v: number | string) => `office:value-type="float" office:value="${v}"`
+const rowXml = (...cells: string[]) => `<table:table-row>${cells.join('')}</table:table-row>`
+/** opened as the page does; `set` types into a cell (A1 is 0, 0), `saved` is the sheet's XML as it is saved */
+async function edited(bytes: Uint8Array, name?: string) {
+  const book = await openBook(bytes, name)
+  await book.sheet(0)
+  const set = (r: number, c: number, input: string) => book.engine.call('xlsx.set', [0, [{ r, c, input }]])
+  const saved = async (path = 'xl/worksheets/sheet1.xml') => (await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))).text(path)
+  return { ...book, set, saved }
+}
+
+describe('what stands under merged cells (.ods)', () => {
+  // (Merge Cells of LibreOffice with "Keep the contents of the hidden cells", the choice it offers first)
+  const spans = (cols: number, rows: number) => `table:number-columns-spanned="${cols}" table:number-rows-spanned="${rows}"`
+  const under = (attrs: string, text?: string, more = '') => `<table:covered-table-cell ${attrs}>${more}${text === undefined ? '' : `<text:p>${text}</text:p>`}</table:covered-table-cell>`
+  const text = 'office:value-type="string"'
+
+  test('is counted by formulas, saved, and back when the cells are taken apart', async () => {
+    const note = '<office:annotation><dc:creator>Ann</dc:creator><text:p>paid</text:p></office:annotation>'
+    const book = await edited(
+      await ods(
+        `<table:table table:name="Costs">${rowXml(cellXml(text, 'May'), cellXml(`${num(10)} ${spans(1, 4)}`, '10'))}${rowXml(cellXml(text, 'June'), under(num(20), '20', note))}` +
+          `${rowXml(cellXml(text, 'July'), under(`table:formula="of:=[.B2]*2" ${num(40)}`, '40'))}${rowXml(cellXml(text, 'August'), under(text, 'none'))}` +
+          `${rowXml(cellXml(text, 'Other'), cellXml(num(5), '5'))}${rowXml(cellXml(text, 'Sum'), cellXml(`table:formula="of:=SUM([.B1:.B5])" ${num(75)}`, '75'))}</table:table>`,
+      ),
+    )
+    const shown = async () => (await book.sheet(0)).block.rows.map((r) => r.cells.find((c) => c[0] === 1)?.[1] ?? '')
+    expect((await book.sheet(0)).progress.merges).toEqual([{ r0: 0, c0: 1, r1: 3, c1: 1 }])
+    await book.set(4, 1, '6')
+    expect((await book.sheet(0)).text(5, 1)).toBe('76')
+    expect(await book.saved()).toMatch(/<c r="B2"[^>]*><v>20<\/v><\/c>.*<c r="B3"[^>]*><f>B2\*2<\/f><v>40<\/v><\/c>.*<c r="B4"[^>]* t="s">/)
+    await book.engine.call('xlsx.sheetOp', [0, { op: 'unmerge', range: { r0: 0, c0: 1, r1: 3, c1: 1 } }])
+    expect(await shown()).toEqual(['10', '20', '40', 'none', '6', '76'])
+    expect(((await book.engine.call('comments.list', [])) as DocComment[]).map((c) => [c.text, cellOf(c)])).toEqual([['paid', [1, 1]]])
+  })
+
+  test('has its own format, and the lines of the merged cell along its edges', async () => {
+    const auto =
+      '<number:date-style style:name="D"><number:year number:style="long"/><number:text>-</number:text><number:month number:style="long"/><number:text>-</number:text><number:day number:style="long"/></number:date-style>' +
+      '<style:style style:name="box" style:family="table-cell"><style:table-cell-properties fo:border="0.06pt solid #ff0000"/></style:style>' +
+      '<style:style style:name="day" style:family="table-cell" style:data-style-name="D"/>'
+    const day = 'table:style-name="day" office:value-type="date" office:date-value="2026-05-09"'
+    const sheet = (a: string, b: string, c: string) => `<table:table table:name="S">${rowXml(cellXml(`table:style-name="box" ${num(1)} ${spans(2, 2)}`, '1'), a)}${rowXml(b, c)}</table:table>`
+    const held = await converted(await ods(sheet(under(day, '2026-05-09'), under(num(2), '2'), under(day, '2026-05-09')), { auto }))
+    const styles = await held('xl/styles.xml')
+    const xfs = [...styles.slice(styles.indexOf('<cellXfs')).matchAll(/<xf numFmtId="(\d+)"[^>]*borderId="(\d+)"/g)]
+    const borders = [...styles.matchAll(/<border>.*?<\/border>/g)].map((m) => ['left', 'right', 'top', 'bottom'].filter((s) => m[0].includes(`<${s} style`)).join(' '))
+    const xml = await held('xl/worksheets/sheet1.xml')
+    const look = (ref: string) => {
+      const [, format, border] = xfs[Number(new RegExp(`<c r="${ref}"(?: s="(\\d+)")?`).exec(xml)![1] ?? 0)]
+      return [Number(format) >= 164, borders[Number(border)]]
+    }
+    expect([look('B1'), look('A2'), look('B2')]).toEqual([[true, 'right'], [false, 'bottom'], [true, 'right bottom']])
+    // (the same as cells that hold nothing have)
+    const empty = await converted(await ods(sheet(...([1, 2, 3].map(() => under('table:style-name="day"')) as [string, string, string])), { auto }))
+    expect((await empty('xl/styles.xml')).match(/<borders.*<\/borders>/)![0]).toBe(styles.match(/<borders.*<\/borders>/)![0])
+  })
+
+  test('makes no merged cell of its own, and repeats as other cells do', async () => {
+    const part = await converted(await ods(`<table:table table:name="S">${rowXml(cellXml(`${num(1)} ${spans(4, 1)}`, '1'), under(`${num(7)} ${spans(2, 1)}`, '7'), under(`${num(8)} table:number-columns-repeated="2"`, '8'))}</table:table>`))
+    const xml = await part('xl/worksheets/sheet1.xml')
+    expect(xml).toContain('<mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>')
+    expect(xml).toContain('<c r="B1"><v>7</v></c><c r="C1"><v>8</v></c><c r="D1"><v>8</v></c>')
+  })
+})
+
+describe('formulas that read another file (.ods)', () => {
+  const FILE = '&apos;file:///home/me/prices.ods&apos;#'
+  const text = (s: string) => cellXml('office:value-type="string"', s)
+  const number = (v: number) => cellXml(num(v), String(v))
+  const formula = (f: string, attrs: string, shown: string) => cellXml(`table:formula="of:=${f.replaceAll('FILE', FILE).replace(/"/g, '&quot;')}" ${attrs}`, shown)
+  /** the cells a file keeps of a sheet of another one, as LibreOffice writes them: a table of their own behind the sheets */
+  const kept = (sheet: string, rows: string, source = '<table:table-source xlink:type="simple" xlink:href="../prices.ods" table:mode="copy-results-only"/>') =>
+    `<table:table table:name="${FILE}${sheet}" table:print="false" table:style-name="ta_extref">${source}<table:table-column table:number-columns-repeated="3"/>${rows}</table:table>`
+  const auto = '<style:style style:name="ta_extref" style:family="table"><style:table-properties table:display="false"/></style:style>'
+  // (a cell of it is its value, whatever made that)
+  const prices = kept('Prices', rowXml(text('Bolt'), number(12.5)) + rowXml(text('Nut'), formula('[FILE$Prices.B1]-9.5', num(3), '3'))) + kept('Old &amp; new', rowXml(text('May')))
+  const order = (...rows: string[]) => `<table:table table:name="Order">${rows.join('')}</table:table>`
+
+  test('are computed from the cells the file keeps of it, which are no sheet of the workbook', async () => {
+    const book = await edited(
+      await ods(
+        order(
+          rowXml(text('Bolt'), number(4), formula('[.B1]*[FILE$Prices.B1]', num(50), '50')),
+          rowXml(text('Nut'), number(2), formula('VLOOKUP([.A2];[FILE$Prices.$A$1:.$B$2];2;0)*[.B2]*TAX', num(18), '18')),
+          // (the last of them has nothing in the other file)
+          rowXml(text('As of'), formula('[FILE$&apos;Old &amp; new&apos;.A1]', 'office:value-type="string" office:string-value="May"', 'May'), formula('[.B1]+[FILE$Prices.C9]', num(4), '4')),
+        ) +
+          prices +
+          '<table:named-expressions><table:named-expression table:name="TAX" table:base-cell-address="$Order.$A$1" table:expression="[FILE$Prices.$B$2]"/></table:named-expressions>'.replace('FILE', FILE),
+        { auto },
+      ),
+    )
+    const shown = async (b = book) => {
+      const s = await b.sheet(0)
+      return [0, 1, 2].map((r) => `${s.text(r, 1)} ${s.text(r, 2)}`)
+    }
+    expect(book.info.xlsx!.sheets.map((s) => s.name)).toEqual(['Order'])
+    expect(await shown()).toEqual(['4 50', '2 18', 'May 4'])
+    expect((await (await book.sheet(0)).detail(0, 2))!.formula).toBe('=B1*[1]Prices!B1')
+    await book.set(0, 1, '5')
+    await book.set(1, 0, 'Bolt')
+    expect(await shown()).toEqual(['5 62.5', '2 75', 'May 5'])
+
+    expect(await book.saved('xl/workbook.xml')).toMatch(/<\/sheets><externalReferences><externalReference r:id="rId4"\/><\/externalReferences><definedNames><definedName name="TAX">\[1\]Prices!\$B\$2</)
+    expect(await book.saved('xl/_rels/workbook.xml.rels')).toContain('<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/>')
+    expect(await book.saved('xl/externalLinks/_rels/externalLink1.xml.rels')).toContain('Target="prices.ods" TargetMode="External"')
+    expect(await book.saved('xl/externalLinks/externalLink1.xml')).toEndWith(
+      '<sheetNames><sheetName val="Prices"/><sheetName val="Old &amp; new"/></sheetNames><sheetDataSet>' +
+        '<sheetData sheetId="0"><row r="1"><cell r="A1" t="str"><v>Bolt</v></cell><cell r="B1"><v>12.5</v></cell></row><row r="2"><cell r="A2" t="str"><v>Nut</v></cell><cell r="B2"><v>3</v></cell></row><row r="9"><cell r="C9"/></row></sheetData>' +
+        '<sheetData sheetId="1"><row r="1"><cell r="A1" t="str"><v>May</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>',
+    )
+    expect(await book.saved('[Content_Types].xml')).toContain('<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>')
+    // saved and opened again, it goes on
+    const again = await edited(new Uint8Array(await ((await book.engine.call('save', [])) as Blob).arrayBuffer()), 'book.xlsx')
+    await again.set(0, 1, '2')
+    expect(await shown(again)).toEqual(['2 25', '2 75', 'May 2'])
+  })
+
+  test('hold their value alone where the file keeps nothing of it, or Excel computes them only while that file is open', async () => {
+    const rows = [
+      formula('[.B1]*[FILE$Sizes.B1]', num(7), '7'),
+      formula('SUM([FILE$Prices.B1:$Sizes.B2])', num(8), '8'),
+      formula('COUNTIF([FILE$Prices.A1:.A2];"Nut")+[.B1]', num(5), '5'),
+      formula('IF([.B1]>0;SUMIFS([FILE$Prices.B1:.B2];[FILE$Prices.A1:.A2];"Nut");0)', num(3), '3'),
+      formula('SUM(OFFSET([FILE$Prices.B1];0;0;2;1))', num(15.5), '15.5'),
+      // (beside it, one whose COUNTIF is of cells here)
+      formula('COUNTIF([.B1:.B2];">0")*[FILE$Prices.B2]', num(6), '6'),
+    ]
+    const book = await edited(await ods(order(...rows.map((f, r) => rowXml(text('x'), number(4 + r), f))) + prices, { auto }))
+    const xml = await book.saved()
+    expect(rows.map((_, r) => new RegExp(`<c r="C${r + 1}"[^>]*>(.*?)</c>`).exec(xml)![1])).toEqual(['<v>7</v>', '<v>8</v>', '<v>5</v>', '<v>3</v>', '<v>15.5</v>', '<f>COUNTIF(B1:B2,"&gt;0")*[1]Prices!B2</f><v>6</v>'])
+    await book.set(0, 1, '0')
+    expect((await book.sheet(0)).block.rows.map((r) => r.cells.find((c) => c[0] === 2)![1])).toEqual(['7', '8', '5', '3', '15.5', '3'])
+    // without that one nothing links to the other file
+    const none = await converted(await ods(order(...rows.slice(0, 5).map((f) => rowXml(text('x'), number(4), f))) + prices, { auto }))
+    expect(await none('xl/workbook.xml')).not.toContain('externalReferences')
+    expect(await none('[Content_Types].xml')).not.toContain('externalLink')
+  })
+
+  test('name the file where it is: beside a flat one, or at its own address', async () => {
+    const source = (href: string) => `<table:table-source xlink:type="simple" xlink:href="${href}"/>`
+    // (an apostrophe is doubled in a formula, and not in the name of a table)
+    const target = async (source: string, flat = false, name = 'prices.ods') => {
+      const read = formula('[FILE$Prices.A1]', num(1), '1').replace('prices.ods', name.replace('&apos;', '&apos;&apos;'))
+      const body = order(rowXml(read)) + kept('Prices', rowXml(number(1)), source).replace('prices.ods&apos;', `${name}&apos;`)
+      const part = await converted(flat ? fods(body) : await ods(body))
+      return / Target="([^"]*)"/.exec(await part('xl/externalLinks/_rels/externalLink1.xml.rels'))![1]
+    }
+    expect(await target(source('../../my prices.ods'))).toBe('../my%20prices.ods')
+    expect(await target(source('../prices.ods'), true)).toBe('../prices.ods')
+    expect(await target(source('http://example.org/a.ods'))).toBe('http://example.org/a.ods')
+    expect(await target('', false, 'Ann&apos;s.ods')).toBe("file:///home/me/Ann's.ods")
+  })
+})
+
+describe('rows and columns repeated on each page (.ods)', () => {
+  const cols = (n = 1) => `<table:table-column table:number-columns-repeated="${n}"/>`
+  const head = (kind: 'columns' | 'rows', x: string) => `<table:table-header-${kind}>${x}</table:table-header-${kind}>`
+  const line = rowXml(cellXml('office:value-type="string"', 'x'))
+  const titles = async (body: string) => {
+    const part = await converted(await ods(`<table:table table:name="My plan">${body}</table:table>`))
+    return /<definedName name="_xlnm.Print_Titles" localSheetId="0">(.*?)<\/definedName>/.exec(await part('xl/workbook.xml'))?.[1]
+  }
+
+  test('are the print titles of the sheet', async () => {
+    expect(await titles(cols() + head('columns', cols(2)) + cols(5) + line + head('rows', line + line) + line)).toBe("'My plan'!$B:$C,'My plan'!$2:$3")
+    expect(await titles(head('columns', cols()) + cols(5) + line)).toBe("'My plan'!$A:$A")
+    expect(await titles(cols(6) + head('rows', line) + line)).toBe("'My plan'!$1:$1")
+    expect(await titles(cols(6) + line)).toBeUndefined()
+  })
+
+  test('go from the first to the last of them where an outline group breaks them', async () => {
+    const group = (kind: 'column' | 'row', x: string) => `<table:table-${kind}-group>${x}</table:table-${kind}-group>`
+    const columns = head('columns', cols()) + group('column', head('columns', cols(2)) + cols()) + cols(3)
+    const rows = head('rows', line) + group('row', head('rows', line) + line) + line
+    expect(await titles(columns + rows)).toBe("'My plan'!$A:$C,'My plan'!$1:$2")
+  })
+})
+
+describe('rows hidden below the table (.ods)', () => {
+  const rows = (n: number, attrs = '') => `<table:table-row table:number-rows-repeated="${n}"${attrs}><table:table-cell table:number-columns-repeated="16384"/></table:table-row>`
+  const hidden = ' table:visibility="collapse"'
+  const text = rowXml(cellXml('office:value-type="string"', 'x'))
+  /** the rows of `list` that are shown, when the file is opened and when what was saved of it is */
+  const shown = async (table: string, ...list: number[]) => {
+    const first = await edited(await ods(`<table:table table:name="S">${table}</table:table>`))
+    await first.set(0, 1, '1')
+    const again = await edited(new Uint8Array(await ((await first.engine.call('save', [])) as Blob).arrayBuffer()), 'book.xlsx')
+    return [first, again].map((b) => list.filter((r) => !(b.engine as any).xlsx.sheetsData.get(0).rowHidden(r - 1)))
+  }
+
+  test('to the end of the sheet stay hidden, and the empty ones among the others shown', async () => {
+    const all = [1, 2, 3, 4, 5]
+    expect(await shown(text + rows(2) + text + rows(1) + rows(1_048_570, hidden) + rows(1, hidden), ...all, 6, 1000, 50_000, 1_048_576)).toEqual([all, all])
+    const far = [1, 2, 20_001]
+    expect(await shown(text + rows(20_000) + rows(1_028_575, hidden), ...far, 20_002, 1_048_576)).toEqual([far, far])
+    const part = await converted(await ods(`<table:table table:name="S">${text + rows(1) + rows(1_048_574, hidden)}</table:table>`))
+    expect(await part('xl/worksheets/sheet1.xml')).toMatch(/<sheetFormatPr [^>]* zeroHeight="1"\/>.*<\/c><\/row><row r="2"><\/row><\/sheetData>/)
+  })
+
+  test('to a row before its end stay hidden too, and what comes after them is shown', async () => {
+    expect(await shown(text + rows(2999, hidden), 1, 2, 3000, 3001, 1_048_576)).toEqual([[1, 3001, 1_048_576], [1, 3001, 1_048_576]])
+    // (rows taken out above a hidden end: as many at the end are shown)
+    expect(await shown(text + rows(1_048_275, hidden), 1, 2, 1_048_276, 1_048_277, 1_048_576)).toEqual([[1, 1_048_277, 1_048_576], [1, 1_048_277, 1_048_576]])
   })
 })

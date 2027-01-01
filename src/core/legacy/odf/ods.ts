@@ -10,7 +10,7 @@
  * last column: those are never expanded. Empty rows below the content are dropped (unless formatted, and few),
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
-import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlDefinedNames, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText, xText } from '../../raw'
 import { digitPx } from '../../xlsx/digits'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
@@ -21,16 +21,21 @@ import { addDocProps } from '../props'
 import { filterOf } from './ods-filter'
 import { fallbackFormat } from './ods-format'
 import { excelFormula, excelRef, isBlock, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
+import { isKept, type KeptCells, LinkedFiles } from './ods-linked'
 import { pageSetup, viewSettings } from './ods-page'
-import { CellFormats } from './ods-styles'
-import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName } from './ods-values'
+import { CellFormats, type Under } from './ods-styles'
+import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName, spanOf } from './ods-values'
 
 const MAX_ROWS = 1_048_576
 const MAX_COLS = 16_384
 /** cells written in all: a guard against a small file repeating cells millions of times */
 const MAX_CELLS = 3_000_000
+/** cells of a sheet of another file, past which the formulas that read it hold their values alone */
+const MAX_KEPT = 500_000
 /** empty but formatted rows kept below the last row with content */
 const TRAIL_ROWS = 1000
+/** rows in all that are written only to say that they are hidden, or shown in a sheet that hides what is not written */
+const MAX_LISTED = 500_000
 /** a row's last run of empty cells longer than this pads it to the end */
 const PAD = 16
 /** LibreOffice's default row height and column width (pt) */
@@ -166,12 +171,20 @@ class OdsConverter {
   private dateBase = Date.UTC(1899, 11, 30)
   private cells = 0
   private truncated = false
+  private listable = MAX_LISTED
   private view: ReturnType<typeof viewSettings>
-  private defined: string[] = []
+  /** the defined names written, each by its sheet and its name in lower case */
+  private defined = new Map<string, string>()
   private sheetOf = (s: string) => this.names.get(s) ?? this.lowerNames.get(s.toLowerCase()) ?? s
+  /** the file's names that a workbook writes otherwise, in lower case: one Excel does not take (`tax2024`), and one of a sheet on another (`costs.rate`) */
+  private renamed = new Map<string, string>()
+  private nameOf = (name: string, sheet?: string) => this.renamed.get((sheet === undefined ? name : `${sheet}.${name}`).toLowerCase())
   /** the named ranges, in lower case, and whether each is of several rows and columns (wherever it is defined) */
   private blocks = new Map<string, boolean>()
-  private block = (name: string) => this.blocks.get(name.toLowerCase()) ?? false
+  private block = (name: string) => this.blocks.get(name.slice(name.lastIndexOf('!') + 1).toLowerCase()) ?? false
+  /** the sheets, and what the file keeps of those of other files */
+  private tables: ONode[]
+  private linked: LinkedFiles
 
   constructor(
     private pkg: OdfPackage,
@@ -179,6 +192,9 @@ class OdsConverter {
   ) {
     this.fmts = new CellFormats(pkg.styles)
     this.view = viewSettings(pkg.settings)
+    const all = children(body, 'table:table')
+    this.tables = all.filter((t) => !isKept(t))
+    this.linked = new LinkedFiles(pkg, all.filter(isKept), (t) => this.keptCells(t))
     const nd = child(child(body, 'table:calculation-settings'), 'table:null-date')?.attrs['table:date-value']
     if (nd && nd.startsWith('1904-01-01')) {
       this.date1904 = true
@@ -199,9 +215,11 @@ class OdsConverter {
 
   private colStyles = new Map<string, { width?: number; pageBreak: boolean }>()
 
-  private columns(table: ONode): ColRun[] {
-    const out: ColRun[] = []
+  /** the columns, and those repeated on each page, the first and the last: an outline group among them breaks their element */
+  private columns(table: ONode): { cols: ColRun[]; header?: [number, number] } {
+    const cols: ColRun[] = []
     let c = 0
+    let header: [number, number] | undefined
     const walk = (n: ONode, level: number, depth: number) => {
       if (depth > 32) return
       for (const k of children(n)) {
@@ -216,16 +234,21 @@ class OdsConverter {
             this.colStyles.set(sn, st)
           }
           const vis = k.attrs['table:visibility']
-          out.push({ start: c, end: c + count, width: st.width, hidden: !!vis && vis !== 'visible', style: k.attrs['table:default-cell-style-name'], level, pageBreak: st.pageBreak })
+          cols.push({ start: c, end: c + count, width: st.width, hidden: !!vis && vis !== 'visible', style: k.attrs['table:default-cell-style-name'], level, pageBreak: st.pageBreak })
           c += count
         } else if (k.name === 'table:table-column-group') walk(k, level + 1, depth + 1)
-        else if (k.name === 'table:table-header-columns' || k.name === 'table:table-columns') walk(k, level, depth + 1)
+        else if (k.name === 'table:table-header-columns') {
+          const from = c
+          walk(k, level, depth + 1)
+          if (c > from) header = [header?.[0] ?? from, c - 1]
+        } else if (k.name === 'table:table-columns') walk(k, level, depth + 1)
       }
     }
     walk(table, 0, 0)
-    return out
+    return { cols, header }
   }
 
+  /** the rows, and those repeated on each page, as of the columns */
   private rows(table: ONode): { recs: RowRec[]; header?: [number, number] } {
     const recs: RowRec[] = []
     let r = 0
@@ -244,7 +267,7 @@ class OdsConverter {
         else if (k.name === 'table:table-header-rows') {
           const from = r
           walk(k, level, depth + 1)
-          if (r > from) header = [from, r - 1]
+          if (r > from) header = [header?.[0] ?? from, r - 1]
         } else if (k.name === 'table:table-rows') walk(k, level, depth + 1)
       }
     }
@@ -258,11 +281,11 @@ class OdsConverter {
     const rowDefault = row.attrs['table:default-cell-style-name']
     for (const k of row.kids) {
       if (typeof k === 'string') continue
-      const covered = k.name === 'table:covered-table-cell'
-      if (!covered && k.name !== 'table:table-cell') continue
+      // (a cell under a merged one may hold something, "keep the contents of the hidden cells": formulas read it)
+      if (k.name !== 'table:table-cell' && k.name !== 'table:covered-table-cell') continue
       if (c >= MAX_COLS) break
       const count = Math.min(rep(k.attrs['table:number-columns-repeated']), MAX_COLS - c)
-      out.push({ node: k, start: c, count, content: !covered && hasContent(k), style: k.attrs['table:style-name'] ?? rowDefault })
+      out.push({ node: k, start: c, count, content: hasContent(k), style: k.attrs['table:style-name'] ?? rowDefault })
       c += count
     }
     return out
@@ -286,33 +309,54 @@ class OdsConverter {
 
   /** a formula in Excel syntax, or undefined when it has none Excel would read (the cell keeps its value) */
   private formula(src: string): string | undefined {
-    const f = excelFormula(src, this.sheetOf, this.block)
-    if (!f || f.length > 8192) return undefined
-    const parses = (x: string) => {
-      try {
-        parseFormula(x)
-        return true
-      } catch {
-        return false
+    return this.linked.reading((other) => {
+      const f = excelFormula(src, this.sheetOf, this.block, this.nameOf, other)
+      if (!f || f.length > 8192) return undefined
+      const parses = (x: string) => {
+        try {
+          parseFormula(x)
+          return true
+        } catch {
+          return false
+        }
       }
-    }
-    // the workbook's parser has no intersection operator (a space): Excel has
-    return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
+      // the workbook's parser has no intersection operator (a space): Excel has
+      return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
+    })
   }
 
-  private value(k: ONode): Val {
-    const out = this.read(k)
+  /** `own`: a cell of this workbook; one of another file is its value alone, and its text none of the strings */
+  private value(k: ONode, own = true): Val {
+    const out = this.read(k, own)
     if (out.f !== undefined) out.fx = escText(xText(out.f))
     if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(xText(out.v))
     return out
   }
 
-  private read(k: ONode): Val {
+  /** the cells that a table keeps of a sheet of another file */
+  private keptCells(table: ONode): KeptCells | undefined {
+    const out: KeptCells = new Map()
+    let room = MAX_KEPT
+    for (const rec of this.rows(table).recs) {
+      const held = rec.runs.filter((x) => x.content).map((run) => ({ run, val: this.value(run.node, false) }))
+      for (let r = rec.start; held.length && r < rec.start + rec.count; r++) {
+        const row = new Map<number, string>()
+        for (const { run, val } of held) {
+          for (let c = run.start; c < run.start + run.count; c++) {
+            if (room-- <= 0) return undefined
+            row.set(c, `<cell r="${colName(c)}${r + 1}"${val.t ? ` t="${val.t}"` : ''}><v>${val.vx ?? ''}</v></cell>`)
+          }
+        }
+        out.set(r, row)
+      }
+    }
+    return out
+  }
+
+  private read(k: ONode, own: boolean): Val {
     const a = k.attrs
     const out: Val = {}
-    const cs = rep(a['table:number-columns-spanned'])
-    const rs = rep(a['table:number-rows-spanned'])
-    if (cs > 1 || rs > 1) out.span = [cs, rs]
+    out.span = spanOf(k)
     const paras = paragraphs(k)
     let text = paras.join('\n')
     if (text.length > 32767) text = text.slice(0, 32767)
@@ -323,7 +367,7 @@ class OdsConverter {
       const t = paragraphs(ann).join('\n')
       if (t) out.note = { author: textContent(child(ann, 'dc:creator') ?? '').trim(), text: t, shown: ann.attrs['office:display'] === 'true' }
     }
-    const formula = a['table:formula'] ? this.formula(a['table:formula']) : undefined
+    const formula = own && a['table:formula'] ? this.formula(a['table:formula']) : undefined
     if (formula) {
       out.f = formula
       const mc = rep(a['table:number-matrix-columns-spanned'])
@@ -332,7 +376,7 @@ class OdsConverter {
     }
     const vt = a['office:value-type']
     const string = (s = a['office:string-value']?.slice(0, 32767) ?? text) => {
-      if (formula) {
+      if (formula || !own) {
         out.t = 'str'
         out.v = s
       } else if (s) {
@@ -427,8 +471,8 @@ class OdsConverter {
     const odfName = table.attrs['table:name'] ?? ''
     const tableStyle = this.pkg.styles.get('table', table.attrs['table:style-name'])
     const tp = this.pkg.styles.props('table', table.attrs['table:style-name'])['style:table-properties'] ?? {}
-    const cols = this.columns(table)
-    const { recs, header } = this.rows(table)
+    const { cols, header: titleCols } = this.columns(table)
+    const { recs, header: titleRows } = this.rows(table)
     const fmts = this.fmts
     // (a width in the file counts digits of the workbook's font)
     const digit = digitPx(fmts.base.name, fmts.base.sz)
@@ -480,6 +524,12 @@ class OdsConverter {
     for (const col of cols) widths.set(col.width ?? COL_W, (widths.get(col.width ?? COL_W) ?? 0) + col.end - col.start)
     const defW = [...widths].sort((a, b) => b[1] - a[1])[0]?.[0] ?? COL_W
 
+    // (rows hidden to the end of the sheet are a million: the sheet then hides each row that is not written)
+    const isHidden = (rec: RowRec) => !/^(visible)?$/.test(rec.node.attrs['table:visibility'] ?? '')
+    const empty = (hidden: boolean) => recs.reduce((n, r) => n + (!r.content && isHidden(r) === hidden ? r.count : 0), 0)
+    const shown = empty(false) + MAX_ROWS - total
+    const zeroHeight = shown < empty(true) && shown <= this.listable
+
     // rows go into Blobs every few MB: a Blob lives outside the heap
     const rowBlobs: Blob[] = []
     let rowsXml: string[] = []
@@ -498,21 +548,31 @@ class OdsConverter {
       return s
     }
 
+    const list = (start: number, count: number, attrs: string) => {
+      if (count > this.listable) return
+      this.listable -= count
+      for (let r = start; r < start + count; r++) rowsXml.push(`<row r="${r + 1}"${attrs}></row>`)
+    }
+
     for (const rec of recs) {
       if (this.truncated) break
       const row = rec.node
       const rs = this.rowStyle(row.attrs['table:style-name'])
-      const vis = row.attrs['table:visibility']
-      const rowHidden = !!vis && vis !== 'visible'
       let attrs = ''
       const ht = rs.ht ?? ROW_H
       if (Math.abs(ht - defH) > 0.05) attrs += ` ht="${pt2(ht)}"${rs.optimal ? '' : ' customHeight="1"'}`
-      if (rowHidden) attrs += ' hidden="1"'
+      if (isHidden(rec)) attrs += ' hidden="1"'
       if (rec.level) attrs += ` outlineLevel="${Math.min(rec.level, 7)}"`
       const cells: Cell[] = []
       let rowXf = 0
       if (over.length) over = over.filter((m) => m.r1 >= rec.start)
       rec.runs.forEach((run, i) => {
+        // the merged cell over the one at column `c`
+        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
+        const under = (c: number): Under | undefined => {
+          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
+          return m && { first: m.style, right: c === m.c1, bottom: rec.start + rec.count > m.r1 }
+        }
         if (run.content) {
           const val = this.value(run.node)
           // a merge repeated over columns or rows would overlap itself
@@ -520,7 +580,7 @@ class OdsConverter {
           for (let c = run.start; c < run.start + run.count; c++) {
             const st = styleAt(run, c)
             const n = val.t === undefined && val.v !== undefined ? Number(val.v) : NaN
-            const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined)
+            const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined, under(c))
             if (val.v !== undefined || val.f || span || val.note || val.link || s !== colXf(c)) cells.push({ c, s, val, merge: span })
             if (span) over.push({ r1: rec.start + span[1] - 1, c0: c, c1: c + span[0] - 1, style: st })
           }
@@ -534,19 +594,24 @@ class OdsConverter {
           rowXf = s
           end = Math.min(end, Math.max(used, run.start))
         }
-        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
         for (let c = run.start; c < end; c++) {
           if (s === colXf(c)) continue
-          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
-          cells.push({ c, s: m ? fmts.coveredXf(run.style, m.style, c === m.c1, rec.start + rec.count > m.r1) : s, val: EMPTY })
+          const of = under(c)
+          cells.push({ c, s: of ? fmts.xf(run.style, undefined, false, undefined, of) : s, val: EMPTY })
         }
       })
       if (rowXf) attrs += ` s="${rowXf}" customFormat="1"`
-      if (!rec.content && !cells.length && !attrs && !rs.pageBreak) continue
+      if (!rec.content && !cells.length && !attrs && !rs.pageBreak) {
+        if (zeroHeight) list(rec.start, rec.count, '')
+        continue
+      }
       let count = rec.count
       if (!rec.content && rec.start > lastRow) {
-        // empty rows below the content: formatted ones close to it are kept
-        if (trailing + count > TRAIL_ROWS || rec.start + count - 1 > lastRow + TRAIL_ROWS) continue
+        // empty rows below the content: formatted ones close to it are kept, and of the others which are hidden
+        if (trailing + count > TRAIL_ROWS || rec.start + count - 1 > lastRow + TRAIL_ROWS) {
+          if (zeroHeight !== isHidden(rec)) list(rec.start, count, attrs)
+          continue
+        }
         trailing += count
       }
       if (rs.pageBreak && rec.start > 0) breaks.push(rec.start)
@@ -586,6 +651,8 @@ class OdsConverter {
         }
       }
     }
+
+    if (zeroHeight) list(total, MAX_ROWS - total, '')
 
     // columns: widths, hidden, default formats and groups, as ranges
     const colXml: string[] = []
@@ -629,11 +696,12 @@ class OdsConverter {
       const ap = xs && ys ? 'bottomRight' : ys ? 'bottomLeft' : 'topRight'
       pane = `<pane${xs ? ` xSplit="${xs}"` : ''}${ys ? ` ySplit="${ys}"` : ''} topLeftCell="${tl}" activePane="${ap}" state="frozen"/><selection pane="${ap}"/>`
     }
-    const grid = g('ShowGrid') ?? this.view.global.get('ShowGrid')
+    /** the attribute for what the sheet's view, or that of all sheets, does not show */
+    const off = (setting: string, attr: string) => ((g(setting) ?? this.view.global.get(setting)) === 'false' ? ` ${attr}="0"` : '')
     const zoom = n('ZoomValue')
     const rtl = isRtl(tp)
     const view =
-      `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${grid === 'false' ? ' showGridLines="0"' : ''}${rtl ? ' rightToLeft="1"' : ''}` +
+      `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${off('ShowGrid', 'showGridLines')}${off('HasColumnRowHeaders', 'showRowColHeaders')}${off('ShowZeroValues', 'showZeros')}${rtl ? ' rightToLeft="1"' : ''}` +
       `${zoom >= 10 && zoom <= 400 && zoom !== 100 ? ` zoomScale="${zoom}"` : ''}>${pane}</sheetView></sheetViews>`
     let tab = toHex(tp['tableooo:tab-color'] ?? tp['table:tab-color'] ?? tp['loext:tab-color'])
     const tc = Number(g('TabColor'))
@@ -643,14 +711,15 @@ class OdsConverter {
     const page = pageSetup(this.pkg.styles, tableStyle?.attrs['style:master-page-name'], this.pkg.heightsIncludeSpace)
 
     // defined names of the sheet: print area, print titles, autofilter
-    const local = (n: string, v: string, hidden = false) => this.defined.push(`<definedName name="${n}" localSheetId="${index}"${hidden ? ' hidden="1"' : ''}>${escText(v)}</definedName>`)
+    const local = (n: string, v: string, hidden = false) => this.define(n, v, index, hidden)
     const abs = (r: string) => r.replace(/(\$?)([A-Z]{1,3})(\$?)(\d+)/g, '$$$2$$$4')
     const printRanges = rangeList(table.attrs['table:print-ranges'] ?? '')
       .map((r) => rangeOnSheet(r))
       .filter((r): r is { sheet?: string; range: string } => !!r)
       .map((r) => `${quoteSheet(name)}!${abs(r.range)}`)
     if (printRanges.length) local('_xlnm.Print_Area', printRanges.join(','))
-    if (header) local('_xlnm.Print_Titles', `${quoteSheet(name)}!$${header[0] + 1}:$${header[1] + 1}`)
+    const titles = [titleCols?.map((c) => `$${colName(c)}`), titleRows?.map((r) => `$${r + 1}`)].filter((x) => !!x).map((x) => `${quoteSheet(name)}!${x.join(':')}`)
+    if (titles.length) local('_xlnm.Print_Titles', titles.join(','))
     let filter = ''
     for (const db of descendants(child(this.body, 'table:database-ranges'), 'table:database-range')) {
       if (db.attrs['table:display-filter-buttons'] !== 'true') continue
@@ -668,7 +737,7 @@ class OdsConverter {
     if (rowsXml.length) rowBlobs.push(new Blob(rowsXml))
     const head =
       `${XML_HEAD}<worksheet ${NS}>${sheetPr}${dim}${view}` +
-      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / digit)}"/>` +
+      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / digit)}"${zeroHeight ? ' zeroHeight="1"' : ''}/>` +
       (colXml.length ? `<cols>${colXml.join('')}</cols>` : '') +
       '<sheetData>'
     const tail =
@@ -684,37 +753,51 @@ class OdsConverter {
     return { name, odfName, hidden, head, rows: rowBlobs, tail, links, notes }
   }
 
+  /** writes a name, of the workbook or of the sheet at `local`, which has one of it: the first counts */
+  private define(name: string, text: string, local?: number, hidden = false) {
+    const key = `${local ?? ''} ${name.toLowerCase()}`
+    if (this.defined.has(key)) return
+    this.defined.set(key, `<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}${hidden ? ' hidden="1"' : ''}>${escText(xText(text))}</definedName>`)
+  }
+
   /** named ranges and expressions (global, or of the sheet at `local`) */
   private namedExpressions(container: ONode | undefined, local?: number) {
-    const used = new Set<string>()
     for (const n of children(container)) {
       const raw = n.attrs['table:name']
       if (!raw) continue
       let v: string | undefined
       if (n.name === 'table:named-range') {
         const addr = n.attrs['table:cell-range-address'] ?? ''
-        const parts = rangeList(addr).map((a) => excelRef(a, this.sheetOf))
-        if (parts.length && !parts.includes('#REF!')) v = parts.join(',')
+        v = this.linked.reading((other) => {
+          const parts = rangeList(addr).map((a) => excelRef(a, this.sheetOf, other))
+          return parts.length && !parts.includes('#REF!') ? parts.join(',') : undefined
+        })
       } else if (n.name === 'table:named-expression') {
         const e = n.attrs['table:expression'] ?? ''
-        v = excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block)
+        v = this.linked.reading((other) => excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block, this.nameOf, other))
       }
-      const name = definedName(raw)
-      if (!v || used.has(name.toLowerCase())) continue
+      if (!v) continue
       // (its relative parts are written as the base cell reads them, those of an XLSX name as A1 does)
       const base = /^\$?([A-Z]+)\$?(\d+)$/.exec(rangeOnSheet(n.attrs['table:base-cell-address'] ?? '')?.range ?? '')
       if (base) v = nameFrom(v, Number(base[2]) - 1, colIndex(base[1]))
-      used.add(name.toLowerCase())
-      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(xText(v))}</definedName>`)
+      this.define(this.nameOf(raw) ?? raw, v, local)
     }
   }
 
   async convert(): Promise<Blob> {
-    const tables = children(this.body, 'table:table')
+    const { tables } = this
     const used = new Set<string>()
+    const namesIn = (n: ONode) => children(child(n, 'table:named-expressions')).flatMap((k) => k.attrs['table:name'] || [])
+    const all = [this.body, ...tables].flatMap(namesIn)
+    this.renamed = smlDefinedNames(all, definedName)
+    const inFile = new Set(all.map((n) => n.toLowerCase()))
     const tnames = tables.map((t, i) => {
       const odf = t.attrs['table:name'] ?? `Sheet${i + 1}`
       const x = sheetName(odf, used)
+      for (const n of namesIn(t)) {
+        const elsewhere = `${odf}.${n}`.toLowerCase()
+        if (!inFile.has(elsewhere)) this.renamed.set(elsewhere, `${quoteSheet(x)}!${this.nameOf(n) ?? n}`)
+      }
       this.names.set(odf, x)
       if (!this.lowerNames.has(odf.toLowerCase())) this.lowerNames.set(odf.toLowerCase(), x)
       return x
@@ -725,7 +808,8 @@ class OdsConverter {
     let active = tables.findIndex((t) => t.attrs['table:name'] === this.view.global.get('ActiveTable'))
     if (active < 0 || hidden[active]) active = Math.max(0, hidden.indexOf(false))
     for (const n of [this.body, ...tables].flatMap((k) => children(child(k, 'table:named-expressions'), 'table:named-range'))) {
-      const name = (n.attrs['table:name'] ?? '').toLowerCase()
+      const raw = n.attrs['table:name'] ?? ''
+      const name = (this.nameOf(raw) ?? raw).toLowerCase()
       this.blocks.set(name, (this.blocks.get(name) ?? true) && isBlock(excelRef(rangeList(n.attrs['table:cell-range-address'] ?? '')[0] ?? '')))
     }
     const sheets: SheetOut[] = tables.map((t, i) => this.sheet(t, tnames[i], i, i === active, hidden[i]))
@@ -744,9 +828,13 @@ class OdsConverter {
           // a place in the document: "#Sheet2.A1", "#Sheet2", "#Name"
           const t = l.target.slice(1)
           const r = rangeOnSheet(t)
-          const loc = r?.sheet !== undefined ? `${quoteSheet(this.sheetOf(r.sheet))}!${r.range}` : this.names.has(t) ? `${quoteSheet(this.sheetOf(t))}!A1` : t
+          const loc = r?.sheet === undefined && this.names.has(t) ? `${quoteSheet(this.sheetOf(t))}!A1` : (this.nameOf(t) ?? (r?.sheet !== undefined ? `${quoteSheet(this.sheetOf(r.sheet))}!${r.range}` : t))
           links += `<hyperlink ref="${l.ref}" location="${escAttr(loc)}" display="${escAttr(t)}"/>`
-        } else if (l.target.length < 2080) links += `<hyperlink ref="${l.ref}" r:id="${part.rel('hyperlink', l.target.replace(/ /g, '%20'), true)}"/>`
+        } else if (l.target.length < 2080) {
+          // (the folder of the file itself has no name of its own from there)
+          const target = this.pkg.target(l.target).replace(/ /g, '%20') || './'
+          links += `<hyperlink ref="${l.ref}" r:id="${part.rel('hyperlink', target, true)}"/>`
+        }
       }
       let drawing = ''
       if (s.notes.length) {
@@ -776,6 +864,8 @@ class OdsConverter {
     })
 
     addDocProps(pack, odfProps(this.pkg.meta))
+    const calc = child(this.body, 'table:calculation-settings')
+    const rounds = child(calc, 'table:iteration')?.attrs
     return packXlsx({
       converted: true,
       pack,
@@ -785,7 +875,11 @@ class OdsConverter {
       activeTab: active,
       date1904: this.date1904,
       workbookPr: true,
-      definedNames: this.defined.length ? `<definedNames>${this.defined.join('')}</definedNames>` : '',
+      externalLinks: this.linked.write(pack),
+      definedNames: this.defined.size ? `<definedNames>${[...this.defined.values()].join('')}</definedNames>` : '',
+      // (without a number, ODF means those of Excel: 100 rounds, a change of 0.001)
+      iterate: rounds?.['table:status'] === 'enable' ? { count: Number(rounds['table:steps']), delta: Number(rounds['table:maximum-difference']) } : undefined,
+      precisionAsShown: calc?.attrs['table:precision-as-shown'] === 'true',
     })
   }
 }

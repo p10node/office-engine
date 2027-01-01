@@ -1250,9 +1250,10 @@ export class SheetDrawer {
           room.cut = true
           break
         }
-        // (a link on a cell of a merged one is on the whole of it)
+        // (a link on the first cell of a merged one is on the whole of it; one on a cell under it is not shown, as on the page)
         let { r0, c0, r1, c1 } = range
-        for (const m of anchors) if (m.r0 <= range.r1 && m.r1 >= range.r0 && m.c0 <= range.c1 && m.c1 >= range.c0) (r0 = Math.min(r0, m.r0)), (c0 = Math.min(c0, m.c0)), (r1 = Math.max(r1, m.r1)), (c1 = Math.max(c1, m.c1))
+        if (anchors.some((m) => m.r0 <= r0 && m.r1 >= r1 && m.c0 <= c0 && m.c1 >= c1 && (m.r0 < r0 || m.c0 < c0))) continue
+        for (const m of anchors) if (m.r0 <= range.r1 && m.r0 >= range.r0 && m.c0 <= range.c1 && m.c0 >= range.c0) (r1 = Math.max(r1, m.r1)), (c1 = Math.max(c1, m.c1))
         linkOver(this.links.get(range)!, r0, c0, r1, c1)
       }
     }

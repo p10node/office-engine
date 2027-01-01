@@ -495,6 +495,16 @@ describe('xls: records xlwt does not write', () => {
     expect((await sheet(0)).style(0, 0).background).toBe('#aa2200')
   })
 
+  test('where a sheet hides its empty rows, one that has a record of its own is shown', async () => {
+    // (a height with its top bit set is the default one, the row's text may change it)
+    const auto = rec(0x0208, u16(1), u16(0), u16(0), u16(0x8000 + 255), u16(0), u16(0), u8(0), u8(1), u16(15))
+    const records = [rec(0x0225, u16(2), u16(255)), row(0, 12.75), auto, row(2, 12.75), row(3, 12.75, { hidden: true }), rk(0, 0, 1)]
+    const { engine, sheet } = await openXls(xlsFile({ sheets: [{ name: 'Form', records }] }))
+    await sheet(0)
+    const data = (engine as any).xlsx.sheetsData.get(0)
+    expect([0, 1, 2, 3, 4, 65_535].filter((r) => !data.rowHidden(r))).toEqual([0, 1, 2])
+  })
+
   test('comments and hyperlinks', async () => {
     const { engine, sheet } = await openXls(featureBook())
     await sheet(0)
@@ -523,6 +533,103 @@ describe('xls: records xlwt does not write', () => {
       ['A3', 'rId3', 'https://b.example/'],
     ])
     expect(await x.text('xl/workbook.xml')).toContain('<sheet name=" A " ')
+  })
+})
+
+// (the columns of an .xls sheet end at IV: `TAX2024` is no cell of it)
+describe('xls: names that are cells in the larger sheet of a workbook', () => {
+  const own = (sheets: number) => [rec(0x01ae, u16(sheets), u16(0x0401)), rec(0x0017, u16(sheets), ...Array.from({ length: sheets }, (_, i) => cat(u16(0), u16(i), u16(i))))]
+  const name = (n: string, tokens: number[], itab = 0) => rec(0x0018, u16(0), u8(0), u8(n.length), u16(tokens.length), u16(0), u16(itab), u32(0), chars8(n), tokens)
+  const printArea = (tokens: number[]) => rec(0x0018, u16(0x20), u8(0), u8(1), u16(tokens.length), u16(0), u16(1), u32(0), [0, 6], tokens)
+  const namesOf = (wb: string) => [...wb.matchAll(/<definedName name="([^"]*)"[^>]*>([^<]*)/g)].map((m) => `${m[1]} = ${m[2]}`)
+
+  test('are called otherwise in every formula, name, print area and link', async () => {
+    const { engine, sheet } = await openXls(
+      xlsFile({
+        sheets: [
+          {
+            name: 'Order',
+            records: [
+              number(0, 0, 100), number(0, 1, 0.2),
+              formula(1, 0, cat(ptg.ref(0, 0), ptg.name(1), ptg.op(0x05)), 20),
+              formula(2, 0, cat(ptg.name(2), ptg.int(1), ptg.op(0x03)), 41),
+              formula(3, 0, cat(ptg.ref(0, 0), ptg.name(3), ptg.op(0x03)), 103),
+              hlinkPlace(4, 0, 'TAX2024'), hlinkPlace(5, 0, 'Two!JAN1'), hlinkPlace(6, 0, 'Two!A1'),
+              // (a name of the other file)
+              rec(0x01b8, u16(7), u16(7), u16(0), u16(0), STD_LINK, u32(2), u32(0x1b), hstr('There'), URL_CLSID, u32(22), cat(...[...'other.xlsx'].map((ch) => u16(ch.charCodeAt(0))), u16(0)), hstr('TAX2024')),
+            ],
+          },
+          { name: 'Two', records: [number(0, 0, 3), formula(1, 0, ptg.name(3), 3)] },
+        ],
+        extra: [
+          ...own(2),
+          name('TAX2024', ptg.area3d(0, 0, 0, 1, 1, false)),
+          name('Twice', cat([0x3a, ...u16(0), ...u16(0), ...u16(0)], ptg.name(1), ptg.op(0x05), ptg.int(2), ptg.op(0x05))),
+          name('JAN1', [0x3a, ...u16(1), ...u16(0), ...u16(0)], 2),
+          name('PRN1', ptg.area3d(0, 0, 4, 0, 2, false)),
+          printArea(ptg.name(4)),
+        ],
+      }),
+    )
+    await sheet(1)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    expect([1, 2, 3].map((r) => after.text(r, 0))).toEqual(['40', '81', '203'])
+    const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(namesOf((await zip.text('xl/workbook.xml'))!)).toEqual(['_TAX2024 = Order!$B$1:$B$1', 'Twice = Order!$A$1*_TAX2024*2', '_JAN1 = Two!$A$1', '_PRN1 = Order!$A$1:$C$5', '_xlnm.Print_Area = _PRN1'])
+    const xml = (await zip.text('xl/worksheets/sheet1.xml'))!
+    expect([...xml.matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(['A1*_TAX2024', 'Twice+1', 'A1+Two!_JAN1'])
+    expect([...xml.matchAll(/ location="([^"]*)"/g)].map((m) => m[1])).toEqual(['_TAX2024', 'Two!_JAN1', 'Two!A1', 'TAX2024'])
+  })
+
+  test('only those are, and no two become the same', async () => {
+    const list = ['IW1', 'XFD65537', 'XFE1', 'YTD2024', 'T0', 'C300', 'Rate', 'TAX1', '_TAX1']
+    const x = await xlsxParts(xlsFile({ sheets: [{ name: 'S', records: list.map((_, i) => formula(i, 0, ptg.name(i + 1), 0)) }], extra: [...own(1), ...list.map((n, i) => name(n, ptg.int(i)))] }))
+    const called = ['_IW1', '_XFD65537', 'XFE1', 'YTD2024', 'T0', '_C300', 'Rate', '_TAX1_2', '_TAX1']
+    expect(namesOf(await x.text('xl/workbook.xml'))).toEqual(called.map((n, i) => `${n} = ${i}`))
+    expect([...(await x.text('xl/worksheets/sheet1.xml')).matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(called)
+  })
+})
+
+// (each sheet says whether formulas in a circle are computed in rounds, the workbook whether cells hold what they show)
+describe('xls: how formulas are computed', () => {
+  const rounds = (on: number, most: number, change: number) => [rec(0x000c, u16(most)), rec(0x0011, u16(on)), rec(0x0010, f64(change))]
+  // the interest is 10% of what is left once it is paid
+  const interest = [number(0, 0, 100), formula(1, 0, cat(ptg.ref(2, 0), ptg.num(0.1), ptg.op(0x05)), 9), formula(2, 0, cat(ptg.ref(0, 0), ptg.ref(1, 0), ptg.op(0x04)), 91)]
+  const calcPr = async (bytes: Uint8Array) => /<calcPr[^>]*>/.exec((await (await xlsxParts(bytes)).text('xl/workbook.xml'))!)?.[0]
+
+  test('in rounds, where they are in a circle and the file says so', async () => {
+    const { engine, sheet } = await openXls(xlsFile({ sheets: [{ name: 'S', records: [...rounds(1, 100, 0.001), ...interest] }] }))
+    const before = await sheet(0)
+    expect([1, 2].map((r) => before.text(r, 0))).toEqual(['9', '91'])
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    expect([1, 2].map((r) => Number(after.text(r, 0)).toFixed(2))).toEqual(['18.18', '181.82'])
+    const saved = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(await saved.text('xl/workbook.xml')).toContain(' iterate="1" iterateCount="100" iterateDelta="0.001"')
+  })
+
+  test('the first sheet that says so counts, and what it says is within the limits of Excel', async () => {
+    const book = (...heads: number[][][]) => calcPr(xlsFile({ sheets: heads.map((head, i) => ({ name: `S${i}`, records: [...head, number(0, 0, 1)] })) }))
+    expect(await book([], rounds(1, 7, 0.05), rounds(0, 9, 1))).toBe('<calcPr iterate="1" iterateCount="7" iterateDelta="0.05"/>')
+    expect(await book(rounds(1, 0, NaN))).toBe('<calcPr iterate="1" iterateCount="100" iterateDelta="0.001"/>')
+    expect(await book(rounds(1, 65535, 0))).toBe('<calcPr iterate="1" iterateCount="32767" iterateDelta="0"/>')
+    expect([await book(rounds(0, 7, 0.05)), await book([])]).toEqual([undefined, undefined])
+  })
+
+  test('with what the cells show, where the file says so', async () => {
+    const third = [number(0, 0, 100), formula(1, 0, cat(ptg.ref(0, 0), ptg.int(3), ptg.op(0x06)), 33, 16), formula(2, 0, cat(ptg.ref(1, 0), ptg.ref(1, 0), ptg.op(0x03)), 66, 16)]
+    const sum = async (full: number) => {
+      const bytes = xlsFile({ xfs: [{ fmt: 1 }], extra: [rec(0x000e, u16(full))], sheets: [{ name: 'S', records: third }] })
+      const { engine, sheet } = await openXls(bytes)
+      await sheet(0)
+      await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+      const after = await sheet(0)
+      return [after.text(1, 0), after.text(2, 0), await calcPr(bytes)]
+    }
+    expect(await sum(0)).toEqual(['67', '134', '<calcPr fullPrecision="0"/>'])
+    expect(await sum(1)).toEqual(['67', '133', undefined])
   })
 })
 

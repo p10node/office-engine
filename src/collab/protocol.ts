@@ -486,8 +486,18 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: an `.ods` file (each copy reads the upload itself) keeps what stands under merged cells, the columns repeated
+ *   on each page, the rows hidden below the table, and that zeros and headings are hidden; its formulas that read another
+ *   file are computed from the cells it keeps of that one, and its links to other files name them from the folder it is
+ *   in. A copy of before has nothing under merged cells, and leaves it out of its sums, shows what is hidden, and comes
+ *   to #REF! for the other file, whose cells are a hidden sheet there. An `.xls` sheet that hides its empty rows shows
+ *   those with a record of their own, which a copy of before hides
+ * - 166: a name of an `.ods` or `.xls` file that is a cell in a workbook (`TAX2024`) is called `_TAX2024`, in the
+ *   formulas, names and links that use it too: those of a copy of before read the cell. Iterative calculation and
+ *   precision as displayed are on where such a file has them on: a copy of before shows 0 in a circle, and computes
+ *   with all digits (each copy converts the upload itself)
  */
-export const OPS_REV = 164
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

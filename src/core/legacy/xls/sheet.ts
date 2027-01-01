@@ -135,6 +135,8 @@ export interface SheetModel {
   autoFilter: boolean
   /** the criteria of its columns */
   filters: XlsColumnFilter[]
+  /** whether formulas in a circle are computed in rounds (each sheet says it for the workbook), at most how many, and the change of a value that ends them */
+  iterate: { on?: boolean; count: number; delta: number }
   /** embedded charts (BIFF8) */
   charts: SheetChart[]
 }
@@ -271,6 +273,7 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
     colBreaks: [],
     autoFilter: false,
     filters: [],
+    iterate: { count: 100, delta: 0.001 },
     charts: [],
   }
   const { cr, cc, cx, ck, cv, rows, cols, merges, shared, arrays, links, notes } = m
@@ -585,6 +588,15 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
         if (f) m.filters.push(f)
         break
       }
+      case R.CALCITER:
+        if (n >= 2) m.iterate.on = dv.getUint16(o, true) !== 0
+        break
+      case R.CALCCOUNT:
+        if (n >= 2) m.iterate.count = dv.getUint16(o, true)
+        break
+      case R.CALCDELTA:
+        if (n >= 8) m.iterate.delta = dv.getFloat64(o, true)
+        break
       case R.PROTECT:
         m.protect = n >= 2 && !!dv.getUint16(o, true)
         break

@@ -239,6 +239,28 @@ export function smlSheetName(name: string, used: Set<string>, biff = false): str
   return out
 }
 
+/**
+ * Names of cells and formulas that Excel does not take, by what a file of another kind calls them (in lower case), with
+ * what they are called in a workbook: what `fit` makes of each, and a number where that is the name of another.
+ */
+export function smlDefinedNames(names: string[], fit: (name: string) => string): Map<string, string> {
+  const out = new Map<string, string>()
+  const used = new Set(names.map((n) => n.toLowerCase()))
+  const next = new Map<string, number>()
+  for (const name of names) {
+    const fitting = fit(name)
+    if (fitting === name || out.has(name.toLowerCase())) continue
+    const low = fitting.toLowerCase()
+    let now = fitting
+    let k = next.get(low) ?? 2
+    while (used.has(now.toLowerCase())) now = `${fitting.slice(0, 240)}_${k++}`
+    next.set(low, k)
+    used.add(now.toLowerCase())
+    out.set(name.toLowerCase(), now)
+  }
+  return out
+}
+
 /** Deduplicating builder for XLSX `xl/styles.xml` (fonts, fills, borders, numFmts, cellXfs). */
 export class StyleSheetBuilder {
   private fontIds = new Map<string, number>()
@@ -342,8 +364,14 @@ export function packXlsx(opts: {
   firstSheet?: number
   date1904?: boolean
   workbookPr?: boolean
+  /** the parts of the workbooks it links to, in the order of the numbers formulas give them (`[1]Prices!B1`) */
+  externalLinks?: string[]
   definedNames?: string
   fullCalcOnLoad?: boolean
+  /** formulas in a circle are computed in rounds: at most how many, and the change of a value that ends them */
+  iterate?: { count: number; delta: number }
+  /** cells hold what their number formats show */
+  precisionAsShown?: boolean
   /** made from a file of another format, not every macro and name of which is kept */
   converted?: boolean
 }): Promise<Blob> {
@@ -361,11 +389,20 @@ export function packXlsx(opts: {
   wb.rel('sharedStrings', 'sharedStrings.xml')
   pack.add('xl/styles.xml', opts.stylesXml)
   pack.add('xl/sharedStrings.xml', opts.sharedStringsXml)
+  const links = (opts.externalLinks ?? []).map((target) => `<externalReference r:id="${wb.rel('externalLink', target)}"/>`).join('')
   const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
   const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
+  let calc = ''
+  if (opts.iterate) {
+    const { count, delta } = opts.iterate
+    // (from 1 to 32767 in Excel, and 100 and 0.001 where nothing else is said)
+    calc += ` iterate="1" iterateCount="${count >= 1 ? Math.min(Math.floor(count), 32767) : 100}" iterateDelta="${delta >= 0 && delta < Infinity ? delta : 0.001}"`
+  }
+  if (opts.precisionAsShown) calc += ' fullPrecision="0"'
+  if (opts.fullCalcOnLoad) calc += ' fullCalcOnLoad="1"'
   const wbXml =
     `${XML_HEAD}<workbook ${SML_NS_R}>${opts.converted ? `<fileVersion appName="${CONVERTED}"/>` : ''}${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
-    `<sheets>${sheetTags}</sheets>${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
+    `<sheets>${sheetTags}</sheets>${links && `<externalReferences>${links}</externalReferences>`}${opts.definedNames ?? ''}${calc && `<calcPr${calc}/>`}</workbook>`
   return pack.addMain(wb, wbXml).pack()
 }
 

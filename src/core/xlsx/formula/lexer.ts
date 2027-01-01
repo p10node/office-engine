@@ -1,5 +1,5 @@
 /** Tokenizer for OOXML formula text (no leading '='). Tokens carry source spans so transforms can splice text. */
-import { colIndex, normalizeRef, THIS_BOOK, type RefAddr } from './refs'
+import { colIndex, isR1C1, normalizeRef, THIS_BOOK, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type ErrorCode } from './types'
 import { readNumber } from './values'
 
@@ -94,6 +94,16 @@ export function readRef(src: string, i: number): { ref: RefAddr; end: number } |
   const next = src[end]
   if (isIdent(next) || next === '(' || next === '!') return null
   return { ref: normalizeRef(ref), end }
+}
+
+/**
+ * Whether a name reads as cells, which no name of Excel does ([MS-XLSB] 2.5.166): as the address of one (`TAX2024`, but
+ * not `YTD2024`, past the last column), or from its start as a row or a column by its number (`C2H6`). A row past the
+ * last one counts too: a formula here may name it (`MAX_REF_ROW`).
+ */
+export function isCellName(name: string): boolean {
+  const start = /^[RC]\d+/i.exec(name)?.[0]
+  return !!readRef(name, 0) || (start !== undefined && isR1C1(start))
 }
 
 function readError(src: string, i: number): [ErrorCode, number] | null {

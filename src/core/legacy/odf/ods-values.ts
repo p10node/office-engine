@@ -1,4 +1,5 @@
 /** Reading OpenDocument spreadsheet cells: dates, durations, errors, text, links; Excel's names for sheets and names. */
+import { isCellName } from '../../xlsx/formula/lexer'
 import { isR1C1 } from '../../xlsx/formula/refs'
 import { descendants, textContent, type ONode } from './common'
 
@@ -45,8 +46,8 @@ export { smlSheetName as sheetName } from '../../ooxml'
 
 /** a defined name as Excel takes it */
 export function definedName(name: string): string {
-  let n = name.replace(/[^\w.\\\u00c0-\uffff]/g, '_')
-  if (!/^[A-Za-z_\\\u00c0-\uffff]/.test(n) || /^[A-Za-z]{1,3}\d+$/.test(n) || /^[RC]$/i.test(n) || /^R\d*C\d*$/i.test(n) || isR1C1(n)) n = '_' + n
+  let n = name.replace(/[^\w.\\\u00aa\u00b5\u00ba\u00c0-\uffff]/g, '_')
+  if (/^[\d.]/.test(n) || !n || /^(?:R\d*C\d*|TRUE|FALSE)$/i.test(n) || isR1C1(n) || isCellName(n)) n = '_' + n
   return n.slice(0, 255)
 }
 
@@ -74,10 +75,17 @@ export function linkOf(n: ONode): string | undefined {
 
 const CONTENT = new Set(['text:p', 'text:h', 'text:list', 'office:annotation'])
 
-/** a cell with something to show (a value, a formula, text, a comment, a merge) */
+/** the columns and rows a merged cell takes; undefined for one that is not merged, or that another one covers */
+export function spanOf(k: ONode): [number, number] | undefined {
+  if (k.name !== 'table:table-cell') return undefined
+  const span: [number, number] = [rep(k.attrs['table:number-columns-spanned']), rep(k.attrs['table:number-rows-spanned'])]
+  return span[0] > 1 || span[1] > 1 ? span : undefined
+}
+
+/** a cell with something to show (a value, a formula, text, a comment, a merge), or to keep under a merged one */
 export function hasContent(k: ONode): boolean {
   const a = k.attrs
-  if (a['office:value-type'] || a['table:formula'] || rep(a['table:number-columns-spanned']) > 1 || rep(a['table:number-rows-spanned']) > 1) return true
+  if (a['office:value-type'] || a['table:formula'] || spanOf(k)) return true
   for (const x of k.kids) if (typeof x !== 'string' && CONTENT.has(x.name)) return true
   return false
 }
