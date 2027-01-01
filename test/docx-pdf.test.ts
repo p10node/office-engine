@@ -1296,6 +1296,27 @@ describe('tab stops past the end of the line (#768)', () => {
     expect(await ends(tabbed('', full, '15'))).toEqual([[full, 474], ['15', 60]])
   })
 
+  test('a tab that has no room begins the next line, and the text before it stays whole (#1619)', async () => {
+    const header = stops(['center', 234], ['right', 468])
+    const date = '31 December 2026'
+    expect(await ends(tabbed(header, 'Annual report', 'Draft', date, ''))).toEqual([[`Annual reportDraft${date}`, 468]])
+    // what is behind the tab stands at the first stop of that line
+    expect(await ends(tabbed(header, 'Annual report', 'Draft', date, 'ab'))).toEqual([[`Annual reportDraft${date}`, 468], ['ab', 246]])
+    expect(await ends(tabbed(stops(['center', 234], ['center', 390]) + indR(10), 'a', 'b', date.slice(0, 11), 'c'))).toEqual([['ab31 December', 453], ['c', 240]])
+    // in text with the stops every half inch, and with an indent (the line ends 10 pt before a stop)
+    const words = 'aaaaaaaaa '.repeat(3) + 'bbbbbbb'
+    const ind = (more = '') => `<w:ind w:right="200" ${more}/>`
+    expect(await ends(tabbed(ind(), words + 'bb', 'c'))).toEqual([[words + 'bb', 450], ['c', 48]])
+    expect(await ends(tabbed(ind('w:left="240"'), words + 'b', 'c'))).toEqual([[words + 'b', 450], ['c', 48]])
+    expect(await ends(tabbed(ind('w:left="720" w:hanging="720"'), words + 'bb', 'c'))).toEqual([[words + 'bb', 450], ['c', 84]])
+    // two tabs: both on the next line
+    expect(await ends(tabbed(ind(), words + 'bb', '', 'c'))).toEqual([[words + 'bb', 450], ['c', 84]])
+    // no room there either: the tab ends the line
+    expect(await ends(tabbed(stops(['left', 500]), words, 'c'))).toEqual([[words, 426], ['c', 12]])
+    // a stop at the end of the line has room
+    expect(await ends(tabbed('', words + 'bbb', 'c'))).toEqual([[words + 'bbb', 462], ['c', 12]])
+  })
+
   test('centre and decimal stops, and several stops after another', async () => {
     expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
     expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])
