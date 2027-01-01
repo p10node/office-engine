@@ -1081,7 +1081,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         const d = editedAt(b[0], n[0], c.keep)
         if (!d) return
         const steps = !c.over && !c.keep && reviewSteps(b[0], n[0])
-        if (steps && !diffRuns(steps[steps.length - 1].runs, n[0].runs)) {
+        // (the texts of two links side by side are one run by then)
+        if (steps && !diffRuns(steps[steps.length - 1].runs, normalize(n[0].runs as RRun[]) as Inline[])) {
           let was = b[0]
           steps.forEach(({ splice, runs }, i) => {
             const now = i === steps.length - 1 ? n[0] : { ...n[0], runs }
