@@ -1068,7 +1068,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         else if (q.starts && l.ys.length > 2) {
           const at = lineStarts(c, l.ys, q.from, k)
           // lines that cannot be told apart: the paragraph is not cut
-          l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
+          l = at ? { ...l, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
       }
       // (how high the text boxes that text goes round have grown)

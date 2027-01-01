@@ -84,6 +84,32 @@ describe('line numbers (#329)', () => {
     const plain = await read(body, sect())
     expect(lineNumbers(pages, plain.blocks, heights, lines, viewSections(plain.blocks, plain.meta as never))).toBeUndefined()
   })
+
+  test('the view counts the lines no page can begin with too: those of a text kept whole over several', async () => {
+    const { blocks, meta } = await read(para('a') + para('b'), NUM('w:countBy="1" w:restart="continuous"'))
+    const secs = viewSections(blocks, { ...meta, final: true } as never)
+    const heights = new WeakMap<Block, number>([[blocks[0], 140], [blocks[1], 20]])
+    const lines = new WeakMap<Block, Lines>([[blocks[0], { ys: [0, 20, 80, 100, 140], at: [0, 2, 3, 5], inside: [40, 60, 120] }]])
+    const pages = paginate(blocks, heights, blocks.length, 0, 1, 'nextPage', lines, secs)
+    expect(lineNumbers(pages, blocks, heights, lines, secs)!.map((p) => p.map((l) => [l.n, l.y, l.h]))).toEqual([
+      [[1, 0, 20], [2, 20, 20], [3, 40, 20], [4, 60, 20]],
+      [[5, 0, 20], [6, 20, 20], [7, 40, 20], [8, 60, 20]],
+    ])
+  })
+
+  test('so it does where the paragraph goes on in a column of another width, in other lines', async () => {
+    const cols = '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="1000" w:space="500"/><w:col w:w="1500"/></w:cols>'
+    const { blocks, meta } = await read(para('a'), sect(`<w:lnNumType w:countBy="1"/>${cols}`))
+    const secs = viewSections(blocks, { ...meta, final: true } as never)
+    const heights = new WeakMap<Block, number>([[blocks[0], 180]])
+    const lines = new WeakMap<Block, Lines>([[blocks[0], { ys: [0, 20, 80, 100, 160, 180], at: [0, 2, 3, 5, 8], inside: [40, 60, 120, 140] }]])
+    // (what follows line four, in the width of the second column: a text kept whole over three lines, and one line more)
+    const rest = { h: 80, l: { ys: [0, 60, 80], at: [3, 8], inside: [20, 40] } }
+    const pages = paginate(blocks, heights, 1, 0, 2, 'nextPage', lines, secs, undefined, { whole: () => undefined, rest: () => rest, want: () => {} })
+    expect(lineNumbers(pages, blocks, heights, lines, secs)!.map((p) => p.map((l) => [l.col, l.n, l.y, l.h]))).toEqual([
+      [[0, 1, 0, 20], [0, 2, 20, 20], [0, 3, 40, 20], [0, 4, 60, 20], [1, 5, 0, 20], [1, 6, 20, 20], [1, 7, 40, 20], [1, 8, 60, 20]],
+    ])
+  })
 })
 
 describe('the page (#329)', () => {

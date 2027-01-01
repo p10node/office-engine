@@ -171,6 +171,8 @@ export interface Lines {
   ys: number[]
   /** paragraph: the offset each line starts at, read once a page ends inside the paragraph (undefined: not read yet) */
   at?: (number | undefined)[]
+  /** paragraph: the tops of its lines that `ys` leaves out, as no page can begin there: within a text kept whole */
+  inside?: number[]
   /** paragraph: how high each of its text boxes with text going round it is where higher than it says, by its character */
   grown?: Record<number, number>
   /** how wide a drop cap is */
@@ -184,6 +186,9 @@ export interface Lines {
   /** the marks of footnotes in it, in the order of the text */
   notes?: NoteMark[]
 }
+
+/** `ys` of a paragraph with the lines no page can begin with */
+const everyLine = (l: Lines): number[] => (l.inside ? [...l.ys, ...l.inside].sort((a, b) => a - b) : l.ys)
 
 /** where the mark of a footnote is in a measured block */
 export interface NoteMark {
@@ -340,7 +345,8 @@ function guess(all: Sized | undefined, o: number): Sized {
   while (m > 0 && (at[m] ?? 0) > o) m--
   const y = m ? all.l!.ys[m] : 0
   const notes = all.l!.notes?.filter((x) => x.unit >= m).map((x) => ({ ...x, unit: x.unit - m, line: x.line - m }))
-  return { h: all.h - y, l: { ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)], ...(notes ? { notes } : {}) } }
+  const inside = all.l!.inside?.filter((v) => v > y).map((v) => v - y)
+  return { h: all.h - y, l: { ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)], ...(inside ? { inside } : {}), ...(notes ? { notes } : {}) } }
 }
 
 /** a block of which the lines / rows before `j` are those of `a`, and the others start at `y` of `rest` */
@@ -351,7 +357,8 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
   // (the marks above the cut as they were, those below as the rest has them; a paragraph's line is its unit)
   const moved = (x: NoteMark) => (x.cell ? { ...x, unit: x.unit - from + j } : { ...x, unit: x.unit - from + j, line: x.line - from + j })
   const notes = (a.l?.notes || rest.l?.notes) && [...(a.l?.notes?.filter((x) => x.unit < j) ?? []), ...(rest.l?.notes?.filter((x) => x.unit >= from).map(moved) ?? [])]
-  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(notes ? { notes } : {}) } }
+  const inside = (a.l?.inside || rest.l?.inside) && [...(a.l?.inside?.filter((v) => v < base) ?? []), ...(rest.l?.inside?.map((v) => base + v - y) ?? [])]
+  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(inside ? { inside } : {}), ...(notes ? { notes } : {}) } }
 }
 
 /** the header rows of a table (none when it has no other rows) */
@@ -631,7 +638,7 @@ function cutPages(
       const past = b.ps.bidi ? 0 : Math.max(0, -(b.ps.indR ?? 0)) * PX
       const n = plain.l && plain.l.ys.length >= 2 ? plain.l.ys.length - 1 : 1
       const first = plain.l?.ys[0] ?? 0
-      const lh = ((plain.l?.ys[n] ?? plain.h) - first) / n
+      const lh = ((plain.l?.ys[n] ?? plain.h) - first) / (n + (plain.l?.inside?.length ?? 0))
       const bands = bandsOf(floats, left, width + past, top + first, lh, width).map((b) => ({ ...b, y: b.y + first }))
       // (strips that begin below it leave it as it is)
       if (bands.length && bands[0].y < plain.h - 0.5) {
@@ -1311,9 +1318,10 @@ export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMa
         const ln = secs[sec].sx?.lineNumbers
         if (ln && b.t === 'p' && h > 0 && countsLines(b)) {
           const pt = Math.max(0, ...b.runs.map((r) => (r.t === 'text' && r.s.sz) || 0)) || b.markSz
-          for (let k = from; k < z; k++) {
+          const tops = l?.inside ? everyLine(l).filter((v) => v >= ys[from] && v <= ys[z]) : ys.slice(from, z + 1)
+          for (let k = 0; k < tops.length - 1; k++) {
             const no = countLine(count, ln, pi, sec)
-            if (no !== undefined) out.push({ col, y: y + ys[k] - (from ? ys[from] : 0), h: ys[k + 1] - ys[k], n: no, ...(pt ? { size: (pt * 4) / 3 } : {}) })
+            if (no !== undefined) out.push({ col, y: y + tops[k] - (from ? ys[from] : 0), h: tops[k + 1] - tops[k], n: no, ...(pt ? { size: (pt * 4) / 3 } : {}) })
           }
         }
         // (a floating table takes no place in the flow)
