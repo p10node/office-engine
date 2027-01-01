@@ -1099,13 +1099,11 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   let xs = scatter && catSrc && !textX ? catSrc.values.map(toNum) : undefined
   // hidden rows / columns are left out where the chart shows visible cells only
   const hidden = valSrc?.hidden
-  // the file's point index → the index among the points shown, when hidden ones are left out
-  let shownAt: ((k: number) => number | undefined) | undefined
-  if (plotVisOnly && hidden?.some(Boolean)) {
-    const keep = (_: unknown, k: number) => !hidden[k]
-    const map = new Map<number, number>()
-    for (let k = 0, j = 0; k < hidden.length; k++) if (!hidden[k]) map.set(k, j++)
-    shownAt = (k) => (k < hidden.length ? map.get(k) : k - hidden.length + map.size)
+  // (the points' own colors and labels, `c:dPt` and `c:dLbl`, are counted among those shown, as in Excel: its saved
+  // values leave out the hidden ones too)
+  const some = plotVisOnly && !!hidden?.some(Boolean)
+  if (some) {
+    const keep = (_: unknown, k: number) => !hidden![k]
     values = values.filter(keep)
     catValues = catValues?.filter(keep)
     // a group whose first row is hidden is named at its first row shown
@@ -1113,7 +1111,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
       let name = ''
       return level.flatMap((text, k) => {
         name = text || name
-        if (hidden[k]) return []
+        if (hidden![k]) return []
         const out = name
         name = ''
         return [out]
@@ -1168,10 +1166,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   // the "Other" slice of a pie of pie is the point after the last: a `c:dPt` or `c:dLbl` of that index is its own
   if (vary && sc.ofPie) points[values.length] = { color: style.color(values.length, values.length + 1) }
   for (const dPt of kids(ser, 'dPt')) {
-    const idx = num(val(kid(dPt, 'idx')), -1)!
-    // a point's own look follows it when hidden points are left out; a hidden point's goes with it
-    const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
-    if (k === undefined) continue
+    const k = num(val(kid(dPt, 'idx')), -1)!
+    if (k < 0) continue
     const c = fillOf(kid(dPt, 'spPr'), ctx)
     const pl = lookOf(kid(dPt, 'spPr'), ctx)
     // (a point of a line has no fill to leave out)
@@ -1189,16 +1185,15 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   }
   // the points a split by hand takes into the second plot
   for (const p of kids(sc.ofPie && kid(sc.ofPie, 'custSplit'), 'secondPiePt')) {
-    const idx = num(val(p), -1)!
-    const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
-    if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
+    const k = num(val(p), -1)!
+    if (k >= 0 && k < values.length) points[k] = { ...points[k], second: true }
   }
-  const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
+  const labels = await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904)
   const ranged = extension(ser, 'datalabelsRange')
   // (texts there is no room for are none: a field of the label's text would say its kind)
   const labelRange = ranged && ((await spare(read, (from) => rangeTexts(ranged, from, plotVisOnly, date1904))) ?? [])
   const trends = trendsOf(ser, ctx, style.text, line?.color ?? fill ?? color)
-  const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
+  const errors = await errorsOf(ser, type, ctx, style.text, read, some ? hidden : undefined)
   const explosion = num(val(kid(ser, 'explosion')))
   if (explosion) values.forEach((_, k) => (points[k] = { explosion, ...points[k] }))
   const out: ChartSeries = {
@@ -1230,7 +1225,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(trends.length ? { trends } : {}),
     ...(errors.length ? { errors } : {}),
   }
-  if (shownAt && hidden!.every(Boolean)) sc.unseen.add(out)
+  if (some && hidden!.every(Boolean)) sc.unseen.add(out)
   return out
 }
 
@@ -1313,17 +1308,6 @@ function tableOf(el: XEl | undefined, ctx: ColorCtx, axis: string): DataTable | 
     line: line === null ? null : (line ?? { color: axis, width: 0.75 }),
     ...(text ? { text } : {}),
   }
-}
-
-/** a series' labels with its points' own ones moved to their places among the points shown (hidden ones left out) */
-function shownLabels(l: DataLabels | undefined, shownAt: ((k: number) => number | undefined) | undefined): DataLabels | undefined {
-  if (!l?.points || !shownAt) return l
-  const points: Record<number, DataLabels | null> = {}
-  for (const [k, v] of Object.entries(l.points)) {
-    const at = shownAt(Number(k))
-    if (at !== undefined) points[at] = v
-  }
-  return { ...l, points }
 }
 
 function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {

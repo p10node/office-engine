@@ -500,15 +500,21 @@ describe('xlsx charts: large series, log axes, hidden points, markers', () => {
     expect(svg).toContain('>10<')
   })
 
-  test('a point\'s own color follows it when a hidden row before it is left out', async () => {
-    const pt = `<c:dPt><c:idx val="2"/><c:spPr><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></c:spPr></c:dPt>`
-    const plot = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]), pt)}<c:axId val="1"/><c:axId val="2"/></c:barChart>${AXES}`
-    // row 3 holds Q2, the second point: Q3 (point 2 in the file) becomes the second point shown
-    const { model } = await modelOf(await withChart(plot, { hideRow: 3 }))
-    const s = model!.groups[0].series[0]
-    expect(s.values).toEqual([10, 15])
-    expect(s.points[1]?.color?.toLowerCase()).toBe('#ff0000')
-    expect(s.points[2]).toBeUndefined()
+  test('the points\' own colors and labels are counted among the points shown, as in Excel', async () => {
+    const own = (k: number) => `<c:dPt><c:idx val="${k}"/><c:spPr><a:solidFill><a:srgbClr val="${['FF0000', '00FF00', '0000FF'][k]}"/></a:solidFill></c:spPr></c:dPt>`
+    const said = (k: number) => `<c:dLbl><c:idx val="${k}"/><c:tx><c:rich><a:p><a:r><a:t>text ${k}</a:t></a:r></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl>`
+    const more = `${own(1)}${own(2)}<c:dLbls>${said(1)}${said(2)}<c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/></c:dLbls>`
+    const plot = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]), more)}<c:axId val="1"/><c:axId val="2"/></c:barChart>${AXES}`
+    const shown = async (hideRow?: number) => {
+      const { model } = await modelOf(await withChart(plot, { hideRow }))
+      const s = model!.groups[0].series[0]
+      const texts = [...renderChart(model!, 400, 260).matchAll(/>(text \d|10|20|15)</g)].map((x) => x[1]).filter((t) => t.startsWith('text'))
+      return [s.values.map((v, k) => [v, s.points[k]?.color?.toLowerCase()]), texts]
+    }
+    expect(await shown()).toEqual([[[10, undefined], [20, '#00ff00'], [15, '#0000ff']], ['text 1', 'text 2']])
+    // without Q2 (row 3) the second point shown is Q3, without Q1 it is Q3 too
+    expect(await shown(3)).toEqual([[[10, undefined], [15, '#00ff00']], ['text 1']])
+    expect(await shown(2)).toEqual([[[20, undefined], [15, '#00ff00']], ['text 1']])
   })
 
   test('a line chart that turns its markers off has none on series without their own', async () => {
