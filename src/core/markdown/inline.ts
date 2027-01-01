@@ -319,10 +319,10 @@ function webEnd(s: string, from: number, bracketed: boolean): number {
   return end > prefix ? end : -1
 }
 
-/** whether an address written bare, with white space around it, is read as a link of all of it */
+/** whether an address written bare, with white space around it, is read as a link of all of it, and as it stands (`a\(b` is taken for `a(b`) */
 export function readBare(address: string): boolean {
   const [f] = find(address, false)
-  return f?.start === 0 && (f.kind === 'web' ? webEnd(address, 0, false) : f.end) === address.length
+  return f?.start === 0 && (f.kind === 'web' ? webEnd(address, 0, false) : f.end) === address.length && unescapeText(address) === address
 }
 
 // ---------------------------------------------------------------- the scan
