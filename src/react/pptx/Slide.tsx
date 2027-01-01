@@ -19,7 +19,7 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { langOf, useStrings } from '../strings'
-import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
+import { hidesFill, LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
 import { gradientDef } from '../../core/draw/gradient'
 import { edgeImage, evenly, gradientCss, gradientPaint, shapeGradient } from '../../core/pptx/gradient'
@@ -933,6 +933,14 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   }
   const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
+  // its fill, under it in the same outline: drawn as that of a shape, which is put where the slide has it
+  const filled = useMemo((): Extract<SlideEl, { t: 'shape' }> | undefined => el.fill && { t: 'shape', box: el.box, geom: el.geom ?? 'rect', adj: el.adj, path: el.path, paths: el.paths, fill: el.fill }, [el])
+  // (not under the box that says what cannot be shown: it would hide that; nor under a picture that hides it: a line of it would show along the edges)
+  const ground = filled && url !== 'unsupported' && !(file && hidesFill(el) && client.opaque.has(file)) && (
+    <div style={{ position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: fromBox(box) }}>
+      <ShapeView el={filled} client={client} live={live} />
+    </div>
+  )
   // a plain rectangle needs only a CSS outline
   const line = s && (s.grad ? `url(#${id}l)` : cssColor(s.c))
   if (s && !outline) style.outline = `${s.w}px solid ${line ?? 'transparent'}`
@@ -979,8 +987,9 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
           </clipPath>
         </svg>
       )}
-      {cast && url && url !== 'unsupported' && (
+      {cast && (ground || (url && url !== 'unsupported')) && (
         <CastShadow shadow={el.shadow!} box={box} pad={el.stroke?.w ?? 0}>
+          {ground}
           <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline!.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline!.areas[0]), transform: flipCss(box) }}>
             {plain}
           </div>
@@ -989,6 +998,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
       {el.effects && <EffectsFilter id={`${id}e`} fx={el.effects} w={box.w} h={box.h} />}
       {((drawn) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#${id}e)` }}>{drawn}</div> : drawn))(
         <>
+          {ground}
           {outline ? (
             <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline.areas[0]), transform: flipCss(box) }}>{shown}</div>
           ) : (

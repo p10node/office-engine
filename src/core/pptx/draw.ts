@@ -5,6 +5,7 @@
 import type { FontBook } from '../font/book'
 import { bounds, multiply, parseColor, parsePath, rectPath, rotate, scale, transformPath, translate, IDENTITY } from '../draw/path'
 import { decodeGif, decodePng, imageLoader, jpegInfo, sniffImage } from '../draw/image'
+import { opaque } from '../draw/opaque'
 import { svgItems } from '../draw/svg-in'
 import { layoutParagraphs, type LaidOut, type LayoutOptions, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
@@ -13,7 +14,7 @@ import { openHref } from '../url'
 import { plainBullet } from '../draw/stdfont'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
-import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
+import { hidesFill, LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
 import { lineArea, outlineInks } from './lines'
 import { gradientPaint, isRect, stopsOf } from './gradient'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
@@ -421,7 +422,13 @@ class SlideDrawer {
     const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
     const outline = pictureOutline(el, box.w, box.h)
     const clips = outline ? outline.areas.map((d) => transformPath(parsePath(d), flip)) : [rectPath(0, 0, box.w, box.h)]
+    // its fill, as a shape with that outline has it (not under a picture that hides it: a line of it would show along the edges)
+    const [ground] = el.fill && !(image && hidesFill(el) && opaque(image.bytes)) ? await this.shape({ t: 'shape', box, geom: el.geom ?? 'rect', adj: el.adj, path: el.path, paths: el.paths, fill: el.fill }) : []
+    if (ground?.t === 'group') items.push(...ground.items)
     let shadow: DrawItem | undefined
+    // (that of its fill, which takes in the picture's own where nothing shows through it)
+    const under = el.shadow && items.length ? shadowItem(el.shadow, [...items], box) : null
+    const filled = !!under && covering(el.fill!)
     // what lies under a see-through picture is as faint as it is: its shadow is the shadow of what is drawn
     const faded = (item: DrawItem): DrawItem => (el.fx?.alpha === undefined ? item : { t: 'group', opacity: el.fx.alpha, items: [item] })
     if (image) {
@@ -448,8 +455,8 @@ class SlideDrawer {
       const inside = outline?.areas.map((d) => insidePath(parsePath(d), box.w, box.h))
       const cut = inside && { name: JSON.stringify(outline!.areas), inside: (u: number, v: number) => inside.some((f) => f(u, v)) }
       // (unpacked also when cropped: whether it is opaque decides between its frame's shadow and none)
-      const cast = el.shadow && tint && tint.a > 0 && !opaque(shown) && /^image\/(png|gif)$/.test(shown.type) ? await this.shadowOf(shown, tint, el.shadow.blur, box.w, box.h, cut) : null
-      if (el.shadow && (opaque(shown) || cast === 'opaque')) {
+      const cast = el.shadow && !filled && tint && tint.a > 0 && !opaque(shown.bytes) && /^image\/(png|gif)$/.test(shown.type) ? await this.shadowOf(shown, tint, el.shadow.blur, box.w, box.h, cut) : null
+      if (el.shadow && !filled && (opaque(shown.bytes) || cast === 'opaque')) {
         const frame = shadowItem(el.shadow, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
         if (frame) shadow = faded(frame)
       } else if (el.shadow && cast && cast !== 'opaque' && !el.crop) {
@@ -463,7 +470,7 @@ class SlideDrawer {
         return { t: 'group', clip, clipRule: 'evenodd', items: [pic, ...over] }
       })
       const all: DrawItem = cuts.length === 1 ? cuts[0] : { t: 'group', items: cuts }
-      if (!opaque(shown) && /^image\/(png|gif)$/.test(shown.type)) this.seeThrough.set(all, { image: shown, w: box.w, h: box.h, flip, cropped: !!el.crop, cut })
+      if (!opaque(shown.bytes) && /^image\/(png|gif)$/.test(shown.type)) this.seeThrough.set(all, { image: shown, w: box.w, h: box.h, flip, cropped: !!el.crop, cut })
       items.push(faded(all))
     }
     if (el.stroke) {
@@ -476,8 +483,9 @@ class SlideDrawer {
     }
     const glow = this.effects(el.effects, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
     const lit = glow ? [glow] : []
-    const out: DrawItem = { t: 'group', transform: boxMatrix(box), items: [...lit, ...(shadow ? [shadow] : []), ...items] }
-    if (shadow) this.castBy.set(out, [{ ...out, items: [...lit, ...items] }])
+    const shadows = [under, shadow].filter((i) => !!i)
+    const out: DrawItem = { t: 'group', transform: boxMatrix(box), items: [...lit, ...shadows, ...items] }
+    if (shadows.length) this.castBy.set(out, [{ ...out, items: [...lit, ...items] }])
     return [out]
   }
 
@@ -1143,23 +1151,11 @@ function rings(items: DrawItem[], c: Rgba, spread: number, letters = false): Dra
   return out
 }
 
-/** a picture with no transparent pixels: a JPEG, a PNG of no alpha channel and no transparent color */
-function opaque(img: ImageData): boolean {
-  const b = img.bytes
-  const kind = sniffImage(b)
-  if (kind === 'jpeg') return true
-  if (kind !== 'png' || b.length < 33) return false
-  const type = b[25]
-  if (type === 4 || type === 6) return false
-  // a transparent color (tRNS) before the pixels
-  for (let at = 8; at + 8 <= b.length; ) {
-    const len = ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0
-    const name = String.fromCharCode(b[at + 4], b[at + 5], b[at + 6], b[at + 7])
-    if (name === 'tRNS') return false
-    if (name === 'IDAT' || name === 'IEND') return true
-    at += 12 + len
-  }
-  return true
+/** whether nothing shows through a fill (a picture counts as its box, as in `silhouette`) */
+function covering(fill: Fill): boolean {
+  if (fill.t === 'solid') return parseColor(fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c)?.a === 1
+  if (fill.t === 'grad') return fill.grad.stops.every((s) => parseColor(s.c)?.a === 1)
+  return fill.t === 'img' && fill.fx?.alpha === undefined
 }
 
 export interface NotesPageOptions {

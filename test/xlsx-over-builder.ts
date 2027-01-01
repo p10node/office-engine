@@ -43,23 +43,24 @@ const anchor = ([c0, r0, c1, r1]: number[], body: string) => {
 const LINK = '<a:hlinkClick r:id="rId9"/>'
 const shape = (id: number, geom: string, look: string, text = '', rot = 0, link = false) =>
   `<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="${id}" name="s${id}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr>${rot ? `<a:xfrm rot="${rot * 60000}"/>` : ''}<a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${look}</xdr:spPr>${text ? `<xdr:txBody><a:bodyPr wrap="square"/><a:lstStyle/><a:p><a:r>${link ? `<a:rPr>${LINK}</a:rPr>` : ''}<a:t>${text}</a:t></a:r></a:p></xdr:txBody>` : ''}</xdr:sp>`
-const pic = (id: number, rel: string, link = false) =>
-  `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="p${id}">${link ? LINK : ''}</xdr:cNvPr><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>`
+const pic = (id: number, rel: string, link = false, look = '') =>
+  `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id}" name="p${id}">${link ? LINK : ''}</xdr:cNvPr><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${look}</xdr:spPr></xdr:pic>`
 const chart = (rel: string) =>
   `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="20" name="c"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${C}"><c:chart xmlns:c="${C}" r:id="${rel}"/></a:graphicData></a:graphic></xdr:graphicFrame>`
 
 /**
  * A1 adds up the numbers of C1:P20, each 1. Over them: a chart (C2:F8), a picture (H2:I5) and one that is clear on its
  * right half (K2:N5), an oval with a fill (C11:F16), an outline without one (H11:I14), a text box (K11:N14), a marker
- * that is half clear (H16:I18). `link`: where the first picture and the text of the box lead to.
+ * that is half clear (H16:I18). `link`: where the first picture and the text of the box lead to; `ground`: the fill of
+ * the picture that is clear on one half.
  */
-export function overBook(o: { head?: string; tail?: string; link?: string } = {}): Promise<Blob> {
+export function overBook(o: { head?: string; tail?: string; link?: string; ground?: string } = {}): Promise<Blob> {
   const ns = `xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="${A}" xmlns:r="${R}"`
   const drawing =
     `<xdr:wsDr ${ns}>` +
     anchor([2, 1, 6, 8], chart('rId1')) +
     anchor([7, 1, 9, 5], pic(2, 'rId2', !!o.link)) +
-    anchor([10, 1, 14, 5], pic(3, 'rId3')) +
+    anchor([10, 1, 14, 5], pic(3, 'rId3', false, o.ground)) +
     anchor([2, 10, 6, 16], shape(4, 'ellipse', fill('5B9BD5') + line('1F4E79'))) +
     anchor([7, 10, 9, 14], shape(5, 'rect', '<a:noFill/>' + line('FF0000'))) +
     anchor([10, 10, 14, 14], shape(6, 'rect', fill('FFFFFF') + line('000000'), 'Figures are provisional', 0, !!o.link)) +

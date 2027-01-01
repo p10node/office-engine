@@ -465,6 +465,9 @@ export function lineEnds(parts: GeomPath[], { geom = 'rect', path, paths }: { ge
 /** more areas than this are cut as one outline: a PDF draws the picture once for each */
 const MAX_CUT_AREAS = 64
 
+/** whether a picture with no clear pixels hides its own fill: it is not faint, no color of it is made clear, and no crop leaves a part of the frame empty */
+export const hidesFill = (el: { fx?: { alpha?: number; change?: unknown }; crop?: number[] }): boolean => el.fx?.alpha === undefined && !el.fx?.change && !el.crop?.some((v) => v < 0)
+
 /**
  * The outline a picture is cut to, box-local px before its flips; null for its plain rectangle. It is cut to the union
  * of `areas`, each filled by itself (even-odd), as the paths of a shape are painted; `lines` is what its outline runs

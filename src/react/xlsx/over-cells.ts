@@ -36,7 +36,7 @@ function covers(el: SlideEl, x: number, y: number): boolean {
   const at = within(el.box, x, y)
   if (!at) return false
   if (el.t !== 'shape' && el.t !== 'pic') return true
-  if (el.t === 'shape' ? el.unseen || !opaque(el.fill) : (el.fx?.alpha ?? 1) < HIDES) return false
+  if (el.t === 'shape' ? el.unseen || !opaque(el.fill) : (el.fx?.alpha ?? 1) < HIDES && !opaque(el.fill)) return false
   const ctx = canvas()
   return !ctx || shapeParts(el, el.box.w, el.box.h).some((p) => p.fill !== 'none' && ctx.isPointInPath(new Path2D(p.d), at.x, at.y))
 }
@@ -56,8 +56,8 @@ function clearAt(img: HTMLImageElement | undefined, x: number, y: number, w: num
 
 /**
  * Whether a drawing hides the cells at (x, y), px from the top left of its box of `w` × `h`. They are seen inside an
- * outline without a fill, beside an oval in its box, and through the clear parts of a picture or a chart: there a click is
- * the cell's. `shown`: the pictures of the grid.
+ * outline without a fill, beside an oval in its box, and through the clear parts of a picture (one that has no fill under
+ * it) or a chart: there a click is the cell's. `shown`: the pictures of the grid.
  */
 export function hidesCells(d: ShownDrawing, x: number, y: number, w: number, h: number, shown: Iterable<HTMLImageElement>): boolean {
   if (x < 0 || y < 0 || x > w || y > h) return false
@@ -68,5 +68,5 @@ export function hidesCells(d: ShownDrawing, x: number, y: number, w: number, h: 
   if (!d.look) return !clearAt(img, x, y, w, h)
   const el = sheetPicture(d, w, h)
   const at = within(el.box, x, y)
-  return !!at && covers(el, x, y) && !clearAt(img, at.x, at.y, el.box.w, el.box.h, el.crop)
+  return !!at && covers(el, x, y) && (opaque(el.fill) || !clearAt(img, at.x, at.y, el.box.w, el.box.h, el.crop))
 }
