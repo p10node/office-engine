@@ -75,13 +75,15 @@ export function runsText(runs: RRun[]): string {
 export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
 
 /**
- * Whether two runs may be one as to the points of their source paragraphs (a bookmark, a move range: `|p` in `rp`,
- * which only a document's runs have). The writer places a point by the source runs it stood between, so there, only
- * text of one source run is one run. The count of the points before a run (`|m`) does not say it: it is that of the XML
- * the run was last read from, the whole document's on opening and the paragraph's once it was written again, which a
- * copy has done or not yet by its own history.
+ * Whether two runs may be one as to what the file has around them: the content controls and links they stand in (`|w` in
+ * `rp`, which only a document's runs have) and the points of their source paragraphs (a bookmark, a move range: `|p`).
+ * The writer goes by the source runs for both, so there, only text of one source run is one run. The counts do not say
+ * it, that of the controls and links (the number behind `|w`) and that of the points before a run (`|m`): they are those
+ * of the XML the run was last read from, the whole document's on opening and the paragraph's once it was written again,
+ * which a copy has done or not yet by its own history. Of two controls side by side, each is the first of its paragraph
+ * after Enter between them.
  */
-const samePoints = (a: RRun, b: RRun) => !a.rp?.endsWith('|p') || String(a.src) === String(b.src)
+const samePlace = (a: RRun, b: RRun) => !/\|(?:w|p$)/.test(a.rp ?? '') || String(a.src) === String(b.src)
 
 /**
  * `v` as JSON, whatever order its properties were set in: what is compared by it was made in different places (a letter
@@ -108,7 +110,7 @@ const paraOf = (r: RRun) => (r.src as [number, number] | undefined)?.[0]
 const sameLook = (a: RRun, b: RRun) => a.rp === b.rp || (paraOf(a) !== paraOf(b) && uncounted(a.rp) === uncounted(b.rp))
 
 const sameText = (a: RRun, b: RRun) =>
-  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && sameLook(a, b) && samePoints(a, b) && a.mk === b.mk && sameSource(a.in, b.in)
+  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && sameLook(a, b) && samePlace(a, b) && a.mk === b.mk && sameSource(a.in, b.in)
 
 /**
  * Comment threads text inserted at `o` joins: those covering both the character before and the one after (typing at
