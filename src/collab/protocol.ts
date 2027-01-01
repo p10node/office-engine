@@ -489,7 +489,9 @@
  * - 165: PlantUML texts keep what stands in angle brackets (`List<String>`) and the characters written by number, names
  *   with a stereotype before their `as` are read, and ports have their names beside them (each copy reads the upload
  *   itself, and the picture is part of the document that copies compare). A diagram of nothing but such names was not
- *   drawn and is now: see `DRAWN_REV`
+ *   drawn and is now: see `DRAWN_REV`. An action of an activity diagram goes on to its `;`, and the colour, shape or
+ *   address behind it, or behind a condition, is not its text: the colour is its ground, as that of a partition is. One
+ *   of nothing but conditions with a colour was not drawn either
  */
 export const OPS_REV = 165
 

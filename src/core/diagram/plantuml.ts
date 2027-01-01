@@ -10,6 +10,7 @@ import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
 import { color, DiagramError, entities, guillemets } from './svg'
 import { Undrawn } from './undrawn'
+import { namedColor } from '../color'
 import { dict } from '../dict'
 
 /** the diagrams of a file: the text of each @startX … @endX block (the whole text when there is none) */
@@ -1474,11 +1475,63 @@ interface Exit {
   label?: string
 }
 
+/** the words of an activity diagram that stand alone on their line, and those with the brackets of a condition after them */
+const ALONE = String.raw`start|stop|end|kill|detach|break|repeat|fork(?:\s+again)?|split(?:\s+again)?|end\s*(?:fork|merge|split|if|group|while|switch)|endif|endwhile|endswitch|else`
+const TESTS = String.raw`if|else\s*if|elseif|else|while|end\s*while|endwhile|repeat\s*while|switch|case`
+
+/** PlantUML lets them end with a `;` (an action begins with `:`, and its `;` is its own end) */
+const ENDED = new RegExp(String.raw`^((?:${ALONE})|(?:${TESTS})\b[^:]*(?:\)|then))\s*;$`, 'i')
+
 /**
- * The words of an activity diagram that PlantUML lets end with a `;`, alone or after the brackets of a condition (an
- * action begins with `:`, and its `;` is its own end).
+ * The looks that may stand behind a statement, its colour (`<<#pink>>`) and its shape (`<<input>>`): after such a word or
+ * condition, and after the `;` of an action, where an address may follow them. None of it is its text.
  */
-const ENDED = /^((?:start|stop|end|kill|detach|break|repeat|fork(?:\s+again)?|split(?:\s+again)?|end\s*(?:fork|merge|split|if|group|while|switch)|endif|endwhile|endswitch|else)|(?:if|else\s*if|elseif|else|while|end\s*while|endwhile|repeat\s*while|switch|case)\b[^:]*(?:\)|then))\s*;$/i
+const LOOKS = String.raw`((?:<<[^<>]+>>\s*)+)`
+const LOOKS_BEHIND = new RegExp(`${LOOKS}$`)
+const CONDITION = String.raw`(?:\([^()]*\)\s*)?(?:${TESTS})\s*\(`
+const WITH_LOOKS = new RegExp(String.raw`^((?:${ALONE}|${CONDITION}.*(?:\)|then))(?:\s*;)?)\s*${LOOKS}$`, 'i')
+const ACTION_END = new RegExp(String.raw`;\s*${LOOKS}?(?:\[\[[^[\]]*\]\]\s*)?$`)
+
+/** the colour `#pink` or `#a1b2c3` stands for, of a gradient (`#blue\green`) its first; undefined where there is none of that name */
+const tint = (c: string | undefined): string | undefined => {
+  const name = /^#(\w+)/.exec(c ?? '')?.[1]
+  return name && (namedColor(name) ?? color(`#${name}`))
+}
+
+/** a colour before a statement: PlantUML draws it up to 1.2026.1 and later reads it only */
+const COLOR_BEFORE = new RegExp(String.raw`^#\w+(?:[-\\|/]\w+)?(?::(?=${CONDITION}.*(?:\)|then|>>)$|repeat\s*(?::.*)?$)|(?=:))`, 'i')
+
+/** how a statement begins (`if possible` and `end of the line` begin a line of text) */
+const STATEMENT = new RegExp(
+  [
+    String.raw`[:}]|#\w\w+(?:[-\\|/]\w+)?:|-(?:\[[^\]]*\]-)?>|\|(?:#\w+\|)?[^|]+\|[^|]*$`,
+    String.raw`(?:${ALONE})\s*(?:;|<<|$)|end\s*(?:fork|merge|split)\s*\{|${CONDITION}|(?:repeat|backward)\s*:|(?:label|goto)\s+[\w.]+;?$|link\s+#\w+;?$`,
+    String.raw`(?:floating\s+)?[rh]?note(?:\s+(?:left|right|top|bottom))?\s*(?:[:#]|$)`,
+  ].map((l) => `^(?:${l})`).join('|'),
+  'i',
+)
+
+/**
+ * The last line of the action that begins on line `k`: the first with a `;` at its end. Up to 1.2026.1 PlantUML took the
+ * signs of a shape for an end as well (`:text|`, `:text>`), and they end a line of text too (`see [3]`, `/orders/{id}`,
+ * `</b>`, the row of a table): such a sign is the end where a statement follows, or nothing.
+ */
+function lastOfAction(lines: string[], k: number): number {
+  let shaped = -1
+  let size = -1
+  /** the lines of the text so far that open a brace (JSON): a `}` that begins a line closes one of them, and no partition */
+  let open = 0
+  for (let j = k; j < lines.length; j++) {
+    if (open > 0 && lines[j][0] === '}') open--
+    else if (shaped >= 0 && STATEMENT.test(lines[j])) return shaped
+    // (an action too long to read is said to be one, if it has not ended before)
+    if ((size += lines[j].length + 1) > MAX_LINE) return shaped >= 0 ? shaped : j
+    if (ACTION_END.test(lines[j])) return j
+    if (/[|<>/\]}]$/.test(lines[j])) shaped = j
+    if (lines[j].endsWith('{')) open++
+  }
+  return shaped >= 0 ? shaped : lines.length - 1
+}
 
 function activity({ lines: raw, nums, left }: Read) {
   left.what = 'PlantUML activity diagram'
@@ -1486,9 +1539,21 @@ function activity({ lines: raw, nums, left }: Read) {
   // join multi-line actions ":…;"
   const lines: string[] = []
   const at: number[] = []
+  /** the colour of what each of those lines draws */
+  const grounds: (string | undefined)[] = []
+  const lastNote = raw.reduce((last, l, k) => (NOTE_ENDS.test(l) ? k : last), -1)
   for (let k = 0; k < raw.length; k++) {
-    // (the colour of an action or a connector is written before it: `#blue:text;`)
-    let l = raw[k].replace(/^#\w+(?=:)/, '').replace(ENDED, '$1')
+    // (the lines of a note are text, whatever they look like)
+    if (k < lastNote && NOTE_BEGINS.test(raw[k]))
+      for (; !NOTE_ENDS.test(raw[k]); k++) {
+        lines.push(raw[k])
+        at.push(nums[k])
+        grounds.push(undefined)
+      }
+    let looks = ''
+    let l = raw[k].replace(COLOR_BEFORE, '')
+    if (l.endsWith('>>')) l = l.replace(WITH_LOOKS, (_, statement: string, found: string) => ((looks = found), statement))
+    l = l.replace(ENDED, '$1')
     at.push(nums[k])
     // the label of an arrow may go over lines, to its `;`
     if (/^-(?:\[[^\]]*\]-)?>\s*\S/.test(l) && !l.endsWith(';')) {
@@ -1500,14 +1565,18 @@ function activity({ lines: raw, nums, left }: Read) {
         k = j
       }
     }
-    if (/^:/.test(l) && !/^:\(\w{1,3}\)$/.test(l) && !/[;|<>/\]}]$/.test(l)) {
-      // (the end is looked for in the line added, not in all the text so far again)
-      for (let end = false; !end && k + 1 < raw.length; end = /[;|<>/\]}]$/.test(raw[k])) {
-        l += '\n' + raw[++k]
-        if (l.length > MAX_LINE) throw tooLong(l)
-      }
+    const action = /^(?:(repeat\s*)|backward\s*)?:(?!\(\w{1,3}\)$)/i.exec(l)
+    if (action) {
+      const last = action[1] ? k : lastOfAction(raw, k)
+      l = [l, ...raw.slice(k + 1, last + 1)].join('\n')
+      if (l.length > MAX_LINE) throw tooLong(l)
+      l = l.replace(ACTION_END, (_, found?: string) => ((looks = found ?? ''), ';'))
+      // (the last sign of a tag, an icon, a link or `//…//` is none of a shape)
+      if (/(?:<(?:\/\w+|[&$:][^<>]*)>|\[\[[^[\]]*\]\]|\/\/)$/.test(l)) l += ';'
+      k = last
     }
     lines.push(l)
+    grounds.push(tint(/<<\s*(#\w+)/.exec(looks)?.[1]))
   }
   let i = 0
   let n = 0
@@ -1519,7 +1588,9 @@ function activity({ lines: raw, nums, left }: Read) {
   const here = () => scope[scope.length - 1] ?? lane
   const node = (shape: Shape, label = '') => {
     const id = `a${n++}`
-    b.node(id, { shape, label }, here())
+    // (the line read last is the one that draws it)
+    const fill = grounds[i - 1]
+    b.node(id, { shape, label, style: fill ? { fill } : undefined }, here())
     lastNode = id
     return id
   }
@@ -1649,8 +1720,8 @@ function activity({ lines: raw, nums, left }: Read) {
         let back: string | undefined
         let bm: RegExpExecArray | null
         if ((bm = /^backward\s*:([\s\S]*?)[;|<>/\]}]$/i.exec(lines[i] ?? ''))) {
-          back = node('round', pText(bm[1]))
           i++
+          back = node('round', pText(bm[1]))
         }
         while (i < lines.length && /^(?:floating\s+)?[rh]?note\b/i.test(lines[i])) note(lines[i++])
         if (i >= lines.length) left.unclosed(at[opened], lines[opened])
@@ -1683,10 +1754,21 @@ function activity({ lines: raw, nums, left }: Read) {
           link(out, j)
           cur = [{ from: j }]
         } else cur = out
-      } else if ((m = /^(?:partition|group|package|rectangle|card)\s+(?:"([^"]*)"|(\S[^{]*?))(?:\s*#\S+)?\s*\{?$/i.exec(l))) {
-        const name = (m[1] ?? m[2]).trim()
+      } else if ((m = /^(?:partition|group|package|rectangle|card)\s+(\S.*)$/i.exec(l))) {
+        // (its colour stands before the name or behind it)
+        let fill: string | undefined
+        const colored = (_: string, c: string) => ((fill ??= tint(c)), '')
+        const name = m[1]
+          .replace(/\{$/, '')
+          .replace(LOOKS_BEHIND, '')
+          .trim()
+          .replace(/^(#\w\w+(?:[-\\|/]\w+)?)(?:\s+|$)/, colored)
+          .replace(/\s(#\w\w[^\s"]*)$/, colored)
+          .trim()
+          .replace(/^"([^"]*)"$/, '$1')
         const cid = `__p${n++}`
-        b.cluster(cid, pText(name), here())
+        const c = b.cluster(cid, pText(name), here())
+        if (fill) c.style = { fill }
         scope.push(cid)
         began.set(cid, i - 1)
       } else if (l === '}' || /^end\s*group$/i.test(l)) {
