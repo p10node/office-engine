@@ -2,7 +2,7 @@
  * What a document changes in the text as it is typed: a web or mail address becomes a link, straight quotes, `--`, `...`,
  * `(c)`, `1/2` and `1st` what typography has for them. Read from the text before the caret; `DocxEditor.onTyped` puts it in.
  */
-import { findLinks, type TextLink } from '../../core/url'
+import { findLinks, sentenceLinks, type TextLink } from '../../core/url'
 
 /** what stands in the text for what is not the author's plain text: an object, a part of a link or of code, deleted text (suggested) */
 export const OBJECT = '\uFFFC'
@@ -20,48 +20,6 @@ function lastWord(text: string): { at: number; word: string } | null {
   return at < text.length - 1 ? { at, word: text.slice(at, -1) } : null
 }
 
-/**
- * Punctuation other than ASCII: what ends an address wherever it stands (a full stop or a comma of Chinese and Japanese,
- * curly and angled quotes), and what does at its end only or in its host. (Not the points inside a word: `l·l`, `ア・イ`)
- */
-const STOPS = /[。、，；｡､“”„‟«»‹›‚‛‘]/g
-const FOREIGN = /(?![\0-\x7F·・׳״])[\p{Po}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Pd}]/gu
-const FOREIGN_END = /(?![\0-\x7F·・׳״])[\p{Po}\p{Pi}\p{Pf}\p{Ps}\p{Pd}]$/u
-const BRACKETS: Record<string, string> = { '）': '（', '］': '［', '｝': '｛', '」': '「', '』': '『', '】': '【', '》': '《', '〉': '〈', '〕': '〔' }
-
-/** `word` with a space for each sign that ends an address before it; as long as it was */
-function parted(word: string): string {
-  if (!/[^\0-\x7F]/.test(word)) return word
-  const out = word.replace(STOPS, ' ').replace(/((?:https?|ftps?):\/\/|www\.)([^\s/?#]+)/giu, (_, scheme: string, host: string) => {
-    const h = host.replace(FOREIGN, ' ')
-    // (a sentence of a script without spaces goes on behind the host: `a.comを見て`)
-    return scheme + h.replace(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\p{Lo}[^\s.]*)/iu, (all, ascii: string, rest: string) => (/^www\.$/i.test(scheme) || ascii.includes('.') ? ascii + ' '.repeat(rest.length) : all))
-  })
-  // a closing bracket whose opening one is not in the address
-  let s = ''
-  let open: string[] = []
-  for (const c of out) {
-    if (/\s/.test(c) || /(?::\/|www)$/i.test(s.slice(-3))) open = []
-    const of = BRACKETS[c]
-    if (of && !open.includes(of)) s += ' '
-    else {
-      if (of) open.splice(open.lastIndexOf(of), 1)
-      else if (Object.values(BRACKETS).includes(c)) open.push(c)
-      s += c
-    }
-  }
-  return s
-}
-
-/** `l` without the punctuation at its end; null: no address is left */
-function trimmed(l: TextLink, word: string): TextLink | null {
-  let end = l.end
-  while (end > l.start && FOREIGN_END.test(word.slice(end - 1, end))) end--
-  if (end === l.end) return l
-  const again = findLinks(word.slice(l.start, end), 1)[0]
-  return again?.start === 0 ? { start: l.start, end: l.start + again.end, href: again.href } : null
-}
-
 /** whether a Markdown file can say that `text` is a link from `l.start` on: elsewhere it is text, whatever it looks like */
 function bareAt(l: TextLink, text: string): boolean {
   const before = text[l.start - 1] ?? ' '
@@ -75,12 +33,9 @@ function bareAt(l: TextLink, text: string): boolean {
 export function typedLinks(text: string, markdown = false): TextLink[] {
   const w = lastWord(text)
   if (!w) return []
-  const word = parted(w.word)
-  return findLinks(word).flatMap((l) => {
-    const t = trimmed(l, word)
-    const at = t && { ...t, start: w.at + t.start, end: w.at + t.end }
-    return at && (!markdown || bareAt(at, text)) ? [at] : []
-  })
+  return sentenceLinks(w.word)
+    .map((l) => ({ ...l, start: w.at + l.start, end: w.at + l.end }))
+    .filter((l) => !markdown || bareAt(l, text))
 }
 
 /** the quotes of a language: opening and closing double, opening and closing single; `''`: left as typed */

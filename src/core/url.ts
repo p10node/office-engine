@@ -235,6 +235,52 @@ export function findLinks(text: string, max = 20): TextLink[] {
   return out
 }
 
+/**
+ * Punctuation other than ASCII: what ends an address wherever it stands (a full stop or a comma of Chinese and Japanese,
+ * curly and angled quotes), and what does at its end only or in its host. (Not the points inside a word: `l·l`, `ア・イ`)
+ */
+const STOPS = /[。、，；｡､“”„‟«»‹›‚‛‘]/g
+const FOREIGN = /(?![\0-\x7F·・׳״])[\p{Po}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Pd}]/gu
+const FOREIGN_END = /(?![\0-\x7F·・׳״])[\p{Po}\p{Pi}\p{Pf}\p{Ps}\p{Pd}]$/u
+const BRACKETS: Record<string, string> = { '）': '（', '］': '［', '｝': '｛', '」': '「', '』': '『', '】': '【', '》': '《', '〉': '〈', '〕': '〔' }
+
+/** `text` with a space for each sign that ends an address before it; as long as it was */
+function parted(text: string): string {
+  if (!/[^\0-\x7F]/.test(text)) return text
+  const out = text.replace(STOPS, ' ').replace(/((?:https?|ftps?):\/\/|www\.)([^\s/?#]+)/giu, (_, scheme: string, host: string) => {
+    const h = host.replace(FOREIGN, ' ')
+    // (a sentence of a script without spaces goes on behind the host: `a.comを見て`)
+    return scheme + h.replace(/^([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\p{Lo}[^\s.]*)/iu, (all, ascii: string, rest: string) => (/^www\.$/i.test(scheme) || ascii.includes('.') ? ascii + ' '.repeat(rest.length) : all))
+  })
+  // a closing bracket whose opening one is not in the address; how many of each are open in it
+  let open: Record<string, number> = {}
+  return out.replace(/:\/|www|[\s（）［］｛｝「」『』【】《》〈〉〔〕]/gi, (c) => {
+    const of = BRACKETS[c]
+    if (of && !open[of]) return ' '
+    if (of) open[of]--
+    else if (Object.values(BRACKETS).includes(c)) open[c] = (open[c] ?? 0) + 1
+    else open = {}
+    return c
+  })
+}
+
+/** `l` without the punctuation at its end; null: no address is left */
+function trimmed(l: TextLink, text: string): TextLink | null {
+  let end = l.end
+  while (end > l.start && FOREIGN_END.test(text.slice(end - 1, end))) end--
+  if (end === l.end) return l
+  const again = findLinks(text.slice(l.start, end), 1)[0]
+  return again?.start === 0 ? { start: l.start, end: l.start + again.end, href: again.href } : null
+}
+
+/** As `findLinks`, in a text of any script: the signs other than ASCII that a sentence puts after an address are not part of it either. */
+export function sentenceLinks(text: string, max = 20): TextLink[] {
+  // (most texts have none, and are not read for the rest)
+  if (!/:\/\/|www\.|mailto:|@/i.test(text)) return []
+  const s = parted(text)
+  return findLinks(s, max).flatMap((l) => trimmed(l, s) ?? [])
+}
+
 /** whether a link's text is its own address, as one written bare in a text is read */
 export const bare = (t: string, href: string) =>
   (href === t && /^https?:\/\/\S+$/i.test(t)) || (href === 'http://' + t && /^www\.\S+$/i.test(t)) || (href === 'mailto:' + t && /^[\w.+-]+@[\w.-]+$/.test(t))

@@ -614,6 +614,34 @@ describe('mail: the document', () => {
     expect(body[1].runs[0]).toMatchObject({ s: { color: '#595959' } })
   })
 
+  test('a plain-text body: an address is a link whole, without the signs a sentence of any script puts behind it', async () => {
+    const at = (path: string) => `https://example.org/${path}`
+    const lines: [line: string, ...links: string[]][] = [
+      [`See ${at('wiki/Mercury_(planet)')} for more`, at('wiki/Mercury_(planet)')],
+      [`(${at('wiki/Mercury_(planet)')}, [${at('a?q=[1]')}])`, at('wiki/Mercury_(planet)'), at('a?q=[1]')],
+      [`详情见 ${at('a')}。谢谢`, at('a')],
+      [`「${at('a')}」を見て、“${at('b')}”、«${at('c')}».`, at('a'), at('b'), at('c')],
+      [`${at('a')}、${at('b')}。`, at('a'), at('b')],
+      // (signs of its own at the end, as the old pattern had them; not those put around it)
+      [`${at('datamodel.html#object.__init__')}, ${at('Sagittarius_A*')} ${at('-/?a=&b=/')}`, at('datamodel.html#object.__init__'), at('Sagittarius_A*'), at('-/?a=&b=/')],
+      [`*Site: ${at('a')}* (*${at('b_')}*)`, at('a'), at('b_')],
+      [`* Allow ${at('*')}, "${at('a/*')}", ${at('c*')}`, at('*'), at('a/*'), at('c*')],
+      ['www.example.org, ann@example.org. <bob@example.org> HTTPS://EXAMPLE.ORG', 'https://www.example.org', 'mailto:ann@example.org', 'mailto:bob@example.org', 'HTTPS://EXAMPLE.ORG'],
+      [Array.from({ length: 30 }, (_, i) => at(`${i}`)).join(' '), ...Array.from({ length: 30 }, (_, i) => at(`${i}`))],
+      // (the reply header of an old Outlook; a word right behind the bracket; no space before an address)
+      ['> From: Ann [mailto:ann@example.org]On Behalf Of Bob', 'mailto:ann@example.org'],
+      [`홈페이지(${at('a_(b)')})를, 请访问www.example.org或${at('a')}`, at('a_(b)'), 'https://www.example.org', at('a')],
+      [`邮箱ann@example.org网址${at('a')}`, 'mailto:ann@example.org', at('a')],
+      ['10:30 a@b https:// www. x@ [mailto:] www... (www.)'],
+    ]
+    const { blocks } = await open(utf8(`From: a@x.org\r\nSubject: Links\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${lines.map(([line]) => line).join('\r\n')}`), 'links.eml')
+    const body = paras(blocks).slice(-lines.length)
+    expect(body.map(textOf)).toEqual(lines.map(([line]) => line))
+    expect(body.map((p) => p.runs.flatMap((r) => (r.t === 'text' && r.href ? [r.href] : [])))).toEqual(lines.map(([, ...links]) => links))
+    // what is shown as the link is the address
+    for (const p of body) for (const r of p.runs) if (r.t === 'text' && r.href) expect([r.text, `https://${r.text}`, `mailto:${r.text}`]).toContain(r.href)
+  })
+
   test('a picture the body names: drawn by what its bytes are, whatever type it is given; one that cannot be drawn stays an attachment', async () => {
     // (a JPEG too short to say its size, and no size in the HTML)
     const odd = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0)
