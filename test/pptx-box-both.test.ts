@@ -37,7 +37,8 @@ const boxOf = (m: SlideModel): TextBody | undefined => {
 /** someone in the room with the box open, as the view wires it up */
 async function join(hub: CollabHub, name: string, src: Blob, latency: () => number = () => 0) {
   const client = await DocumentClient.open(src, { worker: false })
-  const collab = startCollab(client, { transport: new MemoryTransport(hub, latency), room: 'r', user: { name } })
+  const transport = new MemoryTransport(hub, latency)
+  const collab = startCollab(client, { transport, room: 'r', user: { name } })
   await collab.session.idle()
   for (let i = 0; i < 100 && collab.status !== 'live'; i++) await sleep(5)
   const editor = new PptxEditor(client)
@@ -47,7 +48,7 @@ async function join(hub: CollabHub, name: string, src: Blob, latency: () => numb
     if (r.slide === 0 && r.model && editor.active) editor.incoming(r.model)
   })
   await open()
-  return { client, collab, editor, open }
+  return { client, collab, editor, open, transport }
 }
 type Who = Awaited<ReturnType<typeof join>>
 
@@ -344,4 +345,203 @@ describe('two people in one box of a slide', () => {
       done(all)
     }, 60_000)
   }
+})
+
+describe('a shape deleted by another while somebody types in it, and brought back (#1938)', () => {
+  const sp = (id: number, text: string, y: number) =>
+    `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="S"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="${y}"/><a:ext cx="800000" cy="400000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+  const shapes = (w: Who, ops: Parameters<DocumentClient['call']>[2], slide = 0) => w.client.call('pptx.shapes', slide, ops as never)
+  const remove = (w: Who, top = 900) => shapes(w, [{ op: 'delete', top }])
+  const undo = (w: Who, redo = false) => w.client.call('pptx.undo', redo)
+  const away = async (all: Who[]) => {
+    for (const w of all) expect(boxOf(await w.client.call('pptx.slide', 0))).toBeUndefined()
+  }
+
+  test('letters not yet written: they come back with it, its views are told once, and they are a step of Undo of who typed them', async () => {
+    const [a, b] = await two(['Oval'])
+    type(a, 0, 4, ' abcd')
+    await remove(b)
+    await settle([a, b])
+    await away([a, b])
+    const told: string[][] = []
+    a.client.on('collab:pptx', (e) => told.push(lineOf(boxOf((e as { model: SlideModel }).model)!)))
+    await undo(b)
+    await settle([a, b])
+    expect(await same([a, b])).toEqual(['Oval abcd'])
+    expect(told).toEqual([['Oval abcd']])
+    // (typed on, it goes on from there)
+    type(a, 0, 9, '!')
+    await settle([a, b])
+    expect(await same([a, b])).toEqual(['Oval abcd!'])
+    a.editor.end()
+    const steps = [' abcd', ''].map((s) => [`Oval${s}`])
+    for (const want of steps) {
+      await undo(a)
+      await settle([a, b])
+      expect(await same([b])).toEqual(want)
+    }
+    await undo(a, true)
+    await settle([a, b])
+    expect(await same([b])).toEqual(['Oval abcd'])
+    done([a, b])
+  }, 20_000)
+
+  test('a part on its way and a part not yet written, formats and a new line in them: there once, as typed', async () => {
+    const want: string[] = []
+    for (const gone of [false, true]) {
+      const hub = new CollabHub()
+      const src = deck(['Oval', 'last'])
+      const [a, b] = [await join(hub, 'Ann', src, () => 40), await join(hub, 'Bob', src)]
+      if (gone) await remove(b)
+      type(a, 0, 4, ' abc')
+      a.editor.input.lastSel = at(0, 0, 0, 4)
+      a.editor.toggle('b')
+      await a.editor.flush()
+      a.editor.input.lastSel = at(0, 8)
+      opEnter(a.editor, at(0, 8))
+      type(a, 1, 0, 'def')
+      await settle([a, b])
+      if (gone) {
+        await away([a, b])
+        await undo(b)
+        await settle([a, b])
+      }
+      expect(await same([a, b])).toEqual(['Oval abc', 'def', 'last'])
+      want.push(await xmlOf(b))
+      done([a, b])
+    }
+    expect(want[1]).toBe(want[0])
+  }, 20_000)
+
+  test('two typing in it, one of whom has left the box since; and it goes and comes a second time', async () => {
+    const hub = new CollabHub()
+    const src = deck(['First', 'Second'])
+    const [a, b, c] = [await join(hub, 'Ann', src), await join(hub, 'Bob', src), await join(hub, 'Carl', src)]
+    type(a, 0, 5, ' of Ann')
+    type(c, 1, 6, ' of Carl')
+    await remove(b)
+    await settle([a, b, c])
+    c.editor.end()
+    for (let i = 0; i < 2; i++) {
+      await undo(b)
+      await settle([a, b, c])
+      await c.open()
+      expect(await same([a, c])).toEqual(['First of Ann', 'Second of Carl'])
+      c.editor.end()
+      if (i) break
+      await remove(b)
+      await settle([a, b, c])
+    }
+    done([a, b, c])
+  }, 20_000)
+
+  test('in a cell of a table, and in a shape of a group', async () => {
+    const tbl = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="903" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="750000"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="3000000"/><a:gridCol w="3000000"/></a:tblGrid><a:tr h="750000">${['one', 'two'].map((t) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${t}</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>`).join('')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+    const hub = new CollabHub()
+    const src = deck(['in a group'], sp(901, 'other', 5000000) + tbl)
+    const [a, b] = [await join(hub, 'Ann', src), await join(hub, 'Bob', src)]
+    const model = (w: Who) => w.client.call('pptx.slide', 0)
+    const cellOf = (m: SlideModel) => {
+      const el = m.els.find((e) => e.t === 'table' && e.sid === 903)
+      return el?.t === 'table' ? el.rows[0].cells[1].text! : undefined
+    }
+    await shapes(b, [{ op: 'group', tops: [900, 901] }])
+    await settle([a, b])
+    const { top } = (await model(b)).els.find((e) => e.t === 'shape' && e.sid === 900)!
+    type(a, 0, 10, ' abcd')
+    await remove(b, top)
+    await settle([a, b])
+    await away([a, b])
+    await undo(b)
+    await settle([a, b])
+    expect(await same([a, b])).toEqual(['in a group abcd'])
+    a.editor.begin(0, 903, cellOf(await model(a))!, [0, 1])
+    type(a, 0, 3, ' abcd')
+    await remove(b, 903)
+    await settle([a, b])
+    expect(cellOf(await model(a))).toBeUndefined()
+    await undo(b)
+    await settle([a, b])
+    for (const w of [a, b]) expect(lineOf(cellOf(await model(w))!)).toEqual(['two abcd'])
+    expect(boxLines(a)).toEqual(['two abcd'])
+    expect(await xmlOf(a)).toBe(await xmlOf(b))
+    done([a, b])
+  }, 20_000)
+
+  test('what was taken back while it was away stays out: in the box, and by Undo of the presentation', async () => {
+    for (const left of [false, true]) {
+      const [a, b] = await two(['Oval'])
+      type(a, 0, 4, ' abcd')
+      await remove(b)
+      await settle([a, b])
+      if (left) {
+        a.editor.end()
+        await undo(a)
+      } else a.editor.undo()
+      await settle([a, b])
+      await undo(b)
+      await settle([a, b])
+      expect(await same([left ? b : a])).toEqual(['Oval'])
+      expect(await xmlOf(a)).toBe(await xmlOf(b))
+      done([a, b])
+    }
+  }, 20_000)
+
+  test('one who may not edit any more, or whose session was started again, sees the text there is', async () => {
+    for (const again of [false, true]) {
+      const hub = new CollabHub()
+      const src = deck(['Oval'])
+      const [a, b] = [await join(hub, 'Ann', src), await join(hub, 'Bob', src)]
+      type(a, 0, 4, ' abcd')
+      await remove(b)
+      await settle([a, b])
+      if (again) {
+        a.collab.close()
+        a.collab = startCollab(a.client, { transport: new MemoryTransport(hub), room: 'r', user: { name: 'Ann', color: '#123456' } })
+      } else a.collab.session.setWritable(false)
+      await undo(b)
+      await settle([a, b])
+      expect(await same([a, b])).toEqual(['Oval'])
+      if (!again) {
+        // (allowed again, what was typed is put in)
+        a.collab.session.setWritable(true)
+        await settle([a, b])
+        expect(await same([a, b])).toEqual(['Oval abcd'])
+      }
+      done([a, b])
+    }
+  }, 20_000)
+
+  test('a slide added under the name of the deleted one, with a shape of the same id, gets nothing of it', async () => {
+    for (const offline of [false, true]) {
+      const hub = new CollabHub()
+      const src = deck(['Oval'])
+      const [a, b] = [await join(hub, 'Ann', src), await join(hub, 'Bob', src)]
+      const slides = () => b.client.info!.pptx!.slides
+      const { path } = slides()[1]
+      const titled = async (w: Who, i: number) => (await w.client.call('pptx.slide', i)).els.find((e) => e.t === 'shape' && e.sid === sid) as { top: number; text: TextBody } | undefined
+      const { sid } = (await a.client.call('pptx.slide', 1)).els.find((e) => e.t === 'shape' && e.isTitle) as { sid: number }
+      const title = (await titled(a, 1))!
+      a.editor.begin(1, sid, title.text)
+      type(a, 0, 0, 'abcd ')
+      await shapes(b, [{ op: 'delete', top: title.top }], 1)
+      await settle([a, b])
+      expect(await titled(a, 1)).toBeUndefined()
+      // (the title brought back, then its slide deleted: Ann hears of both, and of the new slide, in one go)
+      if (offline) {
+        a.transport.drop()
+        await undo(b)
+      }
+      await b.client.call('pptx.slides', { op: 'delete', index: 1 })
+      for (let i = 0; i < 9 && !slides().some((s) => s.path === path); i++) await b.client.call('pptx.slides', { op: 'add', after: 0 })
+      const at = slides().findIndex((s) => s.path === path)
+      expect(at).toBeGreaterThan(-1)
+      expect(await titled(b, at)).toBeDefined()
+      await b.client.call('pptx.setText', at, sid, [{ runs: [{ text: 'new' }] }])
+      if (offline) a.transport.connect()
+      await settle([a, b])
+      for (const w of [a, b]) expect(lineOf((await titled(w, at))!.text)).toEqual(['new'])
+      done([a, b])
+    }
+  }, 20_000)
 })

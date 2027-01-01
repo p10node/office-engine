@@ -198,7 +198,7 @@ for (const [what, file, stays] of [
   ['a text box', boxed, 0],
   ['a title', undefined, 1],
 ] as const)
-  test(`${what} one is typing in is deleted by another: the slide stays on screen, without it and without what is typed`, async () => {
+  test(`${what} one is typing in is deleted by another: the slide stays on screen, without it and without what is typed, and Undo brings back both`, async () => {
     const [ann, bob] = await pair(file?.())
     const slide = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] .de-slide')
     const shapes = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').count()
@@ -213,7 +213,7 @@ for (const [what, file, stays] of [
     await bob.page.keyboard.press('Escape')
     await bob.page.locator('.de-shape-sel').waitFor()
     // Ann types without a pause while the deletion arrives: something is always still to be written
-    const typing = ann.page.keyboard.type(' abcdefghijklmnop', { delay: 100 })
+    const typing = ann.page.keyboard.type(' ABCDEFGHIJKLMNOP', { delay: 100 })
     await ann.page.waitForTimeout(700)
     await bob.page.keyboard.press('Delete')
     await typing
@@ -224,9 +224,13 @@ for (const [what, file, stays] of [
       expect(await shapes(v)).toBe(was - 1 + stays)
       expect(await slide(v).locator('[data-placeholder]').count()).toBe(stays)
     }
-    // the deletion undone: it is there again, and only it
+    // the deletion undone: it is there again, and only it, with what was typed until it went (#1938)
     await bob.page.keyboard.press('ControlOrMeta+z')
-    for (const v of [ann, bob]) await v.page.waitForFunction((sid) => !!document.querySelector(`.de-slide-frame[data-slide="1"] [data-sid="${sid}"]`)?.textContent, sid)
+    for (const v of [ann, bob]) await v.page.waitForFunction((sid) => document.querySelector(`.de-slide-frame[data-slide="1"] [data-sid="${sid}"]`)?.textContent?.includes(' ABC'), sid)
+    await ann.page.waitForTimeout(500)
     expect([await shapes(ann), await shapes(bob)]).toEqual([was, was])
+    const [hers, his] = await Promise.all([ann, bob].map(async (v) => (await slide(v).locator(`[data-sid="${sid}"]`).first().textContent())!))
+    expect(hers).toBe(his)
+    expect(hers.replace(/ ABC[D-P]*/, '')).toBe(text)
     expect(ann.errors).toEqual([])
   })

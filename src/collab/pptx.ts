@@ -61,8 +61,11 @@ export interface PptxHost {
 
 export class PptxCollab implements Adapter<POp> {
   submit?: (op: POp) => Promise<unknown>
+  submitAll?: (ops: POp[], check?: () => Promise<boolean>) => Promise<unknown[] | null>
   /** whether the hub takes a large operation in parts: it is measured by the session then */
   parts?: () => boolean
+  /** whether whoever is here may (still) edit */
+  editable?: () => boolean
   nextId?: () => string
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
@@ -87,6 +90,11 @@ export class PptxCollab implements Adapter<POp> {
   private undone = new Map<string, { text: string; stamp: number; kept?: boolean }>()
   /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
   private done = 0
+  /**
+   * What was typed here in a shape that is gone by another's deletion, as it was asked for, by the id of the operation:
+   * it did nothing in any copy (see `typeAgain`). `back`: the shape is on its slide again
+   */
+  private lost = new Map<string, { op: Extract<POp, { t: 'text' }>; back?: boolean }>()
   /** this client's image relationships (slide path + id: an id names a relationship of one slide) → image key and part */
   private ridKey = new Map<string, { key: string; media?: string }>()
   private offLocal: () => void
@@ -313,6 +321,11 @@ export class PptxCollab implements Adapter<POp> {
       return applyComment(this.client, op)
     }
     const { res, rec, carried } = await this.client.direct('collab.pptx.apply', op)
+    // (one shared as an edit that did nothing, `[]`, was kept when it was made)
+    if (kind !== 'remote' && op.t === 'text' && op.xml?.length !== 0) {
+      if (rec !== null) this.lost.delete(op.id)
+      else if (this.slides.some((s) => s.path === op.slide)) this.lost.set(op.id, { op: { ...op } })
+    }
     // What goes to the room is what the operation did here, as content: the paragraphs a text edit wrote (its
     // references mean something in this copy only), what an operation taken back had changed (the others may hold no
     // record of it)
@@ -348,6 +361,8 @@ export class PptxCollab implements Adapter<POp> {
       }
       if (res.meta) {
         this.list = res.meta
+        // (a slide added later may get the name of one deleted, and shapes with the same ids)
+        for (const [id, { op: x }] of this.lost) if (!this.slides.some((s) => s.path === x.slide)) this.lost.delete(id)
         // (what was noted was read before the list changed: its slide number field may say another number now, or its
         // slide be gone. What is put on again after this is noted again)
         this.news?.slides.clear()
@@ -374,11 +389,38 @@ export class PptxCollab implements Adapter<POp> {
     const news: NonNullable<typeof this.news> = (this.news ??= { slides: new Map() })
     const path = res.slide === undefined ? undefined : this.slides[res.slide]?.path
     if (res.meta) news.meta = res
-    else if (path && res.model) news.slides.set(path, res)
+    else if (path && res.model) {
+      const { els } = res.model
+      news.slides.set(path, res)
+      for (const x of this.lost.values()) if (x.op.slide === path) x.back = els.some((e) => 'sid' in e && e.sid === x.op.sid)
+    }
+  }
+
+  /**
+   * What was typed in a shape while another deleted it comes back with the shape, as a comment thread on it does: the
+   * edits that came to nothing are made again, and the room puts what they changed into the text as it is by now. Not
+   * one that was undone meanwhile (it is no step any more).
+   */
+  private typeAgain(): boolean {
+    const back = this.undoStack.flatMap((id) => {
+      const x = this.lost.get(id)
+      return x?.back ? [x] : []
+    })
+    if (!back.length || !this.editable?.()) return false
+    for (const x of back) x.back = false
+    // (asked when it is their turn: a slide may be gone by then, and a new one have its name. The others are asked for anew)
+    const still = async () => back.every((x) => this.lost.get(x.op.id) === x)
+    void this.submitAll!(back.map((x) => x.op), still).then(
+      (all) => (all ? all.forEach((r) => this.note(r as PptxCollabResult)) : back.forEach((x) => (x.back = true))),
+      () => {},
+    )
+    return true
   }
 
   /** the views are told once, of what a task of the session came to: see `Adapter.taskDone` */
   taskDone() {
+    // (they hear of the shape with what was typed in it, when that is done: the next task)
+    if (this.typeAgain()) return
     this.show()
     const news = this.news
     if (!news) return
