@@ -490,6 +490,8 @@
  *   with a stereotype before their `as` are read, and ports have their names beside them (each copy reads the upload
  *   itself, and the picture is part of the document that copies compare). A diagram of nothing but such names was not
  *   drawn and is now: see `DRAWN_REV`
+ *   Classes and objects of one name in two packages are two boxes, where they were one, a class declared twice keeps the
+ *   members of both, and `A .down. B` is drawn: a diagram of nothing but such links was not
  */
 export const OPS_REV = 165
 

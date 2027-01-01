@@ -118,8 +118,11 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
       return { t: 'sequence', seq: { ...sequence(read), title, footer }, left }
     case 'state':
       return { t: 'graph', graph: { ...state(read, dir), title }, left }
-    default:
-      return { t: 'graph', graph: { ...description(read, dir, separator !== '::'), title }, left }
+    default: {
+      // (the pages are drawn as one)
+      const pages = expanded.nums.filter((_, k) => /^\s*newpage\b/i.test(expanded.lines[k]))
+      return { t: 'graph', graph: { ...description(read, dir, separator, pages), title }, left }
+    }
   }
 }
 
@@ -911,6 +914,11 @@ const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/
 
 interface ClassInfo {
   kind: string
+  /** the name given to it with `as`, and its types, `<T>`: a second declaration may say neither, and takes neither away */
+  name?: string
+  types?: string
+  /** the page on which it has had a body `{ … }` */
+  body?: number
   stereo?: string[]
   sections: { title?: string; rows: Member[] }[]
 }
@@ -957,8 +965,104 @@ const MEMBER_END = /(?<![\w$\u00C0-\uFFFF.])([\w$\u00C0-\uFFFF][\w.$\u00C0-\uFFF
 /** the parents a declaration names: `class H extends I implements J, K` */
 const PARENTS = /\s(extends|implements)\s+((?:"[^"]*"|[\w$\u00C0-\uFFFF][\w.$\u00C0-\uFFFF]*(?:<[^<>]*>)?)(?:\s*,\s*(?:"[^"]*"|[\w$\u00C0-\uFFFF][\w.$\u00C0-\uFFFF]*(?:<[^<>]*>)?))*)(?![\w.$\u00C0-\uFFFF])/g
 
-function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = true) {
+/** what a name stands for, in the package `up` */
+interface Spot {
+  name: string
+  /** in the drawing: the name by which the text first calls it, or with its packages where something else has that one */
+  id: string
+  up?: Spot
+  has?: Map<string, Spot>
+  /** the text opens it with `{`: it is drawn as a frame */
+  frame?: boolean
+}
+
+/** before a name that counts from the outermost package, `.Order`: one sign, which the patterns take for a letter */
+const OUTERMOST = '\uFFFE'
+
+/** sets that sign for the dot of `.Base <|-- Person`, which is none of a line (`A .down. B`, `A .down.o B`, `A .o B`) */
+const outermost = (l: string) =>
+  l.replace(/"[^"]*"|<<[^<>]*>>|(?<=^|[\s,])\.(?!(?:up|down|left|right|le|ri|do|u|d|l|r)\.+[ox]?\s|(?<=\s\.)[ox]\s+[^\s:{<])(?=[A-Za-z_\u00C0-\uFFFF][\w.\u00C0-\uFFFF]*(?:[\s,<]|$))/g, (x) => (x === '.' ? OUTERMOST : x))
+/** and the dot for that sign */
+const dotted = (name: string) => name.replace(OUTERMOST, '.')
+
+/**
+ * The names of a diagram of classes or objects, as PlantUML reads them: `Order` in the package `shop` is another class
+ * than `Order` in the package `archive`. A name alone is the one thing that has it, in whatever package, or else one of
+ * the package the line stands in. With packages, `shop.Order`, it counts from the outermost if that has the first of
+ * them, or else from where the line stands.
+ */
+class Names {
+  readonly top: Spot = { name: '', id: '' }
+  /** the first thing that has a name, and whether others have it */
+  private known = new Map<string, { first: Spot; more: boolean }>()
+  private ids = new Set([''])
+
+  constructor(readonly sep: string) {}
+
+  /** `own`: the line declares it. Then it is of the package that line stands in, whoever else has the name */
+  find(name: string, here: Spot, own: boolean): Spot {
+    const bare = name.startsWith(OUTERMOST) ? name.slice(1) : this.sep !== '.' && name.startsWith(this.sep) ? name.slice(this.sep.length) : name
+    let parts = bare.split(this.sep)
+    // (`0..*`, `e.g.`: no name of packages)
+    if (!parts.every((x) => x.trim())) parts = [bare]
+    let at = bare !== name || (parts.length > 1 && this.top.has?.has(parts[0])) ? this.top : here
+    const k = parts.length === 1 && !own && bare === name ? this.known.get(bare) : undefined
+    if (k && !k.more && k.first !== here) at = k.first
+    else for (const part of parts) at = this.child(at, part)
+    if (!at.id) {
+      at.id = this.ids.has(bare) ? this.below(this.top, at) : bare
+      while (this.ids.has(at.id)) at.id = OUTERMOST + at.id
+      this.ids.add(at.id)
+    }
+    return at
+  }
+
+  private child(up: Spot, name: string): Spot {
+    let spot = up.has?.get(name)
+    if (!spot) {
+      spot = { name, id: '', up }
+      ;(up.has ??= new Map()).set(name, spot)
+      const k = this.known.get(name)
+      if (k) k.more = true
+      else this.known.set(name, { first: spot, more: false })
+    }
+    return spot
+  }
+
+  /** the name of `spot` with the packages it is in, up to `outer` */
+  below(outer: Spot, spot: Spot): string {
+    const parts: string[] = []
+    for (let s = spot; s !== outer && s.up; s = s.up) parts.push(s.name)
+    return parts.reverse().join(this.sep)
+  }
+}
+
+/** an element that diagrams of classes and objects do not have, declared or at an end of a link (`(A, B)` they have) */
+const NO_CLASS = /^(?:\[|\((?![^(),]+,[^(),]+\)\s*[-.])|:|(?:actor|usecase|component|node|database|cloud|folder|frame|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|collections|hexagon|person|port|portin|portout|action|process|state)\s+(?!"[^"]*"\s*(?:[-.=*o]|<(?!<)))["\[(\w$\u00C0-\uFFFF])|[-.=~>*#+^}|]\s*(?:"[^"]*"\s*)?(?:\[[^\[\]]+\]|\((?![^(),]+,[^(),]+\))[^()]+\)|:[^:]+:)(?:\s*:.*)?$/
+
+/** whether a text is one of classes or objects, where a name is one in its package only (`map` and `json` stand among components too) */
+function ofClasses(lines: string[]): boolean {
+  /** the end of the note or body the lines are in: `label varchar` is a row of an entity */
+  let end: RegExp | undefined
+  let elements = false
+  for (const l of lines) {
+    if (end) end = end.test(l) ? undefined : end
+    else if (/^note\b/i.test(l)) end = /(?<!:):(?!:)|^note\s+"/i.test(l) ? undefined : /^end\s*note$/i
+    else if (/^(?:entity|interface|map|json)\b.*\{$/.test(l)) end = /^\}$/
+    else if (/^(?:abstract|class|enum|annotation|struct|protocol|exception|metaclass|stereotype|dataclass|record|object)\s+["\w$\u00C0-\uFFFF]/.test(l)) return true
+    else elements ||= NO_CLASS.test(l)
+  }
+  return !elements
+}
+
+/** `pages`: the line of each `newpage` */
+function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', separator?: string, pages: number[] = []) {
   left.what = 'PlantUML diagram'
+  const members = separator !== '::'
+  // (among components and use cases a name is one in the whole text, unless the text names a separator)
+  const classes = ofClasses(lines)
+  const sep = separator ? (/^none$/i.test(separator) ? '' : members ? separator : '\u2237') : classes ? '.' : ''
+  const names = sep ? new Names(sep) : undefined
   /** the lines that opened the containers, the body and the note that are not closed yet */
   const opened: { line: number; l: string }[] = []
   let bodyAt = { line: 0, l: '' }
@@ -976,6 +1080,22 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
   let notes = 0
   let anon = 0
   const cur = () => ns[ns.length - 1]
+  /** the packages that are open, from the outermost on: one for each of `ns`, which has `together` too */
+  const within: Spot[] = names ? [names.top] : []
+  /** what `name` stands for in this line; `own`: the line declares it */
+  const find = (name: string, own = false): Spot => names?.find(name, within[within.length - 1], own) ?? { name: dotted(name), id: dotted(name) }
+  /**
+   * the frame of an element, where it goes in it (`at`: a `together` maybe), and what it says there: its `label`, or where
+   * that is the name alone (`code`), the name without the packages whose frames are drawn around it
+   */
+  const seat = (spot: Spot, code = '', label = code): { frame?: string; at?: string; text: string } => {
+    const text = label === code ? undefined : dotted(label)
+    if (!names) return { at: cur(), text: text ?? spot.name }
+    let up = spot.up!
+    while (!up.frame && up.up) up = up.up
+    const frame = up.id || undefined
+    return { frame, at: up === within[within.length - 1] ? cur() : frame, text: text ?? names.below(up, spot) }
+  }
   /** an element written in a link or a declaration: its id (created when new) */
   const element = (raw: string): string => {
     let t = raw.trim()
@@ -985,14 +1105,16 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if ((m = /^\((.*)\)$/.exec(t))) return ensure(m[1], 'ellipse')
     if ((m = /^:(.+):$/.exec(t))) return ensure(m[1], 'actor')
     if ((m = /^\(\)\s*"?([^"]+)"?$/.exec(t))) return ensure(m[1], 'circle')
-    t = t.replace(/^"(.*)"$/, '$1')
-    if (!b.has(t) && !b.isCluster(t)) b.node(t, { label: pText(t) }, cur())
-    return t
+    return ensure(t.replace(/^"(.*)"$/, '$1'))
   }
-  const ensure = (name: string, shape: Shape) => {
-    const id = name.trim()
-    if (!b.has(id) && !b.isCluster(id)) b.node(id, { label: pText(id), shape }, cur())
-    return id
+  const ensure = (name: string, shape?: Shape) => {
+    // (in quotes a space at its end is a part of the name: `"Order "` is not `Order`)
+    const spot = find(shape ? name.trim() : name)
+    if (!b.has(spot.id) && !b.isCluster(spot.id)) {
+      const { at, text } = seat(spot)
+      b.node(spot.id, { label: pText(text), shape }, at)
+    }
+    return spot.id
   }
   /** the element declared or linked last, which a note without a name is of */
   let lastElement: string | undefined
@@ -1005,7 +1127,9 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (e) e.label = [e.label, pText(text)].filter(Boolean).join('\n')
   }
   let linkNote = false
+  let page = 0
   for (let [k, l] of lines.entries()) {
+    while (nums[k] > pages[page]) page++
     if (noteLines) {
       if (/^end\s*note$/i.test(l)) {
         if (linkNote) onLink(noteLines.join('\n'))
@@ -1040,6 +1164,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (l === '}' || /^end\s*(package|namespace|rectangle|node|folder|frame|together)$/i.test(l)) {
       // (one too many: named, as it closes nothing)
       if (ns.pop() === undefined) left.add(nums[k], l)
+      else if (names) within.pop()
       stackKinds.pop()
       opened.pop()
       continue
@@ -1070,7 +1195,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       continue
     }
     if ((m = /^note\s+(left|right|top|bottom)(?:\s+of)?\s+(\[[^\]]*\]|\([^)]*\)|"[^"]*"(?:::\S+?)?|\S+?(?:::"[^"]*")?)(?:\s*#\w+)?(?:\s*(?<!:):(?!:)\s*(.*))?\s*$/i.exec(l))) {
-      const target = element(members ? m[2].replace(/::.*$/, '') : m[2])
+      const target = element(outermost(members ? m[2].replace(/::.*$/, '') : m[2]))
       const nid = `__note${notes++}`
       if (m[3] !== undefined) {
         b.node(nid, { label: pText(m[3]), shape: 'note', style: { fill: '#fff6c8', stroke: '#c9a227' } }, cur())
@@ -1084,19 +1209,20 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       continue
     }
     if ((m = /^note\s+"([^"]*)"\s+as\s+(\S+)$/i.exec(l))) {
-      b.node(m[2], { label: pText(m[1]), shape: 'note', style: { fill: '#fff6c8', stroke: '#c9a227' } }, cur())
+      b.node(find(m[2], true).id, { label: pText(m[1]), shape: 'note', style: { fill: '#fff6c8', stroke: '#c9a227' } }, cur())
       continue
     }
     if ((m = /^note\s+as\s+(\S+)$/i.exec(l))) {
       noteLines = []
       noteAt = asWritten
       noteTarget = undefined
-      noteId = m[1]
+      noteId = find(m[1], true).id
       continue
     }
     l = l.replace(DOLLAR_TAGS, '$1')
     // the business variants `usecase/`, `actor/`, `(name)/`, `:name:/`: drawn as the others
     l = l.replace(/^(actor|usecase)\//, '$1').replace(/^(\([^)]*\)|:[^:]+:)\//, '$1')
+    if (/^(abstract|class|interface|enum|entity|struct|protocol|exception|metaclass|stereotype|annotation|object|package|namespace)\s/.test(l)) l = outermost(l)
     // `extends` / `implements`: read off the declaration, and drawn as the arrows they stand for
     let parents: { name: string; dashed: boolean }[] | undefined
     if (/^(abstract|class|interface|enum|entity|struct|protocol|exception|metaclass|stereotype|annotation)\s/.test(l) && /\s(extends|implements)\s/.test(l)) {
@@ -1117,13 +1243,28 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       // (`package os as "Order service" {`: the name in quotes is the one it shows)
       const swapped = m[3] !== undefined && as !== m[4]
       const label = swapped ? as! : first
-      const cid = swapped ? first : as ?? (first || `__group${anon++}`)
-      const name = kind === 'together' ? '' : (label === cid && b.named(cid)) || pText(label)
+      const code = swapped ? first : as ?? (first || `__group${anon++}`)
+      // (`together` is no package: what is in it is in the one around it)
+      const here = within[within.length - 1]
+      const spot = kind === 'together' ? here : find(code, true)
+      const cid = kind === 'together' ? code : spot.id
+      // (a frame stands where it is written: of its name the packages around it there are left out)
+      let text = names?.below(here, spot) ?? dotted(code)
+      // (written again it stays as it is, or goes into its package if it is there now: `package a.b {`, then `b` in `a`)
+      const again = kind !== 'together' && spot.frame
+      const moves = again && here.frame && !b.isIn(cid, here.id) && text !== names!.below(names!.top, spot)
+      if (again && !moves) text = cid
+      const name = kind === 'together' ? '' : (label === code && b.named(cid)) || pText(label === code ? text : dotted(label))
       const c = b.cluster(cid, [...kinds.filter((x) => !SHAPE_NAME.test(x)), name].join('\n'), cur())
+      if (moves && !b.isIn(cur(), cid)) c.parent = cur()
       const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
       if (fill) c.style = { fill }
       if (kind === 'together') c.style = { fill: 'none', stroke: 'none' }
       ns.push(cid)
+      if (names) {
+        if (kind !== 'together') spot.frame = true
+        within.push(spot)
+      }
       stackKinds.push(kind)
       opened.push(asWritten)
       if (kind !== 'together') containers.set(cid, ELEMENT[kind] ?? 'rect')
@@ -1132,10 +1273,16 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     // class-like declaration
     if ((m = /^(abstract\s+class|abstract|class|interface|enum|annotation|struct|protocol|entity|exception|metaclass|stereotype|dataclass|record|object|map|json)\s+("[^"]+"|[^\s{<#"]+)(?:\s+as\s+("[^"]+"|[^\s{<#]+))?(?:\s*<([^>]+)>)?(?:\s*(#\S+))?(?:\s*(\{))?(?:\s*(\}))?\s*$/.exec(bare)) && CLASSES.has(m[1].toLowerCase().replace(/\s+/, ' '))) {
       const kind = m[1].toLowerCase().replace(/\s+/, ' ')
-      const { id: cid, label } = nameAlias(m[3] ? `${m[2]} as ${m[3]}` : m[2])
-      const generic = m[4] ? `<${m[4]}>` : ''
-      b.node(cid, { label: pText(label) + generic, shape: 'rect' }, cur())
+      const { id: code, label } = nameAlias(m[3] ? `${m[2]} as ${m[3]}` : m[2])
+      const spot = find(code, true)
+      const cid = spot.id
+      const { frame, at, text } = seat(spot, code, label)
       const c: ClassInfo = info.get(cid) ?? { kind, sections: [{ rows: [] }, { rows: [] }] }
+      if (label !== code) c.name ??= text
+      if (m[4]) c.types = `<${m[4]}>`
+      const n = b.node(cid, { label: pText(c.name ?? text) + (c.types ?? ''), shape: 'rect' }, at)
+      // (one that a link named before its package was opened goes into it)
+      if (!b.isIn(n.cluster, frame)) n.cluster = at
       c.kind = kind
       if (kinds.length) c.stereo = kinds
       const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
@@ -1145,15 +1292,20 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       depth = 0
       for (const { name, dashed } of parents ?? []) {
         const generic = /<[^<>]*>$/.exec(name)?.[0] ?? ''
-        const pid = name.slice(0, name.length - generic.length)
+        const spot = find(name.slice(0, name.length - generic.length), true)
+        const pid = spot.id
         if (!b.has(pid) && !b.isCluster(pid)) {
-          b.node(pid, { label: pText(pid) + generic, shape: 'rect' }, cur())
+          const { at, text } = seat(spot)
+          b.node(pid, { label: pText(text) + generic, shape: 'rect' }, at)
           info.set(pid, { kind: dashed ? 'interface' : kind === 'interface' ? 'interface' : 'class', sections: [{ rows: [] }, { rows: [] }] })
         }
         b.edge({ from: pid, to: cid, tail: 'triangle', head: 'none', line: dashed ? 'dashed' : 'solid' })
       }
       if (m[6] && !m[7]) {
-        c.sections = [{ rows: [] }]
+        // (one that has members already keeps them: a second body goes on where the first ended, but on a new page, which
+        // tells of the class anew)
+        if (c.body !== page) c.sections = [{ rows: c.body === undefined ? c.sections.flatMap((s) => s.rows) : [] }]
+        c.body = page
         body = { id: cid, c }
         bodyAt = asWritten
       }
@@ -1165,11 +1317,14 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       let rest = m[2].trim()
       const col = /\s+(#[\w]+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
-      const { id, label } = nameAlias(rest)
+      const { id: code, label } = nameAlias(rest)
+      const spot = find(code, true)
+      const id = spot.id
+      const { at, text: name } = seat(spot, code, label)
       const shape = kind === 'usecase' ? 'ellipse' : kind === 'actor' ? 'actor' : kind === '()' ? 'circle' : kind === '<>' ? 'diamond' : (ELEMENT[kind] ?? 'rect')
-      const text = [pText(label), ...kinds].join('\n')
+      const text = [pText(name), ...kinds].join('\n')
       // (a port is a small mark, with its name beside it)
-      const n = b.node(id, { label: text, shape, xlabel: shape === 'point' ? text : undefined }, cur())
+      const n = b.node(id, { label: text, shape, xlabel: shape === 'point' ? text : undefined }, at)
       const fill = col ? color(col[1].slice(1)) ?? color(col[1]) : undefined
       if (fill) n.style = { ...n.style, fill }
       lastElement = id
@@ -1178,11 +1333,25 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     // shorthand elements alone on a line, and names declared without a kind: `(name) as x << s >>`, `"Name" as x`
     if ((m = /^(\[[^\]]+\]|\([^)]+\)|:[^:]+:|"[^"]*"(?=\s+as\s)|[\w.$\u00C0-\uFFFF]+)(?:\s+as\s+(\([^)]*\)|"[^"]*"|[^\s<"]+))?(?:\s*#\w+)?\s*$/.exec(bare)) && (kinds.length || /^["([:]/.test(bare))) {
       const [, first, as] = m
-      const { id, label } = nameAlias(as ? `${first} as ${as}` : first)
+      const { id: code, label } = nameAlias(as ? `${first} as ${as}` : first)
+      const spot = find(code)
+      const id = spot.id
+      const { at, text } = seat(spot, code, label)
       const shape: Shape = /^\(/.test(first) || as?.startsWith('(') ? 'ellipse' : first.startsWith(':') ? 'actor' : first.startsWith('[') ? 'component' : 'rect'
       const known = b.has(id) ? b.get(id)! : undefined
-      b.node(id, { label: [pText(label), ...kinds].join('\n'), shape: known?.shape ?? shape }, cur())
+      b.node(id, { label: [pText(text), ...kinds].join('\n'), shape: known?.shape ?? shape }, at)
       lastElement = id
+      continue
+    }
+    // Class : member (before the links: `com.shop.Order : total` is none of `com.shop` with `Order`, as `A.B : uses` is
+    // one of the components A and B)
+    if ((m = /^(\.?[\w$\u00C0-\uFFFF]+(?:\.[\w$\u00C0-\uFFFF]+)*)\s*:(?!:)\s*(.+)$/.exec(l)) && (classes || !LINK.test(l))) {
+      const id = ensure(outermost(m[1]))
+      const c = info.get(id) ?? { kind: 'class', sections: [{ rows: [] }, { rows: [] }] }
+      info.set(id, c)
+      const mem = member(m[2])
+      if (mem.text.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
+      else c.sections[0].rows.push(mem)
       continue
     }
     const ends: (string | undefined)[] = []
@@ -1198,8 +1367,9 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     }
     // the colour of one link: not drawn
     link = link.replace(/(?<=[^\s:])\s+#\w+(?=\s*$|\s+:\s)/, '')
-    // a namespace's own name begins with a dot: `.Base <|-- Person`
-    link = link.replace(/(?<=^|\s)\.(?=[A-Za-z_][\w.]*(?:\s|$))/g, '')
+    // (not in a label, `runs on .NET`)
+    const end = /(?<!:):(?!:)/.exec(link.replace(/"[^"]*"/g, (q) => '"'.repeat(q.length)))?.index ?? link.length
+    link = outermost(link.slice(0, end)) + link.slice(end)
     // `Shop [id: Long] --> Item`: a qualifier, named at its end; `"owner"/role`
     link = link.replace(/^([\w.$\u00C0-\uFFFF]+)\s+\[([^\[\]]*)\](?=\s*(?:"|-|\.\.|<))/, (_, name: string, q: string) => {
       ends[0] = q
@@ -1237,16 +1407,6 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       const ring = (part: string): Head => (/[0()@]/.test(part) ? 'ocircle' : /</.test(part) ? 'arrow' : />/.test(part) ? 'arrow' : /x/.test(part) ? 'cross' : 'none')
       const mid = m[2].search(/[-.=~]/)
       b.edge({ from: a, to: z, tail: ring(m[2].slice(0, mid)), head: ring(m[2].slice(mid)), line: m[2].includes('.') ? 'dashed' : 'solid', label: m[5] || m[3] ? pText(m[5] ?? m[3]) : undefined })
-      continue
-    }
-    // Class : member
-    if ((m = /^([\w.$\u00C0-\uFFFF]+)\s*:(?!:)\s*(.+)$/.exec(l))) {
-      if (!b.has(m[1]) && !b.isCluster(m[1])) b.node(m[1], { label: pText(m[1]) }, cur())
-      const c = info.get(m[1]) ?? { kind: 'class', sections: [{ rows: [] }, { rows: [] }] }
-      info.set(m[1], c)
-      const mem = member(m[2])
-      if (mem.text.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
-      else c.sections[0].rows.push(mem)
       continue
     }
     left.add(asWritten.line, asWritten.l)
