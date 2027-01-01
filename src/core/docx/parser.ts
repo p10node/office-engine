@@ -26,13 +26,14 @@ import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
 import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
+import { standing } from './carried'
 import { readDocxComments, type DocxComments } from './comments'
 import {
   border, borderCss, hexColor, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, themeHex, type NumPr,
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, FileRange, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RangeEnd, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
@@ -546,6 +547,56 @@ export function collectRuns(p: XEl): Map<XEl, number> {
   return m
 }
 
+const POINT = /^(bookmark|perm|commentRange|move(?:From|To)Range)(Start|End)$/
+/** whether a mark is no permission: it says where an element of an OpenDocument file stands (`point` in odt.ts) */
+const isPlace = (c: XEl) => (c.n === 'permStart' || c.n === 'permEnd') && c.a.n !== undefined
+
+/**
+ * The ranges that end in paragraph `pid` (see `FileRange`), its runs counted as by `collectRuns`. `open`: where those began
+ * that have not ended, by kind and id
+ */
+function rangesEnded(p: XEl, pid: number, open: Map<string, RangeEnd>): FileRange[] {
+  const out: FileRange[] = []
+  const marks: { at: number; start: boolean; key?: string; end: RangeEnd }[] = []
+  let runs = 0
+  const mark = (start: boolean, key?: string): RangeEnd => {
+    const end: RangeEnd = [pid, runs, runs, runs]
+    marks.push({ at: runs, start, key, end })
+    return end
+  }
+  /** the runs a comment can be on: not that of its own reference */
+  let text = 0
+  const comments = new Map<string | undefined, number>()
+  const rec = (n: XEl) => {
+    for (const c of n.c) {
+      const [, kind, side] = POINT.exec(c.n) ?? []
+      if (kind === 'commentRange') {
+        if (side === 'Start') comments.set(c.a.id, text)
+        // (one that is on text goes with that: its runs say so)
+        else if (comments.get(c.a.id) === text) {
+          const both = mark(true)
+          out.push({ start: both, end: both })
+        }
+      } else if (kind) {
+        const key = `${kind} ${c.a.id}`
+        const at = mark(side === 'Start', isPlace(c) ? `${marks.length}` : key)
+        // (those of a move stay with its text by themselves)
+        if ((kind !== 'bookmark' && kind !== 'perm') || isPlace(c)) continue
+        const start = open.get(key)
+        if (side === 'Start') open.set(key, at)
+        else if (start) out.push({ start, end: at }), open.delete(key)
+      } else if (RUN_LIKE.has(c.n)) {
+        runs++
+        if (c.n !== 'r' || !c.c.some((x) => x.n === 'commentReference') || c.c.some((x) => x.n !== 'rPr' && x.n !== 'commentReference')) text++
+      }
+      if (!RUN_STOP.has(c.n)) rec(c)
+    }
+  }
+  rec(p)
+  standing(marks).forEach((place, i) => marks[i].end.splice(2, 2, ...place))
+  return out
+}
+
 /** the text of an element made of runs (a simple field, ruby), tabs and breaks as the converter reads them */
 function textOfRuns(e: XEl): string {
   let s = ''
@@ -693,6 +744,8 @@ function changeIn(pr: XEl | undefined, ins: string, del: string): TrackMark | un
   return gone && put ? { ...gone, ins: put } : (gone ?? put)
 }
 
+const HELD = new Set(['bookmarkStart', 'commentRangeStart', 'commentRangeEnd', 'commentReference', 'permStart', 'permEnd', 'sectPr'])
+
 /** whether the paragraph has, beside its text, something that goes with it when it is removed (see `Paragraph.holds`) */
 function holdsMarks(el: XEl): boolean {
   // (Word's own `_GoBack`, where the caret was last, is nothing to keep)
@@ -704,7 +757,7 @@ function holdsMarks(el: XEl): boolean {
         return false
       }
       if (c.n === 'bookmarkEnd') return !skipped.has(c.a.id)
-      return c.n === 'bookmarkStart' || c.n === 'commentRangeStart' || c.n === 'commentRangeEnd' || c.n === 'commentReference' || c.n === 'sectPr' || walk(c)
+      return (HELD.has(c.n) && !isPlace(c)) || walk(c)
     })
   return walk(el)
 }
@@ -2494,6 +2547,8 @@ export class DocxDocument {
     const sectHf: NonNullable<DocxMeta['sectHf']> = []
     /** nothing comes after the last section break: the body's own section has no page */
     let endsWithBreak = false
+    const ranges = new Map<number, FileRange[]>()
+    const openRanges = new Map<string, RangeEnd>()
     const hooks: ConvHooks = {
       markdown: this.markdown,
       table: (el) => {
@@ -2530,7 +2585,11 @@ export class DocxDocument {
         let list = this.itemParas.get(item)
         if (!list) this.itemParas.set(item, (list = []))
         list[ord] = pid
-        if (hasPoint(el)) this.pointed.add(pid)
+        if (hasPoint(el)) {
+          this.pointed.add(pid)
+          for (const range of rangesEnded(el, pid, openRanges))
+            for (const of of new Set([range.start[0], range.end[0]])) ranges.get(of)?.push(range) ?? ranges.set(of, [range])
+        }
         return pid
       },
       pointed: (pid) => this.pointed.has(pid),
@@ -2664,6 +2723,7 @@ export class DocxDocument {
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
+    if (ranges.size) meta.ranges = ranges
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,

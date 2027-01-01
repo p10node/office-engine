@@ -195,7 +195,7 @@ function ofParas(e: ParaEdit): Change | undefined {
     now += end - was + ins
     was = end + del
   }
-  return { rows, made: rowOf(e.next), left, looks: !!e.look }
+  return { rows, made: rowOf(e.next), left, looks: !!e.look && e.look !== 'none' }
 }
 
 function ofText(op: TextOp): Change {
@@ -434,14 +434,13 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
   const carried = (p: Paragraph) => p.orig ?? (p.pid === (p.from ?? p.pid) ? [p.pid!] : [])
   let orig = out.map((): Carried[] => [])
   const placed = new Set<Carried>()
-  const said: [number, Carried][] = []
+  const said: Parameters<typeof carriedApart>[1] = []
   for (const { of } of [...out.filter((m) => !m.start), ...out, ...last.starts, ...(last === A ? B : A).starts])
     if (isPara(of))
       for (const id of carriedParts(carried(of))) {
         const k = home.get(id as number) ?? home.get(of.pid!)
-        if (k === undefined) continue
-        said.push([k, id])
-        if (placed.has(id)) continue
+        said.push([k, id, of.runs])
+        if (k === undefined || placed.has(id)) continue
         placed.add(id)
         orig[k].push(id)
       }
@@ -583,7 +582,7 @@ function asParas(op: ParaEdit, before: Key[], left: { blocks: Block[]; start?: K
     end += n + 1
   })
   stays(size - 1, end - 1, 0)
-  return { before: pids, base, next: left.flatMap((x) => x.blocks as Paragraph[]), cuts, ...(op.look ? { look: Array.isArray(op.look) ? true : op.look } : {}) }
+  return { before: pids, base, next: left.flatMap((x) => x.blocks as Paragraph[]), cuts, ...(op.look ? { look: Array.isArray(op.look) ? true : op.look } : cuts.length ? {} : { look: 'none' }) }
 }
 
 /** whether a page break cuts one of the paragraphs `pids` */

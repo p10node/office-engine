@@ -139,8 +139,18 @@ export type SrcRef = [pid: number, run: number, obj?: number]
  * as `pid:from-to`. A place is a number of runs before it, and a half is in the run after those: `12:-3` is what stands in
  * paragraph 12 before its fourth run, `12:3.5-` what stands after a cut in that run.
  * The part with the beginning stands behind the number of its paragraph (`12`, `12:-3`): an editor that knows no parts reads that.
+ * What stands between two runs is near that place, each at its own (see `standing`): `12:3-3.25` is a bookmark's start alone.
  */
 export type Carried = number | string
+
+/** where a range of the file begins or ends: in which paragraph, how many runs are before it there, and how `Carried` says it alone */
+export type RangeEnd = [pid: number, at: number, from: number, to: number]
+
+/** a range of the file that goes with its text: a bookmark, what a person may edit (w:permStart), and a comment on no text (its two ends are one) */
+export interface FileRange {
+  start: RangeEnd
+  end: RangeEnd
+}
 
 /**
  * run children that become an object of their own in the model (local names). A field's marks and instruction are among
@@ -1080,6 +1090,8 @@ export interface DocxMeta {
   moves?: Record<string, string>
   /** those of the keys of `moves` that are of text or of a paragraph mark */
   moveTexts?: string[]
+  /** the ranges of the file that go with their text, by the paragraphs they begin and end in (said once all of the body is read) */
+  ranges?: Map<number, FileRange[]>
   /** quick paragraph styles for the style picker */
   styles?: StyleInfo[]
   /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */

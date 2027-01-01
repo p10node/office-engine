@@ -60,7 +60,8 @@ export type DocxOp =
    * past, made before its author had it: that text is not in `base` and `next`. Only told too. `into`: as above
    * `cuts`: what it replaced of the paragraphs, where `base` and `next` do not tell (a join of `ta` and `tax` that took
    * the first `ta`): see `Cut`. `look`: besides that it gave what it kept another look (one that replaced nothing did, of
-   * both text and paragraphs where it does not say), and `given` the names of what that changed (see given.ts)
+   * both text and paragraphs where it does not say; 'none': it did not, bookmarks of the file went to them or from them),
+   * and `given` the names of what that changed (see given.ts)
    */
   | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[]; over?: boolean; missed?: number[]; cuts?: Cut[]; look?: Look; given?: string[]; into?: number; }
   /**
@@ -416,6 +417,8 @@ type Paras = Extract<DocxOp, { t: 'paras' }>
 type Text = Extract<DocxOp, { t: 'text' }>
 
 const editOf = (op: Paras) => paraEdit(op.before, op.base, op.next, op.cuts, op.look, op.given)
+/** whether an op only gives paragraphs bookmarks and comments of the file, or takes them away */
+const isMarks = (op: DocxOp): boolean => op.t === 'paras' && op.look === 'none'
 
 /** `op` making the change `e` of it, moved past another; the op it is made from only gives what is told of it */
 function parasOp(e: ParaEdit, op?: Paras): Paras {
@@ -440,7 +443,7 @@ function replacedBy(before: Paragraph[], next: Paragraph[], c: Extract<DocxCommi
   const e = paraEdit(before.map((p) => p.pid!), before.map((p) => runsText(p.runs as RRun[])), next, cuts)
   if (!e) return {}
   const names = new Set<string>()
-  const look = relooked(before, next, e.cuts, names)
+  const look = relooked(before, next, e.cuts, names) ?? (!e.cuts.length && onlyMarks(before, next) ? 'none' : undefined)
   const given = look && namesOf(names)
   return { ...(untold(e) ? { cuts: e.cuts } : {}), ...(look ? { look } : {}), ...(given?.length ? { given } : {}) }
 }
@@ -603,6 +606,10 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
   stable(a.pd ?? null) === stable(b.pd ?? null) &&
   stable(a.ps) === stable(b.ps) &&
   stable(a.orig ?? null) === stable(b.orig ?? null)
+
+/** whether all a change did is give paragraphs bookmarks and comments of the file, or take them away */
+const onlyMarks = (before: Paragraph[], next: Paragraph[]) =>
+  before.length === next.length && before.every((p, i) => sameProps({ ...p, orig: next[i].orig }, next[i])) && !before.every((p, i) => sameProps(p, next[i]))
 
 // ---------------------------------------------------------------- adapter
 
@@ -1374,7 +1381,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       const undo = this.drive(() => this.run(op, record, this.opTag.get(op)))
       if (record && undo) this.ed.onHistory?.(this.ed.canUndo, this.ed.canRedo)
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
-      if (kind === 'remote' && undo) {
+      if (kind === 'remote' && undo && !isMarks(op)) {
         this.ed.remoteEdit(pidsIn(undo), joinOf(op))
         this.brought(op, undo)
       }
@@ -1498,7 +1505,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     const pids = sent.flatMap((op) => {
       if (op?.t === 'text') return [op.pid]
       if (op?.t === 'none') return Array.isArray(op.pids) ? op.pids : []
-      return op?.t === 'paras' && Array.isArray(op.before) && Array.isArray(op.next) ? [...op.before, ...op.next.map((p) => p?.pid)] : []
+      return op?.t === 'paras' && !isMarks(op) && Array.isArray(op.before) && Array.isArray(op.next) ? [...op.before, ...op.next.map((p) => p?.pid)] : []
     })
     this.host?.editor.touchedBy(pids.filter((pid) => typeof pid === 'number'))
   }
@@ -1595,10 +1602,12 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!region?.length) return steps
       const before = region.map((pa) => ed.para(pa)!).filter(Boolean)
       if (before.length !== region.length) return steps
-      if (recordEdit) ed.replaying(editMode, tag?.step, () => ed.replace(region, next, this.sel(), { history: true, label: 'edit', want: true, marked: true }))
-      else ed.replace(region, next, this.sel(), { history: false, label: 'collab', want: true })
+      // (one that only gave or took bookmarks of the file: their text and look are as they are here)
+      const put = isMarks(op) && before.length === next.length && before.every((p, i) => p.pid === next[i].pid) ? before.map((p, i) => ({ ...p, orig: next[i].orig, edited: true })) : next
+      if (recordEdit) ed.replaying(editMode, tag?.step, () => ed.replace(region, put, this.sel(), { history: true, label: 'edit', want: true, marked: true }))
+      else ed.replace(region, put, this.sel(), { history: false, label: 'collab', want: true })
       finishTag()
-      steps.push({ t: 'paras', before, next })
+      steps.push({ t: 'paras', before, next: put })
       return steps
     }
     if (op.t === 'blocks') {

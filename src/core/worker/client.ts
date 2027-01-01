@@ -4,6 +4,7 @@ import { isWebImage } from '../opc'
 import { drawsStored, storedPixels } from '../stored'
 import { pictureUrl } from '../svgfile'
 import { sourceError, type DocSource } from '../source'
+import type { DocxMeta } from '../docx/types'
 import type { Events, Evt, FileKind, Methods, OpenParams, OpenResult, Req, Res } from './protocol'
 import { Engine } from './engine'
 import { defaultWorker } from '#default-worker'
@@ -55,6 +56,8 @@ export class DocumentClient {
   dateOrder?: 'dmy' | 'mdy'
   /** that order is this reader's own (the viewer's locale), not one the host gives everyone */
   readerDateOrder?: boolean
+  /** the bookmarks and other ranges of a document (`DocxMeta.ranges`), once it is read: kept for an editor made later */
+  ranges?: DocxMeta['ranges']
   private worker?: Worker
   private engine?: Engine
   private seq = 0
@@ -115,6 +118,7 @@ export class DocumentClient {
 
   private onMessage(msg: Res | Evt) {
     if ('event' in msg) {
+      if (msg.event === 'docx:meta') this.ranges = (msg.data as DocxMeta).ranges ?? this.ranges
       const set = this.listeners.get(msg.event)
       if (set) for (const fn of set) fn(msg.data)
       return
