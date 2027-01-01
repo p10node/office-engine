@@ -230,6 +230,11 @@ function tabbedParas(text: TextBody): Set<TPara> {
   return out
 }
 
+/** takes back where lines of `root` were ended before a tab (see `tabs.ts`): also in paragraphs that have no tab any more */
+function unended(root: Element) {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-ends]')) delete el.dataset.ends
+}
+
 /** lays out the tabs of `paras`, all read before any is written (one text after another would lay the page out once for each) */
 function layUpright(paras: Iterable<HTMLElement>) {
   // (measured upright: the boxes of turned text are not those of its lines)
@@ -285,6 +290,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
       const paras = el.querySelectorAll<HTMLElement>('[data-tabs]')
       const cols = el.querySelectorAll<HTMLElement>('[data-cols]')
       laid = !(paras.length || cols.length) || el.getBoundingClientRect().width > 0
+      unended(el)
       if (laid && paras.length) layUpright(paras)
       if (laid) cols.forEach(fitColumns)
     }
@@ -308,6 +314,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
     was.current = now
     const paras = Array.from(boxes).flatMap((b) => (b && el.contains(b) ? Array.from(b.querySelectorAll<HTMLElement>('[data-tabs]')) : []))
     const cols = Array.from(boxes).flatMap((b) => (b && el.contains(b) ? Array.from(b.querySelectorAll<HTMLElement>('[data-cols]')) : []))
+    boxes.forEach((b) => b && unended(b))
     if (!(el.getBoundingClientRect().width > 0)) return
     if (paras.length) layUpright(paras)
     cols.forEach(fitColumns)

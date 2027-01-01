@@ -112,6 +112,51 @@ test('in a text centered as a block the tabs go by the width of its box, not by 
   expect(v.errors).toEqual([])
 })
 
+test('a tab in larger type leaves the line before it as high as it is, and no line end when it is deleted', async () => {
+  const run = (text: string, sz: number) => `<a:r><a:rPr lang="en-US" sz="${sz}"><a:latin typeface="Arial"/></a:rPr><a:t>${text.replace(/\t/g, '&#9;')}</a:t></a:r>`
+  const of = (...runs: string[]) => `<a:p><a:pPr defTabSz="${e(100)}"/>${runs.join('')}</a:p>`
+  const small = run('ab\tcd\tef\tgh', 800)
+  const v = await open(box(10, 0, of(small, run('\tbit', 2400))) + box(11, 150, of(small)))
+  /** how far down the word is in its box, its line's top and the height of the box's paragraph (px of the slide) */
+  const at = (id: number, word: string) =>
+    text(v, id).evaluate((box, word) => {
+      const all = box.getBoundingClientRect()
+      const scale = all.width / 330
+      const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const i = n.nodeValue!.indexOf(word)
+        if (i < 0) continue
+        const r = document.createRange()
+        r.setStart(n, i)
+        r.setEnd(n, i + word.length)
+        const b = r.getBoundingClientRect()
+        return [Math.round((b.left - all.left) / scale), Math.round((b.top - all.top) / scale), Math.round(box.querySelector('[data-tabs]')!.getBoundingClientRect().height / scale)]
+      }
+    }, word)
+  const [, top, high] = (await at(11, 'gh'))!
+  const same = async () => {
+    expect((await at(10, 'gh'))!.slice(0, 2)).toEqual([300, top])
+    const [x, y, both] = (await at(10, 'bit'))!
+    expect(Math.abs(x - 100)).toBeLessThan(2)
+    expect(y).toBeGreaterThan(high - 4)
+    expect(both).toBeLessThan(high + 42)
+  }
+  await same()
+  await text(v, 10).getByText('bit').click()
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.waitForTimeout(150)
+  await same()
+  // (before the tab, which goes: what is left is on one line)
+  await v.page.keyboard.press('ControlOrMeta+Home')
+  for (let i = 0; i < 11; i++) await v.page.keyboard.press('ArrowRight')
+  for (let i = 0; i < 2; i++) await v.page.keyboard.press('Delete')
+  await v.page.waitForTimeout(150)
+  expect(await v.page.locator('.de-txt-edit [data-ends]').count()).toBe(0)
+  expect(await text(v, 10).evaluate((b) => b.textContent!.replace(/\u200b/g, ''))).toBe('ab\tcd\tef\tghit')
+  expect((await at(10, 'it'))![2]).toBeLessThan(42)
+  expect(v.errors).toEqual([])
+})
+
 test('while it is typed: the tab goes to the next line when text comes after it, and back when that is taken away', async () => {
   const v = await open(box(10, 0, para('ab\tcd\tef\tgh')) + box(11, 150, para('other')))
   await text(v, 10).click({ position: { x: 4, y: 6 } })

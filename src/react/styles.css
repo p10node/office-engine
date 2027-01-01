@@ -543,7 +543,7 @@
 .de-tabchar[data-on][data-turn=""]::before { content: '\200b\a0'; }
 .de-tabchar[data-on][data-turn="on"]::before { content: '\a\a0'; white-space: pre-wrap; }
 /* (behind the text before it where its run begins with it, so that the line it leaves is not as high as the tab) */
-.de-p [data-ends]::after { content: '\a'; white-space: pre-wrap; }
+:is(.de-p, .de-txt) [data-ends]::after { content: '\a'; white-space: pre-wrap; }
 /* (the direction mark after it: before it, the caret behind the tab has no place) */
 .de-tabchar[data-on][data-dir="ltr"]::after { content: '\200b\200e'; }
 .de-tabchar[data-on][data-dir="rtl"]::after { content: '\200b\200f'; }
