@@ -486,8 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: a hyphen and an apostrophe count in the order of texts only between texts that are the same without them, as in
+ *   Excel: a copy of before puts the rows of a long list (more than 20,000: the operation does not say their order)
+ *   otherwise, and its formulas that compare texts or look them up, and its filters, find others
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
