@@ -872,7 +872,16 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
   runs = merged(groupPictures(runs))
   // (on the clipboard the spaces a paragraph or a line of it begins and ends with are text; a space that is not the
   // plain one, as a no-break or an ideographic one, is text wherever it stands)
-  const edge = (r: Inline) => clipboard && (r.t === 'text' || r.t === 'ref') && ((r === runs[0] && r.text.startsWith(' ')) || (r === runs[runs.length - 1] && r.text.endsWith(' ')) || / \n|\n |[^\S\t\n\f\r ]/.test(r.text))
+  // (and one that meets another, or a line break, of the text beside it: a browser shows one space there)
+  const meets = new Set<Inline>()
+  let left: { t: 'text' | 'ref'; text: string } & Inline | undefined
+  for (const r of clipboard ? runs : []) {
+    if (r.tc?.k === 'del' || ((r.t === 'text' || r.t === 'ref') && r.s.vanish)) continue
+    const here = (r.t === 'text' || r.t === 'ref') && r.text ? (r as NonNullable<typeof left>) : undefined
+    if (left && here && /^( [ \n]|\n )$/.test(left.text.slice(-1) + here.text[0])) for (const x of [left, here]) meets.add(x)
+    left = here
+  }
+  const edge = (r: Inline) => clipboard && (r.t === 'text' || r.t === 'ref') && (meets.has(r) || (r === runs[0] && r.text.startsWith(' ')) || (r === runs[runs.length - 1] && r.text.endsWith(' ')) || / \n|\n |[^\S\t\n\f\r ]/.test(r.text))
   while (i < runs.length) {
     const r = runs[i++]
     if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden && !clipboard)) continue

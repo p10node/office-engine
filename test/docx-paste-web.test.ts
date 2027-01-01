@@ -84,13 +84,13 @@ test('a picture a page showed, copied without its bytes, is counted as left out:
     const runs = htmlToParas(`<p>a ${img} b</p>`, false, { tables: true, paste: true, pictures })[0].runs
     return [pictures.left, runs.map((r) => (r.t === 'text' ? r.text : r.t)).join('')]
   }
-  expect(read('<img data-oe-own="k []" src="blob:https://x.example/1" alt="" width="10" height="10">')).toEqual([1, 'a  b'])
-  expect(read('<img data-oe-own="k []" alt="">')).toEqual([1, 'a  b'])
-  expect(read('<img src="blob:https://x.example/1" alt="">')).toEqual([1, 'a  b'])
+  expect(read('<img data-oe-own="k []" src="blob:https://x.example/1" alt="" width="10" height="10">')).toEqual([1, 'a b'])
+  expect(read('<img data-oe-own="k []" alt="">')).toEqual([1, 'a b'])
+  expect(read('<img src="blob:https://x.example/1" alt="">')).toEqual([1, 'a b'])
   // its alternative text stands for it, and it is still said
   expect(read('<img src="blob:https://x.example/1" alt="Chart">')).toEqual([1, 'a Chart b'])
   // a picture bullet of a slide or a text box is a mark: its alternative text says it
   expect(read('<img data-oe-mark="" src="blob:https://x.example/1" alt="•">')).toEqual([0, 'a • b'])
   // one of the web that only decorates is not missed, as before
-  expect(read('<img src="https://x.example/dot.png" alt="">')).toEqual([0, 'a  b'])
+  expect(read('<img src="https://x.example/dot.png" alt="">')).toEqual([0, 'a b'])
 })

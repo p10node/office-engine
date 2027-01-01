@@ -264,11 +264,10 @@ describe('a save after an edit beside HTML', () => {
     ['a block joined to the paragraph before it', 'alpha\n\n<div>\nbeta\n</div>\n', join('beta'), 'alphabeta\n'],
     ['a paragraph joined to a block', '<div>\nbeta\n</div>\n\nalpha\n', join('alpha'), '<div>\nbetaalpha\n</div>\n'],
     ['one line of a block changed, the others untouched', '<div>\n  <b>bold</b> words<br>\n  <span id="q">more</span> here\n</div>\n', del('here', 0, 'here', 2), '<div>\n  <b>bold</b> words<br>\n  <span id="q">more</span> re\n</div>\n'],
-    // (the writer does not keep the break of the source in front of what is typed at a line's start)
     ['typed before the first element of a line of a block', '<p>\n  one<br>\n  <b>Name</b> of it\n</p>\n', (d) => {
       const [pa, o] = place(d, 'Name')
       opInsert(d.ed, sel(d, pa, o), 'Q')
-    }, '<p>\n  one<br>Q<b>Name</b> of it\n</p>\n'],
+    }, '<p>\n  one<br>\n  Q<b>Name</b> of it\n</p>\n'],
   ]
   EDITS.push(
     ['typed beside a rule of HTML: the rule stays as written', '<div>\n<p>x</p>\n<hr size="2" class="k">\n<p>y</p>\n</div>\n', (d) => opInsert(d.ed, sel(d, ...place(d, 'y', 1)), 'Q'), '<div>\n<p>x</p>\n<hr size="2" class="k">\n<p>yQ</p>\n</div>\n'],
