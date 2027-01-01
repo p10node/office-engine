@@ -590,6 +590,55 @@ describe('the fields of a query table (#1247 #1520)', () => {
     expect((await fields(o)).length).toBe(3)
   })
 
+  test('a column of the query that is deleted is in its list of deleted ones, as Excel writes it', async () => {
+    const refresh = async (o: Opened) => /<queryTableRefresh.*<\/queryTableRefresh>/.exec(await (await saved(o)).text('xl/queryTables/queryTable1.xml'))![0]
+    const deleted = async (o: Opened) => /<queryTableDeletedFields.*<\/queryTableDeletedFields>/.exec(await refresh(o))?.[0]
+    const list = (...names: string[]) => `<queryTableDeletedFields count="${names.length}">${names.map((n) => `<deletedField name="${n}"/>`).join('')}</queryTableDeletedFields>`
+    const o = await make()
+    await op(o, { op: 'deleteCols', at: 1, n: 1 })
+    expect(await refresh(o)).toBe(`<queryTableRefresh nextId="4"><queryTableFields count="2"><queryTableField id="1" name="A" tableColumnId="1"/><queryTableField id="3" name="C" tableColumnId="3"/></queryTableFields>${list('B')}</queryTableRefresh>`)
+    await call(o, 'xlsx.undo')
+    expect(await deleted(o)).toBeUndefined()
+    await call(o, 'xlsx.redo')
+    expect(await deleted(o)).toBe(list('B'))
+    // one inserted beside the data is no column of the query
+    await op(o, { op: 'insertCols', at: 1, n: 1 })
+    await op(o, { op: 'deleteCols', at: 1, n: 1 })
+    expect(await deleted(o)).toBe(list('B'))
+    // one more in the file that was saved, its header typed over: the query knows it by its first name
+    const again = await openBook((await o.save()).blob)
+    await call(again, 'xlsx.set', 0, [{ r: 0, c: 1, input: 'Costs' }])
+    await op(again, { op: 'deleteCols', at: 1, n: 1 })
+    expect(await deleted(again)).toBe(list('B', 'C'))
+  })
+
+  test('the list of deleted columns stands before the order of the rows, and has each name once', async () => {
+    const src = spec()
+    const path = 'xl/queryTables/queryTable1.xml'
+    src.parts![path] = String(src.parts![path]).replace('</queryTableFields>', '</queryTableFields><sortState ref="A2:C3"/>')
+    const o = await open(src)
+    await op(o, { op: 'deleteCols', at: 0, n: 2 })
+    expect(await (await saved(o)).text(path)).toContain('</queryTableFields><queryTableDeletedFields count="2"><deletedField name="A"/><deletedField name="B"/></queryTableDeletedFields><sortState ref="A2:C3"/>')
+    src.parts![path] = String(src.parts![path]).replace('<sortState', '<queryTableDeletedFields count="1"><deletedField name="B"/></queryTableDeletedFields><sortState')
+    const had = await open(src)
+    await op(had, { op: 'deleteCols', at: 0, n: 2 })
+    expect(await (await saved(had)).text(path)).toContain('<queryTableDeletedFields count="2"><deletedField name="B"/><deletedField name="A"/></queryTableDeletedFields><sortState')
+  })
+
+  test('a column beside the data that has a name is not in the list, and a part with a prefix keeps it', async () => {
+    const path = 'xl/queryTables/queryTable1.xml'
+    const src = spec('Q', 'Q', false, '$A$1:$B$3')
+    src.parts![path] = String(src.parts![path]).replace('name="C"', 'name="C" dataBound="0"').replace('nextId="4"', 'nextId="4" unboundColumnsRight="1"')
+    const o = await open(src)
+    await op(o, { op: 'deleteCols', at: 2, n: 1 })
+    expect(await (await saved(o)).text(path)).not.toContain('eleted')
+    const prefixed = spec()
+    prefixed.parts![path] = String(prefixed.parts![path]).replace(/<(\/?)(query)/g, '<$1x:$2').replace('xmlns=', 'xmlns:x=')
+    const x = await open(prefixed)
+    await op(x, { op: 'deleteCols', at: 1, n: 1 })
+    expect(await (await saved(x)).text(path)).toContain('</x:queryTableFields><x:queryTableDeletedFields count="1"><x:deletedField name="B"/></x:queryTableDeletedFields></x:queryTableRefresh>')
+  })
+
   /** the columns of the table (number, name of its own, header), the columns beside the data, and the cells with data */
   const columns = async (o: Opened) => {
     const out = await saved(o)

@@ -444,7 +444,8 @@ class VisioConverter {
         if (style & 1) attrs += ' b="1"'
         if (style & 2) attrs += ' i="1"'
         if (style & 4 || toNum(cc('DblUnderline'))) attrs += ` u="${toNum(cc('DblUnderline')) ? 'dbl' : 'sng'}"`
-        if (toNum(cc('Strikethru')) || toNum(cc('DoubleStrikethrough'))) attrs += ' strike="sngStrike"'
+        if (toNum(cc('DoubleStrikethrough'))) attrs += ' strike="dblStrike"'
+        else if (toNum(cc('Strikethru'))) attrs += ' strike="sngStrike"'
         if (pos === 1) attrs += ' baseline="30000"'
         else if (pos === 2) attrs += ' baseline="-25000"'
         if (toNum(cc('Case')) === 1) attrs += ' cap="all"'

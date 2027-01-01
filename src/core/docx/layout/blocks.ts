@@ -6,18 +6,18 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Matrix, Rgba, TagNode } from '../../draw/types'
 import { parseLine } from '../border-lines'
-import { noteKey, type Block, type Border, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
-import { spaceOf } from '../spacing'
+import { noteKey, type Block, type Border, type Clear, type NoteRef, type Paragraph, type Table, type TableCell } from '../types'
+import { spaceOf, cellEdges, edgeStyle, type Edges } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
-import { CHANGED_FILL, shownIn } from '../spec'
+import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../spec'
 import { columnWidths } from '../table-fit'
 import { shownCell, tableFrame, tableLeft, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
-import { lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
-import { atDecimal, before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
+import { clearedTop, lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
+import { atDecimal, before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type RoomAt } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -97,7 +97,7 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
  * Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave
  * given by `room`; `past`: see `breakPara`; `cell`: in a table cell whose text is not turned.
  */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0, cell = false): Promise<PBox> {
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: RoomAt, past = 0, cell = false): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
   const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
@@ -107,8 +107,8 @@ export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldVal
   // (`room` counts from the top of the box, the lines from where the text begins in it)
   const beside =
     room &&
-    ((top: number, h: number, first: boolean) => {
-      const r = room(top + before + padT, h, first)
+    ((top: number, h: number, first: boolean, clear?: Clear) => {
+      const r = room(top + before + padT, h, first, clear)
       return { ...r, top: r.top - before - padT }
     })
   const broken = breakPara(m, width, beside, undefined, past)
@@ -296,17 +296,18 @@ function takePara(box: PBox, at: Pos | undefined, room: number, how: Take): Part
  * blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes (`past`: see
  * `breakPara`). In a cell (`byCell`) the floats anchored in it are placed by the cell, its text goes around them, and
  * it is as high as they reach. `limit`: the height of a cell in a row of exact height, which nothing makes higher.
+ * `edge`: what is before and after the cell.
  */
-export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0, past = 0, byCell = depth > 0, limit?: number): Promise<Stack> {
-  const s = await piled(env, blocks, width, f, depth, past, byCell, limit)
+export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0, past = 0, byCell = depth > 0, limit?: number, edge?: Edges): Promise<Stack> {
+  const s = await piled(env, blocks, width, f, depth, past, byCell, limit, edge)
   // where not all of the text goes into a row of exact height beside and below the floats, it stands where it would without them
   // (already laid out so: the same once more. And nothing was moved: once is all, or each table in a table doubles it)
   if (limit === undefined || env.unwrapped || !s.around || s.text <= limit + 0.01) return s
-  return piled(unwrapped(env), blocks, width, f, depth, past, byCell, limit)
+  return piled(unwrapped(env), blocks, width, f, depth, past, byCell, limit, edge)
 }
 
 /** `stack` laid out once: `text` is how far down its text goes, `around` whether floats may have moved it */
-async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, depth: number, past: number, byCell: boolean, limit: number | undefined): Promise<Stack & { text: number }> {
+async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, depth: number, past: number, byCell: boolean, limit: number | undefined, edge?: Edges): Promise<Stack & { text: number }> {
   const parts: { y: number; low?: number; floats?: (x: number, y: number, sink: Sink) => void; draw: (x: number, y: number, sink: Sink) => void; take: (from: Cursor | undefined, room: number, how: Take) => Part }[] = []
   const floats: Placed[] = []
   /** how far down the floats of the cell reach */
@@ -322,7 +323,7 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
     if (b.t === 'p') {
       const [prev, next] = [shown[i - 1], shown[i + 1]]
       // (only a cell's text is nested in something)
-      const space = spaceOf(b, prev, next, env.addSpace, depth > 0)
+      const space = spaceOf(b, prev, next, env.addSpace, depth > 0, edge)
       const cap = capOf(b)
       if (cap) {
         const pb = await paraBox(env, { ...b, ps: { ...b.ps, align: 'left' } }, width, f, boxHang(env, shown, i), space, prev, next, undefined, past)
@@ -364,10 +365,11 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
         }
       }
       const room = floats.length
-        ? (t: number, h: number) => {
-            const r = lineRoom(floats, 0, width + pastRight(b.ps), y + t, h, width)
+        ? (t: number, h: number, _: boolean, clear?: Clear) => {
+            const w = width + pastRight(b.ps)
+            const r = lineRoom(floats, 0, w, clear ? clearedTop(floats, 0, w, y + t, h, clear) : y + t, h, width)
             // (nor is a line pushed further than a page has room for)
-            if (r.top > y + t + 0.01 && r.top - y - t + h > page) return { x: 0, w: width + pastRight(b.ps), top: t }
+            if (r.top > y + t + 0.01 && r.top - y - t + h > page) return { x: 0, w, top: t }
             return { ...r, top: r.top - y }
           }
         : undefined
@@ -386,7 +388,7 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
     } else if (b.t === 'tbl') {
       // (tables nested past a depth are left out: a crafted file cannot nest them without end)
       if (depth > 12) continue
-      const tb = await tableBox(env, b, width, f, depth + 1)
+      const tb = await tableBox(env, b, width, f, depth + 1, i ? edgeStyle(shown[i - 1], -1) : edge?.before)
       around ||= tb.around
       // (it is not laid over a drop cap beside a short paragraph: it begins below)
       const gap = belowSolid(floats, tb.x, tb.w, y, tb.rows.reduce((a, r) => a + r.h, 0)) - y
@@ -481,6 +483,8 @@ export interface CellBox {
   x: number
   w: number
   content: Stack
+  /** what is before and after its content */
+  edge: Edges
   /** padding px: top, right, bottom, left (with the room around the cell, `out`, and that of the lines above it and below the table) */
   pad: [number, number, number, number]
   /** cells that stand apart: from the grid's lines to the cell's own, as `pad` */
@@ -543,28 +547,28 @@ function cssBorder(v: string | undefined): Border | undefined {
   return parseLine(v)
 }
 
-/** how long the lines of turned text get in a row that says no height, or less (px): the page of the view has the same (`.de-turn`) */
-export const TURNED = 450 * PX
-
 /**
- * The content of a cell whose text is turned: laid out in lines `room` px long, or as long as its longest paragraph
- * takes where `grow` (no longer than `TURNED`), then turned to stand in `width` px. It is not cut between pages.
+ * The content of a cell whose text is turned: laid out in lines `room` px long, or longer (no longer than `TURNED`):
+ * where `grow` is `all` as long as its longest paragraph takes, where it is `fit` as long as its lines need to stand
+ * beside one another in `width` px. Then it is turned. It is not cut between pages.
  */
-async function turned(env: Env, cell: TableCell, blocks: Block[], width: number, room: number, grow: boolean, f: FieldValues, depth: number): Promise<Stack> {
+async function turned(env: Env, cell: TableCell, blocks: Block[], width: number, room: number, grow: 'all' | 'fit' | undefined, f: FieldValues, depth: number, edge: Edges): Promise<Stack> {
   // (turned text: its floats are placed as before, not by a cell that lies on its side)
-  const at = (l: number) => stack(over(inCell(env, l), cell.shd), blocks, l, f, depth, 0, false)
+  const at = (l: number) => stack(over(inCell(env, l), cell.shd), blocks, l, f, depth, 0, false, undefined, edge)
   let len = Math.max(1, room)
   let s = await at(len)
-  if (grow && len < TURNED) {
+  if (grow && len < TURNED && (grow === 'all' || s.h > width + 0.01)) {
     const least = await at(TURNED)
-    // (by halving: the shortest lines that take no more of them than the longest do)
-    if (least.h < s.h - 0.01) {
+    /** what its lines may take beside one another */
+    const most = grow === 'fit' ? Math.max(width, least.h) : least.h
+    // (by halving: the shortest lines that take no more of them than that)
+    if (most < s.h - 0.01) {
       let lo = len
       ;[s, len] = [least, TURNED]
       while (len - lo > 0.5) {
         const mid = (lo + len) / 2
         const m = await at(mid)
-        if (m.h > least.h + 0.01) lo = mid
+        if (m.h > most + 0.01) lo = mid
         else [s, len] = [m, mid]
       }
     }
@@ -618,8 +622,8 @@ function rowLines(t: Table, share: boolean): { lines: number[]; unders: number[]
   return { lines, unders }
 }
 
-/** Lays a table out in a column `width` px wide. */
-export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1): Promise<TBox> {
+/** Lays a table out in a column `width` px wide. `prior`: the style of the paragraph before it (see `Edges`). */
+export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1, prior?: string): Promise<TBox> {
   t = withoutHidden(t)
   const apart = (t.look?.gap ?? 0) * PX
   const grid = columnWidths(t, width / PX)
@@ -650,7 +654,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     const row = t.rows[ri]
     let g = Math.min(row.before ?? 0, nCols)
     const cells: CellBox[] = []
-    for (const cell of row.cells) {
+    for (const [ci, cell] of row.cells.entries()) {
       while (g < nCols && covered[g] > ri) g++
       // (spans as the grid has room for: a crafted span of a billion columns is not one)
       const span = Math.max(1, Math.min(cell.colSpan, nCols - g))
@@ -672,11 +676,16 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const inner = Math.max(1, cw - pad[1] - pad[3])
       const shown = shownIn(t.rows, ri, cell)
       const said = (row.h ?? 0) * PX - (out ? pad[0] - out[0] + pad[2] - out[2] : pad[0] + pad[2])
+      const edge = cellEdges(t, ri, ci, prior)
+      const exact = row.exact && rspan === 1 && said > 0
       const content = cell.turn
-        ? await turned(env, cell, shown, inner, rspan > 1 ? 0 : said, !(row.exact && rspan === 1 && said > 0), f, depth)
-        : await stack(over(inCell(env, inner), cell.shd), shown, inner, f, depth, 0, true, exactly(t, ri, rspan, said))
+        ? // (wrapped at the height of its rows: laid out below, when that is known)
+          !exact && wrapsTurned(t.rows.slice(ri, ri + rspan))
+          ? { ...(await stack(env, [], inner, f, depth)), h: 0 }
+          : await turned(env, cell, shown, inner, rspan > 1 ? 0 : said, exact ? undefined : 'all', f, depth, edge)
+        : await stack(over(inCell(env, inner), cell.shd), shown, inner, f, depth, 0, true, exactly(t, ri, rspan, said), edge)
       const tc = cell.tc ?? row.tc
-      cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
+      cells.push({ cell, ri, g, x: cx, w: cw, content, edge, pad, ...(out ? { out } : {}), ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
       g += span
     }
     let h = 0
@@ -687,24 +696,23 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     h = row.exact && want > 0 ? want : Math.max(h, want)
     rows.push({ h, line: lines[ri], cells, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
   }
-  // merged cells: the last row they cover grows for what they hold
-  for (let ri = 0; ri < rows.length; ri++) {
-    for (const c of rows[ri].cells) {
-      const span = Math.min(Math.max(1, c.cell.rowSpan), rows.length - ri)
-      if (span <= 1) continue
-      let h = 0
-      for (let k = ri; k < ri + span; k++) h += rows[k].h
-      const need = c.content.h + c.pad[0] + c.pad[2]
-      if (need > h && !t.rows[ri + span - 1].exact) rows[ri + span - 1].h += need - h
-    }
-  }
+  /** how high the rows of a cell are, without the room around its text */
+  const inside = (c: CellBox) => rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
+  const turn = (c: CellBox, grow?: 'fit') => turned(env, c.cell, shownIn(t.rows, c.ri, c.cell), Math.max(1, c.w - c.pad[1] - c.pad[3]), inside(c), grow, f, depth, c.edge)
+  // (cells of one row first: what the merged ones need more goes to the last row they cover)
+  for (const merged of [false, true])
+    for (const r of rows)
+      for (const c of r.cells) {
+        const end = Math.min(c.ri + Math.max(1, c.cell.rowSpan), rows.length)
+        if (c.cell.rowSpan > 1 !== merged) continue
+        // (text wrapped at the height of its rows; where it has not the room, its rows grow)
+        if (c.cell.turn && wrapsTurned(t.rows.slice(c.ri, end))) c.content = await turn(c, t.rows[end - 1].exact ? undefined : 'fit')
+        else if (!merged) continue
+        const more = c.content.h - inside(c)
+        if (more > 0 && !t.rows[end - 1].exact) rows[end - 1].h += more
+      }
   // (turned text is as long as its cell is high: its paragraphs stand at the top, in the middle or at the bottom of that)
-  for (const r of rows)
-    for (const c of r.cells) {
-      if (!c.cell.turn) continue
-      const high = rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
-      if (high > c.content.h + 0.01) c.content = await turned(env, c.cell, shownIn(t.rows, c.ri, c.cell), Math.max(1, c.w - c.pad[1] - c.pad[3]), high, false, f, depth)
-    }
+  for (const r of rows) for (const c of r.cells) if (c.cell.turn && inside(c) > c.content.h + 0.01) c.content = await turn(c)
   let head = headerRows(rows)
   // (a table of header rows only has none to repeat: it is split like any other, as in the view)
   if (head === rows.length) head = 0

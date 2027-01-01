@@ -288,16 +288,12 @@ class OdsConverter {
   private formula(src: string): string | undefined {
     const f = excelFormula(src, this.sheetOf, this.block)
     if (!f || f.length > 8192) return undefined
-    const parses = (x: string) => {
-      try {
-        parseFormula(x)
-        return true
-      } catch {
-        return false
-      }
+    try {
+      parseFormula(f)
+      return f
+    } catch {
+      return undefined
     }
-    // the workbook's parser has no intersection operator (a space): Excel has
-    return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
   }
 
   private value(k: ONode): Val {
@@ -374,7 +370,7 @@ class OdsConverter {
         }
         // Excel counts the 29th of February 1900 that never was
         if (!this.date1904 && d >= 2 && d < 61) d -= 1
-        out.v = num(d)
+        out.v = String(d)
         out.fallback = fallbackFormat('date', d)
         break
       }
@@ -382,7 +378,7 @@ class OdsConverter {
         const d = duration(a['office:time-value'])
         if (d === undefined) string()
         else {
-          out.v = num(d)
+          out.v = String(d)
           out.fallback = fallbackFormat('time', d)
         }
         break

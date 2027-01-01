@@ -169,3 +169,72 @@ test('a list in vertical text: the indent and the bullet are along its lines, al
     await v.page.close()
   }
 })
+
+test('the space after the last paragraph is left out, and both ends count where the box says so (#1648, #1782)', async () => {
+  const b = (id: number, x: number, more: string, space: number) => box(id, x, 200, space, ['one', 'two'], '', ` anchor="b"${more}`, space)
+  const v = await open(b(10, 20, '', 0) + b(11, 330, '', 30) + b(12, 640, ' spcFirstLastPara="1"', 30))
+  const [plain, spaced, counted] = [await tops(v, 10), await tops(v, 11), await tops(v, 12)]
+  near(spaced, [plain[0] - 80, plain[1]])
+  near(counted, [plain[0] - 120, plain[1] - 40])
+  // the same while it is edited; the paragraph that was the last one has its space again when one comes after it
+  const line = plain[1] - plain[0]
+  for (const [id, end] of [[11, 0], [12, 40]] as const) {
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('two').click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    near(await tops(v, id), id === 11 ? spaced : counted)
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type('new')
+    near(await tops(v, id), [plain[1] - 2 * line - 160 - end, plain[1] - line - 80 - end, plain[1] - end])
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+  }
+  const xml = strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))['ppt/slides/slide1.xml'])
+  expect(xml.match(/spcFirstLastPara="1"/g)).toHaveLength(1)
+  expect(xml.match(/<a:spcAft><a:spcPts val="3000"\/>/g)).toHaveLength(6)
+  expect(v.errors).toEqual([])
+})
+
+test('columns: space after a paragraph takes no room at the end of a column', async () => {
+  // (three lines of 24 px and two spaces of 20 are higher than the box: the columns are as high as they have to be)
+  const v = await open(box(10, 40, 100, 0, ['a1', 'a2', 'a3', 'a4', 'a5'], '', ' numCol="2"', 15) + box(11, 400, 100, 0, ['a1', 'a2', 'a3', 'a4', 'a5'], '', ' numCol="2" anchor="b"', 15))
+  for (const edit of [false, true]) {
+    if (edit) {
+      await v.page.locator('.de-slide-frame [data-top="10"]').getByText('a1').click()
+      await v.page.locator('.de-txt-edit, .de-txt [contenteditable]').first().waitFor()
+    }
+    for (const id of [10, 11]) {
+      const at = await words(v, id)
+      expect(Object.keys(at).filter((w) => at[w].x > at.a1.x + 50)).toEqual(['a4', 'a5'])
+      expect(Math.abs(at.a4.y - at.a1.y)).toBeLessThan(2)
+      expect(Math.abs(at.a3.y - at.a1.y - 88)).toBeLessThan(2)
+    }
+  }
+  expect(v.errors).toEqual([])
+})
+
+test('a list pasted into such boxes: it keeps its numbers, and the space of its ends is left out or counts as the box says (#1782, #1786)', async () => {
+  const b = (id: number, x: number, more: string) => box(id, x, 260, 15, ['one', 'two', 'three'], '', ` anchor="b"${more}`, 15)
+  const v = await open(b(10, 20, '') + b(11, 330, ' spcFirstLastPara="1"'))
+  const lines = async (id: number) => ['one', 'two', 'three'].map(((at) => (w: string) => at[w].y)(await words(v, id)))
+  const was = [await lines(10), await lines(11)]
+  near(was[1], was[0].map((y) => y - 20))
+  for (const [k, id] of [10, 11].entries()) {
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('one').click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.evaluate(() => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.setData('text/html', '<ol start="3" type="a"><li>one</li><li>two</li><li>three</li></ol>')
+      dataTransfer.setData('text/plain', 'x')
+      document.activeElement!.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer, bubbles: true, cancelable: true }))
+    })
+    await v.page.locator('.de-txt-edit [data-bul="e."]').waitFor()
+    expect(await v.page.locator('.de-txt-edit [data-pa]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.bul))).toEqual(['c.', 'd.', 'e.'])
+    near(await lines(id), was[k])
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+    near(await lines(id), was[k])
+  }
+  expect(v.errors).toEqual([])
+})

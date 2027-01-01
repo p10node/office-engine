@@ -4,7 +4,7 @@
  * comments). A thread is a root comment and its replies (`parent`).
  *
  * Where a thread points: DOCX — the text marked with its id (`cm` on runs, it moves with the text); XLSX — a cell;
- * PPTX — a point on a slide.
+ * PPTX — a point on a slide, or beside the corner of one of its shapes, with which it moves.
  */
 
 import { hash128 } from './hash'
@@ -18,8 +18,18 @@ export interface CommentUser {
 
 export type CommentMention = CommentUser
 
-/** XLSX: a cell of the sheet stored at part `sheet`; PPTX: a point (slide px, 96 per inch) on the slide stored at part `slide` */
-export type CommentAnchor = { sheet: string; r: number; c: number } | { slide: string; x: number; y: number }
+/**
+ * XLSX: a cell of the sheet stored at part `sheet`; PPTX: a point (slide px, 96 per inch) on the slide stored at part
+ * `slide`. `on`: the shape (its id) the thread goes with, and how far from the top left corner of that it points: `x`
+ * and `y` are then where that is now, and setting them alone moves nothing
+ */
+export type CommentAnchor = { sheet: string; r: number; c: number } | { slide: string; x: number; y: number; on?: ShapePoint }
+
+export interface ShapePoint {
+  shape: number
+  x: number
+  y: number
+}
 
 export interface DocComment {
   /**
@@ -200,7 +210,11 @@ export function checkedComment(c: unknown): DocComment | null {
   if (at && typeof at === 'object') {
     const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
     if (typeof at.sheet === 'string' && n(at.r) && n(at.c)) out.at = { sheet: at.sheet, r: Math.max(0, Math.floor(at.r as number)), c: Math.max(0, Math.floor(at.c as number)) }
-    else if (typeof at.slide === 'string' && n(at.x) && n(at.y)) out.at = { slide: at.slide, x: at.x as number, y: at.y as number }
+    else if (typeof at.slide === 'string' && n(at.x) && n(at.y)) {
+      out.at = { slide: at.slide, x: at.x as number, y: at.y as number }
+      const on = at.on as Record<string, unknown> | null | undefined
+      if (on && typeof on === 'object' && Number.isInteger(on.shape) && (on.shape as number) > 0 && [on.x, on.y].every((v) => n(v) && Math.abs(v as number) < 1e5)) out.at.on = { shape: on.shape as number, x: on.x as number, y: on.y as number }
+    }
   }
   return out
 }
@@ -262,6 +276,11 @@ export class CommentStore<Orig = unknown> {
 
   get(id: string): DocComment | undefined {
     return this.map.get(id)
+  }
+
+  /** `c` as a view is told it: with what is not kept but follows from the document as it is now */
+  said(c: DocComment): DocComment {
+    return c
   }
 
   /** sets (null: deletes) comment `id`; returns what it was */

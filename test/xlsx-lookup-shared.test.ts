@@ -176,14 +176,14 @@ describe('lookups and conditions over a range many formulas read', () => {
     expect(await o.shown(0, 39, 32)).toBe('7')
   })
 
-  test('a number that is not finite equals every other, as when the range is read for each formula', async () => {
+  test('a number that is not finite is above every other, as when the range is read for each formula', async () => {
     const cell = (i: number) => `<c r="A${i + 1}"><v>${i ? i + 4 : '1e999'}</v></c>`
     const found = (i: number) =>
       i < 3 ? `<c r="C${i + 1}"><f>MATCH(1,$A$1:$A$40,1)+0*$D$1</f></c><c r="E${i + 1}"><f>MATCH(10,$A$1:$A$40,1)+0*$D$1</f></c>` : ''
     const xml = Array.from({ length: 40 }, (_, i) => `<row r="${i + 1}">${cell(i)}${found(i)}</row>`).join('')
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: xml }] }))
     await o.set(0, 'D1', '1')
-    for (const r of [0, 1, 2]) expect([await o.shown(0, r, 2), await o.shown(0, r, 4)]).toEqual(['1', '7'])
+    for (const r of [0, 1, 2]) expect([await o.shown(0, r, 2), await o.shown(0, r, 4)]).toEqual(['#N/A', '7'])
   })
 
   test('the list of a cell whose source is a formula follows what the formula reads', async () => {

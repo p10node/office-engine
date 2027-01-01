@@ -9,14 +9,14 @@ export const rep = (v: string | undefined) => {
   return Number.isFinite(n) && n > 0 ? n : 1
 }
 
-/** day count of an ISO date (and time) since `base` (ms); undefined when not one */
+/** day count of an ISO date (and time) since `base` (ms): the day and the part of it, as a date typed is; undefined when not one */
 export function serial(v: string | undefined, base: number): number | undefined {
   const m = /^(-?\d{1,6})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:[.,](\d+))?)?)?/.exec(v ?? '')
   if (!m) return undefined
-  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0), m[7] ? Math.round(Number(`0.${m[7]}`) * 1000) : 0)
-  if (!Number.isFinite(ms)) return undefined
-  const d = (ms - base) / 86_400_000
-  return Math.round(d * 1e10) / 1e10
+  const day = Date.UTC(+m[1], +m[2] - 1, +m[3])
+  if (!Number.isFinite(day)) return undefined
+  const ms = (+(m[4] ?? 0) * 3600 + +(m[5] ?? 0) * 60 + +(m[6] ?? 0)) * 1000 + (m[7] ? Math.round(Number(`0.${m[7]}`) * 1000) : 0)
+  return (day - base) / 86_400_000 + ms / 86_400_000
 }
 
 /** an ISO 8601 duration ("PT13H45M00S", "-P1DT2H") in days */
@@ -24,7 +24,7 @@ export function duration(v: string | undefined): number | undefined {
   const m = /^\s*(-)?P(?:(\d+(?:[.,]\d+)?)D)?(?:T(?:(\d+(?:[.,]\d+)?)H)?(?:(\d+(?:[.,]\d+)?)M)?(?:(\d+(?:[.,]\d+)?)S)?)?\s*$/.exec(v ?? '')
   if (!m) return undefined
   const n = (s: string | undefined) => (s ? Number(s.replace(',', '.')) : 0)
-  const d = n(m[2]) + n(m[3]) / 24 + n(m[4]) / 1440 + n(m[5]) / 86400
+  const d = n(m[2]) + (n(m[3]) * 3600 + n(m[4]) * 60 + n(m[5])) / 86400
   return Number.isFinite(d) ? (m[1] ? -d : d) : undefined
 }
 
