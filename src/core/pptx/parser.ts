@@ -48,7 +48,7 @@ interface GenPara {
 
 const RPR_KIDS = ['ln', 'noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill', 'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn', 'uFillTx', 'uFill', 'latin', 'ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst']
 const FILLS = new Set(['noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill'])
-const ALGN_OUT: Record<string, string> = dict({ left: 'l', center: 'ctr', right: 'r', justify: 'just' })
+const ALGN_OUT: Record<string, string> = dict({ left: 'l', center: 'ctr', right: 'r', justify: 'just', dist: 'dist' })
 
 function findShape(nodes: RChild[], sid: number): RNode | undefined {
   let found: RNode | undefined
@@ -325,7 +325,7 @@ interface Layout extends Part {
   clrMap: Record<string, string>
 }
 
-const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify', justLow: 'justify' })
+const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'dist', thaiDist: 'justify', justLow: 'justify' })
 const DASH: Record<string, string> = dict({
   dash: '4 3', sysDash: '3 1', dot: '1 3', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',

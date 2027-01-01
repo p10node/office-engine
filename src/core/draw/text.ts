@@ -62,8 +62,8 @@ export interface ParaSpec {
    * and tab stops are measured from it (`align` stays a side of the box)
    */
   rtl?: boolean
-  /** justified: the last line too (Excel's "Distributed") */
-  distribute?: boolean
+  /** justified: the last line too (Excel's "Distributed"); `letters`: with the space between all letters, not only between words (PowerPoint's) */
+  distribute?: boolean | 'letters'
   /** px: the left margin of every line, optional right margin, and how far the first line starts from it (negative: a hanging indent) */
   marL: number
   marR?: number
@@ -390,8 +390,11 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       const extra = Math.max(0, room - line.width)
       const free = opts.spill ? room - line.width : extra
       // justified: the room left goes to the spaces between words (not to those that end the line)
-      const just = { stretch: 0, spaces: 0 }
-      if (p.align === 'justify' && (!line.last || p.distribute)) {
+      const just: Stretch = { stretch: 0, spaces: 0 }
+      if (p.align === 'justify' && p.distribute === 'letters') {
+        const { gaps, n } = letterGaps(runs, line)
+        if (n) (just.stretch = extra / n), (just.gaps = gaps)
+      } else if (p.align === 'justify' && (!line.last || p.distribute)) {
         let pending = 0
         forEach(runs, line, (r, a, b) => {
           for (let i = a; i < b; i++) {
@@ -403,7 +406,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       }
       // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
       // one or one without a space between words, begins there)
-      let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
+      let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && p.distribute !== true) ? free : 0)
       // The bullet goes with its line, at the start of its room. `along`: how far that is from where the paragraph begins
       const along = (place?.at ?? 0) + free * (p.align === 'center' ? 0.5 : p.align === (rtl ? 'left' : 'right') ? 1 : 0)
       const markX = rtl ? width - along - markW : along
@@ -430,6 +433,44 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     y += p.after
   }
   return { items, height: y, width: widest, lines: laidLines }
+}
+
+/** the room a justified line has left: `stretch` px for each of its `spaces`, or at each of the `gaps` between its letters */
+interface Stretch {
+  stretch: number
+  spaces: number
+  gaps?: Map<Measured, Set<number>>
+}
+
+/** letters that are written joined: nothing goes between two of them */
+const JOINED = /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Mongolian}\p{Script=Nko}]/u
+const letters = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined
+
+/**
+ * The letters of a line that have a gap at their right: all but the last one (the spaces that end the line are not of
+ * it). In right-to-left text all but the first, which is the one at the right.
+ */
+function letterGaps(runs: Measured[], line: Line): { gaps: Map<Measured, Set<number>>; n: number } {
+  const all: { r: Measured; at: number; text: string }[] = []
+  forEach(runs, line, (r, a, b) => {
+    const text = r.text.slice(a, b)
+    if (letters) for (const s of letters.segment(text)) all.push({ r, at: a + s.index, text: s.segment })
+    else for (let i = a; i < b; i++) all.push({ r, at: i, text: r.text[i] })
+  })
+  while (all.length && isSpace(all[all.length - 1].text)) all.pop()
+  // (a tab goes to its place: the room is that of what comes after the last one)
+  const from = all.map((l) => l.text).lastIndexOf('\t') + 1
+  const gaps = new Map<Measured, Set<number>>()
+  let n = 0
+  for (let i = from; i < all.length - 1; i++) {
+    const [one, next] = [all[i], all[i + 1]]
+    if (JOINED.test(one.text) && JOINED.test(next.text)) continue
+    // (a letter with its accents: after the last of them, where it is drawn from the left)
+    const [r, at] = (one.r.lvl ?? 0) & 1 ? [next.r, next.at] : [one.r, one.at + one.text.length - 1]
+    gaps.set(r, (gaps.get(r) ?? new Set<number>()).add(at))
+    n++
+  }
+  return { gaps, n }
 }
 
 /** where in each part of a line the spaces that end the line begin */
@@ -596,7 +637,7 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
 }
 
 /** draws `r.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
-function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: { stretch: number; spaces: number }): number {
+function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: Stretch): number {
   const st = r.style
   const mark = items.length
   const y = baseline - r.rise
@@ -629,11 +670,14 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     const dy: number[] = []
     let px = x
     let stretched = false
-    for (const i of indices) {
+    const gaps = just.gaps?.get(r)
+    for (const [k, i] of indices.entries()) {
       const c = p.clusters[i]
       const ch = r.text[c]
       let adv = ch === '\t' ? r.adv[c] : p.advances[i]
       if (just.spaces > 0 && ch === ' ') (adv += just.stretch), just.spaces--, (stretched = true)
+      // (letters drawn as one, or one drawn as several: their gaps are after the last of it)
+      if (gaps && p.clusters[indices[k + 1]] !== c) for (let j = c; j < to && (j === c || !r.starts[j]); j++) if (gaps.has(j)) (adv += just.stretch), (stretched = true)
       x += adv
       if (ch === '\t') {
         // a tab moves the pen and draws nothing (its glyph would be a box, or a question mark)

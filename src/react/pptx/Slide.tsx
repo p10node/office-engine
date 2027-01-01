@@ -1,4 +1,4 @@
-import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint, LUMA } from '../../core/color'
 import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
@@ -332,12 +332,67 @@ const bulletStyle = (b: Bullet, room: number): CSSProperties => ({
   ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}),
 })
 
+let pen: CanvasRenderingContext2D | null | undefined
+
+/** px: how far text of a font and a size (points) reaches above and below its line, and how wide it is */
+function measured(text: string, sz: number, font?: string, look: Pick<Bullet, 'b' | 'i' | 'spc'> = {}) {
+  const px = (sz * 4) / 3
+  pen ??= typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+  if (pen) pen.font = `${look.i ? 'italic ' : ''}${look.b ? '700 ' : ''}${px}px ${font ?? 'sans-serif'}`
+  const m = pen?.measureText(text)
+  return { up: m?.fontBoundingBoxAscent ?? 0.905 * px, down: m?.fontBoundingBoxDescent ?? 0.212 * px, w: (m?.width ?? 0.55 * px * text.length) + ((look.spc ?? 0) * 4 * [...text].length) / 3 }
+}
+
+/** the mark of a distributed paragraph, see `apart`; px */
+interface Apart {
+  /** the room before the text of the first line */
+  room: number
+  /** from the top of the first text with letters, run `k`, to where the mark's line is */
+  top: number
+  k: number
+  /** how far above the baseline the middle of the mark's font is */
+  mid: number
+}
+
+/** draws anew when a font has come, `on` where something is measured in it */
+function useLateFonts(on: boolean) {
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!on) return
+    document.fonts?.addEventListener('loadingdone', again)
+    return () => document.fonts?.removeEventListener('loadingdone', again)
+  }, [on])
+}
+
+/**
+ * The mark of a distributed paragraph (`dist`): a browser counts one that stands in the line as a letter of it, and puts a
+ * gap behind it. So the line has an empty place, and the mark is laid over that. The place is on the line's baseline, not
+ * as high as a large mark is: no line is higher for it.
+ */
+function apart(p: TPara, b: Bullet, least: number, vert: boolean): Apart {
+  const em = (b.sz * 4) / 3
+  const mark = measured(b.text, b.sz, b.font, b)
+  // (behind its room, or behind a mark that is wider: see `markPlace`)
+  const room = Math.max(least, b.img ? 0.7 * em : mark.w)
+  const k = p.runs.findIndex((r) => r.text || r.br || r.fld)
+  const r = p.runs[k]
+  // (vertical text has its baseline in the middle, text turned to the left has that of a line)
+  const mid = vert ? 0 : (mark.up - mark.down) / 2
+  if (!r) return { room, top: 0, k, mid }
+  const text = measured('', r.baseline ? r.sz * 0.65 : r.sz, runStyle(r).fontFamily)
+  // (raised and lowered text: by these parts of the paragraph's size, as browsers do it)
+  const small = Math.min(...p.runs.filter((x) => (x.br || x.text || x.fld) && !x.baseline).map((x) => x.sz))
+  const shift = r.baseline ? (((Number.isFinite(small) ? small : p.endSz) * 4) / 3) * (r.baseline > 0 ? 1 / 3 : -1 / 5) : 0
+  const top = vert ? (text.up + text.down) / 2 - (b.img ? 0.35 * em : 0) : text.up - (b.img ? 0.7 * em : mid)
+  return { room, top: top + shift, k, mid }
+}
+
 /**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
  * an element before the text takes the caret (Home, a click on it, ← at the start), and what is typed there reaches
  * nothing; a copy takes its character along.
  */
-function EditPara({ bullet, room = 0, client, live = false, style, ...rest }: { bullet?: Bullet; room?: number; client?: DocumentClient; live?: boolean; style: CSSProperties; children: ReactNode; 'data-pa'?: string; 'data-tabs'?: string }) {
+function EditPara({ bullet, apart, room = 0, client, live = false, style, ...rest }: { bullet?: Bullet; apart?: Apart; room?: number; client?: DocumentClient; live?: boolean; style: CSSProperties; children: ReactNode; 'data-pa'?: string; 'data-tabs'?: string }) {
   const picture = bullet?.img
   const url = useMediaUrl(client!, client ? picture : undefined, live)
   const shown = picture && url && url !== 'unsupported' ? url : undefined
@@ -345,10 +400,11 @@ function EditPara({ bullet, room = 0, client, live = false, style, ...rest }: { 
   if (bullet) {
     const look = bulletStyle(bullet, room)
     Object.assign(vars, { '--bul-w': room ? `${room}px` : undefined, '--bul-b': look.fontWeight, '--bul-i': look.fontStyle, '--bul-spc': look.letterSpacing, '--bul-line': look.borderBlockEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
+    if (apart) Object.assign(vars, { '--bul-room': `${apart.room}px`, '--bul-top': `${apart.top}px`, '--bul-text': JSON.stringify(bullet.text) })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)
-  return <div {...rest} style={{ ...style, ...vars } as CSSProperties} data-bul={bullet ? (shown ? '' : bullet.text) : undefined} data-bul-img={shown ? '' : undefined} />
+  return <div {...rest} style={{ ...style, ...vars } as CSSProperties} data-bul={bullet ? (shown ? '' : bullet.text) : undefined} data-bul-img={shown ? '' : undefined} data-bul-apart={apart ? '' : undefined} />
 }
 
 /** the text of each box of a slide that is shown, not edited: what a copy of it is read from (see viewCopy.ts) */
@@ -361,6 +417,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   const str = useStrings()
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
+  useLateFonts(text.paras.some((p) => p.bullet && p.algn === 'dist'))
   const [l, t, r, b] = text.ins.map((v, i) => v + (frame?.[i] ?? 0))
   const style: CSSProperties = {
     // (from the lines of the grid, not from inside the borders: these take no room of a cell in PowerPoint)
@@ -404,7 +461,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         const bullet = p.runs.some((r) => r.fld || r.br || r.text) ? p.bullet : undefined
         const place = markPlace(p)
         const ps: CSSProperties = {
-          textAlign: p.algn,
+          ...(p.algn === 'dist' ? { textAlign: 'justify', textAlignLast: 'justify', textJustify: 'inter-character' } : { textAlign: p.algn }),
           // (`marL` is from the side the paragraph begins at)
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
@@ -429,6 +486,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         const least = p.runs.reduce<TRun | undefined>((m, x) => ((x.br || x.text || x.fld) && !x.baseline && !(m && m.sz <= x.sz) ? x : m), undefined)
         ps.fontSize = `${least?.sz ?? p.endSz}pt`
         if (least) ps.fontFamily = runStyle(least).fontFamily
+        const over = bullet && p.algn === 'dist' ? apart(p, bullet, place.room, !!text.vert && text.vert !== 'vert270') : undefined
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
           const at = o
@@ -437,14 +495,15 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           if (none && !edit) return null
           o += r.fld ? 1 : r.br ? 1 : r.text.length
           if (edit) {
+            const first = k === over?.k ? '' : undefined
             if (r.fld)
               return (
-                <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
+                <span key={k} data-o={at} data-bul-at={first} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
                   {runContent(r, laid, alone)}
                 </span>
               )
             return (
-              <span key={k} data-o={at} style={none ? { ...runStyle(r), lineHeight: 0, verticalAlign: 'middle' } : runStyle(r)}>
+              <span key={k} data-o={at} data-bul-at={first} style={none ? { ...runStyle(r), lineHeight: 0, verticalAlign: 'middle' } : runStyle(r)}>
                 {r.br ? '\n' : runContent(r, laid, alone)}
               </span>
             )
@@ -476,12 +535,13 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         // `endsInBreak` in docx/render.tsx)
         const end = [...p.runs].reverse().find((r) => r.fld || r.br || r.text)
         const broken = !!end && !end.fld && (end.br || end.text.endsWith('\n'))
+        const mark = bullet && (bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text)
         const Para = edit ? EditPara : 'div'
         return (
-          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, room: place.room, client, live } : {})}>
+          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, apart: over, room: place.room, client, live } : {})}>
             {bullet && !edit && (
-              <span className="de-bul" style={bulletStyle(bullet, place.room)}>
-                {bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text}
+              <span className="de-bul" style={over ? { ...bulletStyle(bullet, 0), display: 'inline', position: 'relative', borderBlockEnd: undefined, verticalAlign: `${-over.mid}px`, paddingInline: `${over.room}px 0` } : bulletStyle(bullet, place.room)}>
+                {over ? <span style={{ ...bulletStyle(bullet, over.room), fontSize: undefined, position: 'absolute', textAlignLast: 'start', insetInlineStart: 0, ...(bullet.img ? { insetBlockStart: -over.mid, lineHeight: 'normal' } : { insetBlockStart: `calc(50% - ${over.mid}px)`, lineHeight: 0 }) }}>{mark}</span> : mark}
               </span>
             )}
             {nodes}

@@ -1041,7 +1041,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
         p.self = false
       }
       const lvl = by ? Math.max(0, Math.min(8, (Number(getAttr(pPr, 'lvl')) || 0) + by)) : undefined
-      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A)
+      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify', 'dist'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A)
     })
   }
   const visit = (n: RNode, sid: number | undefined) => {

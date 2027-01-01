@@ -721,7 +721,7 @@ class SlideDrawer {
       // (PowerPoint's stops are counted from the text box's left, a tab without them goes to the next inch)
       tabDef: p.tabDef ?? 96,
       ...(p.tabs ? { tabs: p.tabs } : {}),
-      align: p.algn,
+      ...(p.algn === 'dist' ? { align: 'justify', distribute: 'letters' } : { align: p.algn }),
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       ...(p.marR ? { marR: p.marR } : {}),
