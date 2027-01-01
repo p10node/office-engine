@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { deleteRange, formatRange, insertText, normalize, prevBoundary, runsText, splitRuns, rebaseRuns, textDiff, type RRun } from '../src/react/edit/rich'
+import { deleteRange, formatRange, insertText, normalize, prevBoundary, runsText, splitRuns, rebaseCuts, rebaseRuns, textDiff, type RRun } from '../src/react/edit/rich'
 
 const t = (text: string, s: object = {}): RRun => ({ t: 'text', text, s })
 const img: RRun = { t: 'img' }
@@ -65,6 +65,51 @@ describe('a change next to half of an emoji', () => {
   test('undo after someone else made the text bold keeps the emoji in one run', () => {
     const r = rebaseRuns([t('a😂b', { b: true })], [t('a😂b')], [t('a😀b')])!
     expect(r.runs).toEqual([t('a', { b: true }), t('😀'), t('b', { b: true })])
+  })
+})
+
+describe('a change made again in a paragraph someone else changed tells its objects apart', () => {
+  const obj = (k: number, more: object = {}): RRun => ({ t: 'shape', src: [1, k], ...more }) as RRun
+  const [b, i, s, e] = [obj(2, { fc: 'b' }), obj(3), obj(4, { fc: 's', link: 'https://a.b' }), obj(6, { fc: 'e' })]
+  const pic = { t: 'img', target: 'word/media/1.png', src: [1, 5], w: 10, h: 10 } as RRun
+  const off = [t('See '), pic, t(' now')]
+  const on = [t('See '), b, i, s, pic, e, t(' now')]
+
+  test('the marks of a field around a picture come back, and go again', () => {
+    const before = (runs: RRun[]) => [t('ZSee '), ...runs.slice(1)]
+    const after = (runs: RRun[]) => [...runs.slice(0, -1), t(' nowZ')]
+    for (const [typed, at] of [[before, 5], [after, 4]] as const) {
+      const back = rebaseRuns(typed(off), off, on)!
+      expect(back).toEqual({ runs: typed(on), at: at + 5 })
+      expect(rebaseRuns(back.runs, on, off)).toEqual({ runs: typed(off), at: at + 1 })
+    }
+  })
+  test('a picture someone made larger is the same one, one put in its place is not', () => {
+    const large = { ...pic, w: 20, h: 20, cm: ['1'] } as RRun
+    // (it comes back as it was with the field)
+    expect(rebaseRuns([t('See '), large, t(' now')], off, on)!.runs).toEqual(on)
+    expect(rebaseRuns([t('See '), { ...pic, target: 'word/media/2.png' } as RRun, t(' now')], off, on)).toBeNull()
+    // and a change of the picture itself is a change
+    const other = [t('See '), { ...pic, target: 'word/media/2.png' } as RRun, t(' now')]
+    expect(rebaseRuns([...other, t('Z')], other, off)!.runs).toEqual([...off.slice(0, -1), t(' nowZ')])
+  })
+  test('objects that come from no run of the file are told apart by what they show', () => {
+    const put = (target: string) => ({ t: 'img', target }) as RRun
+    const [x, y] = [put('word/media/x.png'), put('word/media/y.png')]
+    expect(rebaseRuns([t('a'), x, y, t('bZ')], [t('a'), x, y, t('b')], [t('a'), y, t('b')])!.runs).toEqual([t('a'), y, t('bZ')])
+    expect(rebaseRuns([t('a'), y, t('bZ')], [t('a'), y, t('b')], [t('a'), x, y, t('b')])!.runs).toEqual([t('a'), x, y, t('bZ')])
+  })
+  test('a change in several places: an object in place of another is one of them', () => {
+    const [from, to] = [[t('one '), obj(2), t(' two')], [t('ONE '), obj(3), t(' two')]]
+    const r = rebaseCuts([...from, t('Z')], from, to, [[0, 3, 3], [4, 1, 1]])!
+    expect(r.runs).toEqual([t('ONE '), obj(3), t(' twoZ')])
+    expect(r.cuts).toEqual([[0, 3, 3], [4, 1, 1]])
+  })
+  test('letters of the private use area are text; more objects than it has characters are no error', () => {
+    const symbols = '\uE000\uE001\uE002'
+    expect(rebaseRuns([t(symbols), pic, t('bZ')], [t(symbols), pic, t('b')], [t(symbols), b, pic, t('b')])!.runs).toEqual([t(symbols), b, pic, t('bZ')])
+    const many = Array.from({ length: 7000 }, (_, k) => obj(10 + k))
+    expect(rebaseRuns([t('Za'), ...many, t('b')], [t('a'), ...many, t('b')], [t('a'), ...many, t('c')])!.runs).toEqual([t('Za'), ...many, t('c')])
   })
 })
 
