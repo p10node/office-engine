@@ -480,8 +480,11 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: AGGREGATE 14 to 19 give a result for each rank of an array (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with
+ *   them: a copy of before has the first one alone. A formula with IFERROR or IFNA around a constant list is saved as one
+ *   that works on arrays
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
