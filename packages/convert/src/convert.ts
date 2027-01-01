@@ -3,7 +3,8 @@
  * document is read and writes the format asked for. No DOM, no worker: Bun and Node run it as it is.
  */
 import type { CoreProps } from '../../../src/core/coreprops'
-import type { Block } from '../../../src/core/docx/types'
+import { noteNumbers } from '../../../src/core/docx/note-numbers'
+import type { Block, DocxMeta } from '../../../src/core/docx/types'
 import type { SlideModel } from '../../../src/core/pptx/types'
 import type { SheetProgress } from '../../../src/core/xlsx/types'
 import { Engine } from '../../../src/core/worker/engine'
@@ -18,7 +19,9 @@ import { BlobSource } from '../../../src/core/source'
 import { isVisioZip } from '../../../src/core/visio'
 import { isIworkZip } from '../../../src/core/iwork'
 import type { Events, OpenResult } from '../../../src/core/worker/protocol'
-import { docxToHtml, docxToMarkdown, docxToText, pictureData, slidesToText } from '../../../src/react/file/text'
+import { viewSections } from '../../../src/react/docx/paginate'
+import type { Notes } from '../../../src/react/docx/walk'
+import { docxToHtml, docxToMarkdown, docxToText, pictureData, slidesToText, withNumbers, type Around } from '../../../src/react/file/text'
 import { readFontFile, systemFonts, type FontFile } from './fonts'
 
 /** the formats a file is converted to: an Office file, or the text of the document */
@@ -287,12 +290,11 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
     }
     if (info.kind === 'docx') {
       // the blocks come as events while the body is read; `docx.start` resolves once it is read whole
-      const blocks: Block[] = []
+      let blocks: Block[] = []
       let failed: string | undefined
-      let lang: string | undefined
-      let back: string | undefined
+      let meta = null as DocxMeta | null
       listeners.add((event, data) => {
-        if (event === 'docx:meta') ({ lang, back } = data as Events['docx:meta'])
+        if (event === 'docx:meta') meta = data as DocxMeta
         if (event === 'docx:blocks') blocks.push(...(data as Block[]))
         else if (event === 'docx:done') failed = (data as Events['docx:done']).error
       })
@@ -308,11 +310,24 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
           // (pages the document does not have: the request's, not the file's)
           throw e instanceof RangeError ? new ConvertError(e.message, 'unsupported') : e
         })) as Blob
-      } else if (to === 'txt') out = docxToText(blocks)
-      else {
-        const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>)
-        const props = (await call('props')) as CoreProps
-        out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: props.title ?? baseName(name), images, lang: (info.imported || info.from ? undefined : lang) ?? props.lang, back })
+      } else {
+        // with its headers, footers and notes, as the viewer's downloads (a file built from a plain one is its body, but
+        // for the footnotes of a Markdown file)
+        let around: Around | undefined
+        if (!info.imported || info.imported === 'markdown') {
+          const notes = (await call('docx.notes').catch((e: Error): Notes => {
+            warnings.push(`The footnotes and endnotes could not be read: ${e.message}`)
+            return { foot: new Map(), end: new Map() }
+          })) as Notes
+          // (there are no pages here: numbers that start again on each go on)
+          ;[blocks, around] = withNumbers(blocks, { meta, notes }, noteNumbers(blocks, viewSections(blocks, meta), meta?.notePr))
+        }
+        if (to === 'txt') out = docxToText(blocks, around)
+        else {
+          const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>, around)
+          const props = (await call('props')) as CoreProps
+          out = to === 'md' ? docxToMarkdown(blocks, images, { around }) : docxToHtml(blocks, { title: props.title ?? baseName(name), images, lang: (info.imported || info.from ? undefined : meta?.lang) ?? props.lang, back: meta?.back, around })
+        }
       }
     } else if (info.kind === 'xlsx') {
       if (to === 'xlsx') out = (await call('save')) as Blob

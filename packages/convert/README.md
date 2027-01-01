@@ -64,6 +64,8 @@ A password-protected .docx, .xlsx, .pptx, .doc, .xls or .ppt is converted when i
 
 The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8. A CSV converted to CSV (or a TSV to TSV) keeps its own form: separator, decimal mark, quotes, line breaks, encoding.
 
+A document written as text, Markdown or HTML has its headers before the text and its footers after it, each text once and without page numbers, then its footnotes and endnotes: in text under a rule by their marks (`[1]`, `[i]`), in Markdown as `[^1]` and `[^e1]`, in HTML as a list with links from each reference and back. Notes have the numbers the document sets; only footnotes that start again on each page are counted through, as there are no pages.
+
 ## HTTP service
 
 ```sh

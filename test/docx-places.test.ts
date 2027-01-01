@@ -1,8 +1,8 @@
 /** Text outside the body's own paragraphs: found by the walker, and its comments listed (#286, #351) */
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import type { Block, DocxMeta, Inline, Paragraph } from '../src/core/docx/types'
 import { runsText, type RRun } from '../src/react/edit/rich'
-import { docxBodyHtml, docxToMarkdown, docxToText, type Around } from '../src/react/file/text'
+import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, type Around } from '../src/react/file/text'
 import { eachParagraph, headerFooters, noteStories, type Notes, type Story } from '../src/react/docx/walk'
 import { COMMENTED, placesDocx } from './docx-places-builder'
 import { closeAll, open, zipOf } from './odt-check'
@@ -186,4 +186,54 @@ test('Markdown: a note with a mark of its own is a numbered reference, without t
   expect(docxToMarkdown(symbol, undefined, { around: feet('1') })).toBe('crossed[^1] on\n\n[^1]: Note 1.\n')
   // plain text keeps the document's mark
   expect(docxToText(blocks, feet('1'))).toStartWith('starred* and on\n')
+})
+
+describe('the notes of a web page', () => {
+  const page = (blocks: Block[], around: Around) => /<body>\n(.*)\n<\/body>/s.exec(docxToHtml(blocks, { around }))![1]
+  const listed = (id: string, mark: string, text: string, more = '') => `<div class="note" id="note-${id}"${more}><a href="#noteref-${id}">${mark} ↩</a><div>\n${text}\n</div></div>`
+
+  test('a note called twice leads back to the first place; one called in a block of code is called after it', () => {
+    const blocks: Block[] = [para1(word('one'), noteRef('1')), { ...para1(word('let a'), noteRef('7', { text: '2' })), code: 'ts' }, para1(word('two'), noteRef('1'), { ...noteRef('8', { text: '3' }), tc: { k: 'del' } } as Inline)]
+    expect(page(blocks, feet('1', '7', '8'))).toBe(
+      '<p>one<a href="#note-foot-1" id="noteref-foot-1"><sup>1</sup></a></p>\n<pre><code class="language-ts">let a</code></pre>\n<p><a href="#note-foot-2" id="noteref-foot-2"><sup>2</sup></a></p>\n<p>two<a href="#note-foot-1"><sup>1</sup></a></p>\n<hr>\n' +
+        [listed('foot-1', '1', '<p>Note 1.</p>'), listed('foot-2', '2', '<p>Note 7.</p>')].join('\n'),
+    )
+    // (and a page without notes has nothing of them)
+    expect(docxToHtml([para1(word('one'))], { around: feet('1') })).toBe(docxToHtml([para1(word('one'))]))
+  })
+
+  test('a mark of its own is the link, text or symbol', () => {
+    const symbol = { t: 'ref', text: '†', s: {}, sym: { font: 'Symbol', char: 'F0B1' } } as Inline
+    const html = page([para1(word('starred'), noteRef('1', { text: '', own: '<*' }), word('<* and on')), para1(word('crossed'), noteRef('2', { text: '', own: '' }), symbol, word(' on'))], feet('1', '2'))
+    expect(html).toContain('<p>starred<a href="#note-foot-1" id="noteref-foot-1">&lt;*</a> and on</p>\n<p>crossed<a href="#note-foot-2" id="noteref-foot-2">†</a> on</p>')
+    expect(html).toContain(listed('foot-1', '&lt;*', '<p>Note 1.</p>'))
+  })
+
+  test('a bookmark keeps its id, and stays with the text it is at', () => {
+    const named = (text: string, bm: string): Paragraph => ({ ...para1(word(text)), bm: [bm] })
+    const around = feet('1')
+    around.notes.foot.set('1', [named('Note', 'in a note')])
+    const html = page([para1(word('see'), noteRef('1')), named('Note foot 1', 'note-foot-1')], around)
+    expect(html).toBe(`<p>see<a href="#note-foot-1_" id="noteref-foot-1_"><sup>1</sup></a></p>\n<p><a id="note-foot-1"></a>Note foot 1</p>\n<hr>\n${listed('foot-1_', '1', '<p><a id="in a note"></a>Note</p>')}`)
+  })
+
+  test('beside a note that runs right to left its mark is at the right', () => {
+    const around = feet('1')
+    around.notes.foot.set('1', [{ ...para1(word('הערה')), ps: { bidi: true } }])
+    expect(page([para1(noteRef('1'))], around)).toEndWith(listed('foot-1', '1', '<p dir="rtl">הערה</p>', ' style="flex-direction:row-reverse"'))
+  })
+
+  test('a header of several sections is there once, without its page number and bookmarks', () => {
+    const field: Inline = { t: 'field', kind: 'PAGE', s: {}, result: '3' }
+    const head = (bm?: string): Block[] => [{ ...para1(word('Report 7\tPage '), field), ...(bm ? { bm: [bm] } : {}) }, para1(field)]
+    const meta = { page: { w: 612, h: 792, mt: 72, mr: 72, mb: 72, ml: 72, header: 36, footer: 36 }, sx: { hf: { header: 'b' } }, parts: new Map([['a', head('_GoBack')], ['b', head()]]) } as unknown as DocxMeta
+    const blocks: Block[] = [para1(word('one')), { t: 'sect', page: meta.page, kind: 'nextPage', sx: { hf: { header: 'a' } } }, para1(word('two'))]
+    expect(page(blocks, { ...feet(), meta })).toBe('<header>\n<p>Report 7</p>\n</header>\n<p>one</p>\n<p>two</p>')
+    // (a table for the page number alone is no empty table then)
+    const cells = (...runs: Inline[][]): Block[] => [{ t: 'tbl', grid: [1, 1], rows: [{ cells: runs.map((r) => ({ colSpan: 1, rowSpan: 1, blocks: [para1(...r)] })) }] } as unknown as Block]
+    const foot = (...runs: Inline[][]): Around => ({ ...feet(), meta: { ...meta, sx: { hf: { footer: 'c' } }, parts: new Map([['c', cells(...runs)]]) } as unknown as DocxMeta })
+    const one = [para1(word('one'))]
+    expect([page(one, foot([], [field])), docxToMarkdown(one, undefined, { around: foot([], [field]) }), docxToText(one, foot([], [field]))]).toEqual(['<p>one</p>', 'one\n', 'one\n'])
+    expect(docxToMarkdown(one, undefined, { around: foot([word('Draft')], [field]) })).toContain('| Draft |')
+  })
 })
