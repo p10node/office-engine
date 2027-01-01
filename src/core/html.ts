@@ -822,6 +822,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       // a spreadsheet, hidden text of Word. A mail shows it)
       // (Wikipedia hides the MathML and shows its picture: the formula is read, the picture is not)
       if (SKIP.has(el.tagName) || (read.away && FRAMED.has(el.tagName)) || ((file || c.paste) && child !== twice?.formula && hidden(el))) continue
+      if ((el as LElement).lone) {
+        cur = waits(cur)
+        continue
+      }
       const whole = read.special?.(el as LElement)
       if (whole) {
         out.push(...whole)
@@ -1494,6 +1498,8 @@ export interface LElement extends HElement {
   to: number
   /** a `<style>`'s text (it is not a text node: nothing of it is read as the page's) */
   css?: string
+  /** of a `<p>`: it is a `</p>` with none to end, where a browser has an empty paragraph: the line before it ends, and no more */
+  lone?: true
   /** of a form: it stands among the parts of a table, where a browser ends it at once and shows nothing of it */
   unshown?: true
   /** of the root: tags of the page are out of place, and it was read as another page before revision 165 of the operations (see `MISNESTED_REV`) */
@@ -1541,6 +1547,13 @@ const scopeOf = (tag: string, inTable: boolean): string[] =>
   tag === 'TEMPLATE' ? [] : tag === 'LI' ? (inTable ? ITEM_SCOPE : ['UL', 'OL']) : !inTable ? [] : tag === 'TABLE' || TABLE_PART.has(tag) ? TABLE_ROOT : END_SCOPE
 const END_SCOPE = ['TABLE', ...HOLDS_TEXT]
 const ITEM_SCOPE = [...END_SCOPE, 'UL', 'OL']
+
+/** the elements that begin and end a line of the page */
+const LINES = new Set([...BLOCK, 'TD', 'TH', 'HEAD', 'BODY', 'HTML', '#ROOT'])
+const endsLine = (n: LNode): boolean => n.nodeType === 1 && LINES.has((n as LElement).tagName)
+/** what leaves a `</p>` before it waiting for the text behind it: these show nothing, and more text may come to stand before a table */
+const KEEPS_LINE = new Set([...HEAD_CONTENT, 'TABLE'])
+const blank = (n: LNode): boolean => n.nodeType === 3 && !/[^ \t\r\n\f]/.test(n.textContent!)
 
 /** HTML 4 Latin-1 entities, U+00A0 to U+00FF */
 const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));?/g
@@ -1621,6 +1634,8 @@ export function parseHtml(html: string, file = false): LElement {
   let tagEnd = 0
   /** the body and the page that were closed: they stay open (`file`) */
   const closed = new Set<LElement>()
+  /** by the element it is in, a `</p>` that had none to end: it comes into the tree only where text goes on behind it */
+  const lone = new Map<LElement, LElement>()
   /** how many tables and templates are open */
   let tables = 0
   const popTo = (k: number, ended?: LElement) => {
@@ -1630,6 +1645,10 @@ export function parseHtml(html: string, file = false): LElement {
       if (closed.has(el)) continue
       el.innerEnd = tagAt
       el.to = el === ended ? tagEnd : tagAt
+      // (the text behind an element in the line goes on in that line)
+      const p = lone.get(el)
+      if (p && !endsLine(el)) lone.set(top(), Object.assign(p, { from: el.to, inner: el.to, innerEnd: el.to, to: el.to }))
+      lone.delete(el)
     }
   }
   /** where in the stack the nearest open `tags` element is; 0: there is none, or one of `until` comes first */
@@ -1662,6 +1681,15 @@ export function parseHtml(html: string, file = false): LElement {
     const [box, at] = spot(loose)
     if (at < box.childNodes.length) root.misnested = true
     const last = box.childNodes[at - 1] as LText | undefined
+    const p = lone.get(box)
+    if (p && !blank(n) && (n.nodeType === 3 || !KEEPS_LINE.has((n as LElement).tagName))) {
+      lone.delete(box)
+      if (!endsLine(n) && !endsLine((last && blank(last) ? box.childNodes[at - 2] : last) ?? box)) {
+        root.misnested = true
+        put(p, loose)
+        return put(n, loose)
+      }
+    }
     if (n.nodeType === 3 && last?.nodeType === 3) {
       last.textContent += n.textContent
       last.segs.push(...(n as LText).segs)
@@ -1772,12 +1800,21 @@ export function parseHtml(html: string, file = false): LElement {
       const scope = tagAt < foot ? scopeOf(tag, tables > 0) : []
       const k = nearest([tag], scope)
       const el = stack[k]
-      if (!k) {
+      if (tag === 'BR') {
+        // (a browser reads it as a `<br>`)
+        open(tag, '', i)
+        root.misnested = true
+      } else if (!k) {
         // (rows right in a table are in a `<tbody>` that a browser makes: its end tag ends the last one)
         const row = tag === 'TBODY' ? nearest(['TR'], TABLE_ROOT) : 0
         if (row && stack[row - 1].tagName === 'TABLE') popTo(row)
         if (row || (scope.length && nearest([tag], []))) root.misnested = true
-        ;(root.strays ??= []).push(tagAt, tagEnd)
+        if (tag !== 'P') {
+          ;(root.strays ??= []).push(tagAt, tagEnd)
+          continue
+        }
+        leaveColumns()
+        lone.set(spot(true)[0], Object.assign(element(tag, '', tagAt, tagAt), { to: tagEnd, lone: true as const }))
       } else if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
       else {
         popTo(k + 1)

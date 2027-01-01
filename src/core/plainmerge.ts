@@ -1297,10 +1297,10 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
 }
 
 /** whether markup has no text and nothing that takes a line: what is left of a paragraph may be only empty tags */
-const showsNothing = (html: string) => !html.replace(/<!--[^]*?-->|<(script|style)\b[^]*?<\/\1\s*>/gi, '').replace(/<(?!(?:br|img|input|select|textarea|button|hr|svg|math|video|audio|iframe|canvas|object|embed|table)\b)\/?[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi, '').trim()
+const showsNothing = (html: string) => !html.replace(/<!--[^]*?-->|<(script|style)\b[^]*?<\/\1\s*>/gi, '').replace(/<(?!(?:\/?br|img|input|select|textarea|button|hr|svg|math|video|audio|iframe|canvas|object|embed|table)\b)\/?[a-z](?:"[^"]*"|'[^']*'|[^'">])*>/gi, '').trim()
 
-/** a leaf that shows nothing and is a line break: a `<br>` that ends a block (in a `<pre>`, the newline before its end) */
-const isBreak = (w: Writer, l: Leaf, pre = false) => !l.t && (/^<br[\s/>]/i.test(l.raw ?? w.file.src.slice(l.s, l.e)) || (pre && /^[\r\n]+$/.test(l.raw ?? w.file.src.slice(l.s, l.e))))
+/** a leaf that shows nothing and is a line break: a `<br>` (or `</br>`, which is read as one) that ends a block (in a `<pre>`, the newline before its end) */
+const isBreak = (w: Writer, l: Leaf, pre = false) => !l.t && (/^<\/?br[\s/>]/i.test(l.raw ?? w.file.src.slice(l.s, l.e)) || (pre && /^[\r\n]+$/.test(l.raw ?? w.file.src.slice(l.s, l.e))))
 
 /** a space a browser would not show (at an end of a line, or after another) is written as a no-break one, where the text around it changed */
 function spaces(leaves: Kept[], origin: (Origin | undefined)[]) {
@@ -1943,7 +1943,7 @@ class Edits {
       // (what of it went with its text to another paragraph is written there)
       const rest = moved.has(i) || to?.size || f.atom ? [] : this.leavesOf(i).filter((l) => !l.t)
       // (the `<br>` of an empty line goes with it)
-      if (rest.some((l) => /^<(?!br[\s/>])/i.test(this.src.slice(l.s, l.e).trim()))) {
+      if (rest.some((l) => /^<(?!\/?br[\s/>])/i.test(this.src.slice(l.s, l.e).trim()))) {
         this.put(f.cs, f.ce, w.write(rest, f.ce, f))
       } else if (f.table && paras.some((g, k) => of[k] >= 0 && !g.table && within(g.el, f.el))) {
         // (its caption stays in the document: the rows go, the table and the caption stay)

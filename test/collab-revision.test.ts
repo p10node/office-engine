@@ -264,6 +264,7 @@ describe('the documents a diagram is drawn into', () => {
     ['a.html', '<p>a mermaid</p><pre class="graphviz">digraph { a -> b }</pre>', HTML_REV],
     ['a.html', '<table><td>a</td></table>', MISNESTED_REV],
     ['a.html', '<div><table><tr><td>a</div>b</td></tr></table></div>', MISNESTED_REV],
+    ['a.html', '<p>a</br>b</p>', MISNESTED_REV],
     ['a.html', '<table><thead><tr><th>a<tfoot><tr><td>b<tbody><tr><td>c</table>', HTML_REV],
     ['a.md', 'a\n\n<table>\n<td>a</td>\n</table>\n', MISNESTED_REV],
   ]

@@ -345,7 +345,7 @@ function mixedPage(): string {
 
 /** pages with tables whose tags are out of place: text between the cells, cells in no row, forms around rows, ends left out, and ends that end nothing */
 function loosePage(): string {
-  const inl = () => pick([word(), word(), `<b>${word()}</b> ${word()}`, `<i>${word()}</i></div>`, `${word()} <!--c-->`])
+  const inl = () => pick([word(), word(), `<b>${word()}</b> ${word()}`, `${word()}</br>${word()}`, `${word()}</p>${word()}`, `<i>${word()}</i></div>`, `${word()} <!--c-->`])
   const end = (tag: string) => (rnd(3) ? `</${tag}>` : '')
   const between = () => (rnd(3) ? '' : pick([word(), ` ${word()} `, `<b>${word()}</b>`, `<p>${word()}</p>`, `<font color=red>${word()}`, '</div>', '<form>', '</form>', '<!--c-->']))
   const grid = (): string => {

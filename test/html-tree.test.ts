@@ -64,14 +64,25 @@ const ENDS: [why: string, src: string, reads: string][] = [
   ['</div> in a cell of no table', '<div><td>a</div>b</td>', 'a ¶ b'],
 ]
 
+const LINES: [why: string, src: string, reads: string][] = [
+  ['</br>', 'a</br>b<br/>c', 'a\nb\nc'],
+  ['</p> with no <p>', 'a</p>b', 'a ¶ b'],
+  ['</p> behind the end of its paragraph', '<p>a<div>b</div>c</p>d', 'a ¶ b ¶ c ¶ d'],
+  ['</p> in an element of the line', '<font color="red">a</p>b</font> c</p></font>d', 'a ¶ b c ¶ d'],
+  ['</p> and a line break', 'a</p><br>b<br></p>c', 'a ¶ b ¶ c'],
+  ['</p> between the rows of a table', 'a<table></p>b<tr><td>c</td></tr></table>', 'a ¶ b ¶ [c]'],
+]
+
 const SOUND: [why: string, src: string, reads: string][] = [
   ['what may be between the rows', '<table>\n<!-- c --><style>b{}</style><script>x</script><input type=hidden name=n><template><tr><td>t</template>\n<col><tr>\n<td>a</td>\n</tr>\n</table>\n', '[a]'],
   ['the ends of cells, rows and parts left out', '<table><caption>c</caption><thead><tr><th>h<tbody><tr><td>a<td>b<tr><td>c<tfoot><tr><td>d</table>', 'c ¶ [h |  // a | b // c |  // d | ]'],
   ['a form in a cell, and one around a table', '<form><table><tr><td><form>a</form></td></tr></table></form>', '[a]'],
+  ['</p> where the line is at its end', '<p><ul><li>a</p></li><li>b</li></ul></p><p>c</p></p>d</p>', 'a ¶ b ¶ c ¶ d'],
+  ['</p> at the end of a cell', '<table><tr><td>a</p></td><td></p>b</td></tr></table>', '[a | b]'],
 ]
 
 describe('tags out of place', () => {
-  for (const [name, cases] of Object.entries({ 'a table': TABLES, 'an end tag': ENDS, 'no change': SOUND }))
+  for (const [name, cases] of Object.entries({ 'a table': TABLES, 'an end tag': ENDS, 'the end of a line': LINES, 'no change': SOUND }))
     for (const [why, src, reads] of cases)
       test(`${name}: ${why}`, async () => {
         const d = await open(src)
@@ -89,12 +100,12 @@ describe('tags out of place', () => {
     list.client.destroy()
   })
 
-  const PAGE = '<table>one<td>a</div>b</table>'
+  const PAGE = '<table>one<td>a</br>b</div></table>'
   test('in a mail, a page saved as one file, Markdown and a page a Word document holds', async () => {
-    const reads = 'one ¶ [ab]'
+    const reads = 'one ¶ [a\nb]'
     expect(await read(`From: a@b.example\nSubject: s\nContent-Type: text/html\n\n${PAGE}`, 'a.eml')).toContain(reads)
     expect(await read(`From: <Saved by X>\nMIME-Version: 1.0\nContent-Type: multipart/related; boundary="=B"; type="text/html"\n\n--=B\nContent-Type: text/html\nContent-Location: http://a.example/\n\n${PAGE}\n--=B--\n`, 'a.mht')).toBe(reads)
-    expect(await read(`# t\n\n${PAGE}\n`, 'a.md')).toBe(`t ¶ ${reads}`)
+    expect(await read(`# t\n\n${PAGE}\n\nc</br>d\n`, 'a.md')).toBe(`t ¶ ${reads} ¶ c\nd`)
     const chunk = '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="a.html"/>'
     const d = await open(await bareDocx('<w:p><w:r><w:t>x</w:t></w:r></w:p><w:altChunk r:id="rId5"/><w:p/>', { files: { 'word/a.html': `<html><body>${PAGE}</body></html>` }, rels: chunk, types: '<Override PartName="/word/a.html" ContentType="text/html"/>' }), 'a.docx')
     expect(look(d.blocks)).toContain(`x ¶ ${reads}`)
@@ -135,7 +146,7 @@ async function edited(src: string, pa: string, o: number, act: Act): Promise<str
 
 describe('a page with tags out of place, saved', () => {
   test('keeps every byte where nothing is edited', async () => {
-    for (const [, src] of [...TABLES, ...ENDS, ...SOUND]) {
+    for (const [, src] of [...TABLES, ...ENDS, ...LINES, ...SOUND]) {
       const d = await open(src)
       const { text, lost } = await saveHtml(src, d.blocks, (t) => docxBodyHtml([t]), new Map(), (t) => d.client.call('text.reread', t, 'a.html') as Promise<any>)
       expect([text, lost]).toEqual([src, []])
@@ -188,5 +199,11 @@ describe('a page with tags out of place, saved', () => {
     expect(await edited(page('<tr><td><p>b</p></td></tr>'), '0.0.0.1', 0, type('Z'))).toBe(page('<tr><td>Z<p>b</p></td></tr>'))
     expect(await edited(page('<tr><td></td><td><p>b</p></td></tr>'), '0.0.0.1', 0, type('Z'))).toBe(page('<tr><td></td><td>Z<p>b</p></td></tr>'))
     expect(await edited(page('<tr><td>b</td></tr><tr><td>c</td></tr>'), '0.0.0.1', 1, (e, sel) => opEnter(e, sel))).toBe(page('<tr><td>b<p><br></p></td></tr><tr><td>c</td></tr>'))
+  })
+
+  test('a line that </br> or </p> ends is joined, parted and typed on', async () => {
+    expect(await edited('<div>a</br>b</div>', '0', 3, type('Z'))).toBe('<div>a</br>bZ</div>')
+    expect(await edited('<div>a</p>b</div>', '1', 0, type('Z'))).toBe('<div>a</p>Zb</div>')
+    expect(await edited('<div>a</p>bc</div>', '1', 1, (e, sel) => opEnter(e, sel))).toContain('a</p>')
   })
 })
