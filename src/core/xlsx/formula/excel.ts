@@ -7,7 +7,7 @@ import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
 import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
-import { colIndex, isR1C1, quotePrefix, THIS_BOOK } from './refs'
+import { colIndex, isR1C1, ofAnotherBook, quotePrefix, THIS_BOOK } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_CHARS } from '../types'
@@ -577,6 +577,19 @@ export function excelFault(f: string, book: Book = {}): ExcelFault | undefined {
 }
 
 // ---------------------------------------------------------------- the way out
+
+/**
+ * Whether a formula gives cells of another workbook to an argument that has to be cells (`COUNTIF([1]Prices!A:A,"Nut")`):
+ * Excel computes it while that workbook is open, and is at #VALUE! while it is not. (What else reads them goes by the
+ * values the file keeps.)
+ */
+export function readsClosedBook(f: string): boolean {
+  const r = /\[\d+\]/.test(f) ? read(f) : undefined
+  return !!r?.toks.some((t, i) => {
+    const cells = t.t === 'func' ? RANGE_ARGS[t.v] : undefined
+    return cells && argsOf(r.toks, r.close, i)?.some(([from, to], a) => cells(a) && r.toks.slice(from, to).some((x) => ofAnotherBook(x.t === 'ref' ? x.ref.sheet : x.t === 'name' ? x.sheet : undefined)))
+  })
+}
 
 /** "-5:00", "+7:00" with a sign: an offset or a time, never meant as rows */
 export const SIGNED_TIME = /^[+-]\s*\d{1,4}:[0-5]\d(?::[0-5]\d(?:\.\d+)?)?$/

@@ -21,6 +21,7 @@ import { addDocProps } from '../props'
 import { filterOf } from './ods-filter'
 import { fallbackFormat } from './ods-format'
 import { excelFormula, excelRef, isBlock, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
+import { isKept, type KeptCells, LinkedFiles } from './ods-linked'
 import { pageSetup, viewSettings } from './ods-page'
 import { CellFormats, type Under } from './ods-styles'
 import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName, spanOf } from './ods-values'
@@ -29,6 +30,8 @@ const MAX_ROWS = 1_048_576
 const MAX_COLS = 16_384
 /** cells written in all: a guard against a small file repeating cells millions of times */
 const MAX_CELLS = 3_000_000
+/** cells of a sheet of another file, past which the formulas that read it hold their values alone */
+const MAX_KEPT = 500_000
 /** empty but formatted rows kept below the last row with content */
 const TRAIL_ROWS = 1000
 /** a row's last run of empty cells longer than this pads it to the end */
@@ -172,6 +175,9 @@ class OdsConverter {
   /** the named ranges, in lower case, and whether each is of several rows and columns (wherever it is defined) */
   private blocks = new Map<string, boolean>()
   private block = (name: string) => this.blocks.get(name.toLowerCase()) ?? false
+  /** the sheets, and what the file keeps of those of other files */
+  private tables: ONode[]
+  private linked: LinkedFiles
 
   constructor(
     private pkg: OdfPackage,
@@ -179,6 +185,9 @@ class OdsConverter {
   ) {
     this.fmts = new CellFormats(pkg.styles)
     this.view = viewSettings(pkg.settings)
+    const all = children(body, 'table:table')
+    this.tables = all.filter((t) => !isKept(t))
+    this.linked = new LinkedFiles(pkg, all.filter(isKept), (t) => this.keptCells(t))
     const nd = child(child(body, 'table:calculation-settings'), 'table:null-date')?.attrs['table:date-value']
     if (nd && nd.startsWith('1904-01-01')) {
       this.date1904 = true
@@ -286,28 +295,51 @@ class OdsConverter {
 
   /** a formula in Excel syntax, or undefined when it has none Excel would read (the cell keeps its value) */
   private formula(src: string): string | undefined {
-    const f = excelFormula(src, this.sheetOf, this.block)
-    if (!f || f.length > 8192) return undefined
-    const parses = (x: string) => {
-      try {
-        parseFormula(x)
-        return true
-      } catch {
-        return false
+    return this.linked.reading((other) => {
+      const f = excelFormula(src, this.sheetOf, this.block, other)
+      if (!f || f.length > 8192) return undefined
+      const parses = (x: string) => {
+        try {
+          parseFormula(x)
+          return true
+        } catch {
+          return false
+        }
       }
-    }
-    // the workbook's parser has no intersection operator (a space): Excel has
-    return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
+      // the workbook's parser has no intersection operator (a space): Excel has
+      return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
+    })
   }
 
-  private value(k: ONode): Val {
-    const out = this.read(k)
+  /** `own`: a cell of this workbook; one of another file is its value alone, and its text none of the strings */
+  private value(k: ONode, own = true): Val {
+    const out = this.read(k, own)
     if (out.f !== undefined) out.fx = escText(xText(out.f))
     if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(xText(out.v))
     return out
   }
 
-  private read(k: ONode): Val {
+  /** the cells that a table keeps of a sheet of another file */
+  private keptCells(table: ONode): KeptCells | undefined {
+    const out: KeptCells = new Map()
+    let room = MAX_KEPT
+    for (const rec of this.rows(table).recs) {
+      const held = rec.runs.filter((x) => x.content).map((run) => ({ run, val: this.value(run.node, false) }))
+      for (let r = rec.start; held.length && r < rec.start + rec.count; r++) {
+        const row = new Map<number, string>()
+        for (const { run, val } of held) {
+          for (let c = run.start; c < run.start + run.count; c++) {
+            if (room-- <= 0) return undefined
+            row.set(c, `<cell r="${colName(c)}${r + 1}"${val.t ? ` t="${val.t}"` : ''}><v>${val.vx ?? ''}</v></cell>`)
+          }
+        }
+        out.set(r, row)
+      }
+    }
+    return out
+  }
+
+  private read(k: ONode, own: boolean): Val {
     const a = k.attrs
     const out: Val = {}
     out.span = spanOf(k)
@@ -321,7 +353,7 @@ class OdsConverter {
       const t = paragraphs(ann).join('\n')
       if (t) out.note = { author: textContent(child(ann, 'dc:creator') ?? '').trim(), text: t, shown: ann.attrs['office:display'] === 'true' }
     }
-    const formula = a['table:formula'] ? this.formula(a['table:formula']) : undefined
+    const formula = own && a['table:formula'] ? this.formula(a['table:formula']) : undefined
     if (formula) {
       out.f = formula
       const mc = rep(a['table:number-matrix-columns-spanned'])
@@ -330,7 +362,7 @@ class OdsConverter {
     }
     const vt = a['office:value-type']
     const string = (s = a['office:string-value']?.slice(0, 32767) ?? text) => {
-      if (formula) {
+      if (formula || !own) {
         out.t = 'str'
         out.v = s
       } else if (s) {
@@ -696,11 +728,13 @@ class OdsConverter {
       let v: string | undefined
       if (n.name === 'table:named-range') {
         const addr = n.attrs['table:cell-range-address'] ?? ''
-        const parts = rangeList(addr).map((a) => excelRef(a, this.sheetOf))
-        if (parts.length && !parts.includes('#REF!')) v = parts.join(',')
+        v = this.linked.reading((other) => {
+          const parts = rangeList(addr).map((a) => excelRef(a, this.sheetOf, other))
+          return parts.length && !parts.includes('#REF!') ? parts.join(',') : undefined
+        })
       } else if (n.name === 'table:named-expression') {
         const e = n.attrs['table:expression'] ?? ''
-        v = excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block)
+        v = this.linked.reading((other) => excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block, other))
       }
       const name = definedName(raw)
       if (!v || used.has(name.toLowerCase())) continue
@@ -713,7 +747,7 @@ class OdsConverter {
   }
 
   async convert(): Promise<Blob> {
-    const tables = children(this.body, 'table:table')
+    const { tables } = this
     const used = new Set<string>()
     const tnames = tables.map((t, i) => {
       const odf = t.attrs['table:name'] ?? `Sheet${i + 1}`
@@ -788,6 +822,7 @@ class OdsConverter {
       activeTab: active,
       date1904: this.date1904,
       workbookPr: true,
+      externalLinks: this.linked.write(pack),
       definedNames: this.defined.length ? `<definedNames>${this.defined.join('')}</definedNames>` : '',
     })
   }

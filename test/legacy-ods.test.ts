@@ -475,7 +475,8 @@ describe('ods → xlsx: formulas and number formats', () => {
       ['of:=([.A2]=[.C2])AND([.B2]=[.D2])', 'AND((A2=C2),(B2=D2))'],
       ['of:="say ""hi"" ; [.A1]"', '"say ""hi"" ; [.A1]"'],
       ['of:=[#REF!]+1', '#REF!+1'],
-      ["of:=['file:///x.ods'#$Sheet1.A1]", '#REF!'],
+      // (a file this one keeps nothing of: the cell keeps its value)
+      ["of:=['file:///x.ods'#$Sheet1.A1]+1", undefined],
       ['oooc:=SUM([.A1:.B2])', 'SUM(A1:B2)'],
       ['msoxl:=SUM(A1:B2)', 'SUM(A1:B2)'],
       ['of:=TRUE()', 'TRUE()'],
@@ -820,5 +821,98 @@ describe('what stands under merged cells (.ods)', () => {
     const xml = await part('xl/worksheets/sheet1.xml')
     expect(xml).toContain('<mergeCells count="1"><mergeCell ref="A1:D1"/></mergeCells>')
     expect(xml).toContain('<c r="B1"><v>7</v></c><c r="C1"><v>8</v></c><c r="D1"><v>8</v></c>')
+  })
+})
+
+describe('formulas that read another file (.ods)', () => {
+  const FILE = '&apos;file:///home/me/prices.ods&apos;#'
+  const text = (s: string) => cellXml('office:value-type="string"', s)
+  const number = (v: number) => cellXml(num(v), String(v))
+  const formula = (f: string, attrs: string, shown: string) => cellXml(`table:formula="of:=${f.replaceAll('FILE', FILE).replace(/"/g, '&quot;')}" ${attrs}`, shown)
+  /** the cells a file keeps of a sheet of another one, as LibreOffice writes them: a table of their own behind the sheets */
+  const kept = (sheet: string, rows: string, source = '<table:table-source xlink:type="simple" xlink:href="../prices.ods" table:mode="copy-results-only"/>') =>
+    `<table:table table:name="${FILE}${sheet}" table:print="false" table:style-name="ta_extref">${source}<table:table-column table:number-columns-repeated="3"/>${rows}</table:table>`
+  const auto = '<style:style style:name="ta_extref" style:family="table"><style:table-properties table:display="false"/></style:style>'
+  // (a cell of it is its value, whatever made that)
+  const prices = kept('Prices', rowXml(text('Bolt'), number(12.5)) + rowXml(text('Nut'), formula('[FILE$Prices.B1]-9.5', num(3), '3'))) + kept('Old &amp; new', rowXml(text('May')))
+  const order = (...rows: string[]) => `<table:table table:name="Order">${rows.join('')}</table:table>`
+
+  test('are computed from the cells the file keeps of it, which are no sheet of the workbook', async () => {
+    const book = await edited(
+      await ods(
+        order(
+          rowXml(text('Bolt'), number(4), formula('[.B1]*[FILE$Prices.B1]', num(50), '50')),
+          rowXml(text('Nut'), number(2), formula('VLOOKUP([.A2];[FILE$Prices.$A$1:.$B$2];2;0)*[.B2]*TAX', num(18), '18')),
+          // (the last of them has nothing in the other file)
+          rowXml(text('As of'), formula('[FILE$&apos;Old &amp; new&apos;.A1]', 'office:value-type="string" office:string-value="May"', 'May'), formula('[.B1]+[FILE$Prices.C9]', num(4), '4')),
+        ) +
+          prices +
+          '<table:named-expressions><table:named-expression table:name="TAX" table:base-cell-address="$Order.$A$1" table:expression="[FILE$Prices.$B$2]"/></table:named-expressions>'.replace('FILE', FILE),
+        { auto },
+      ),
+    )
+    const shown = async (b = book) => {
+      const s = await b.sheet(0)
+      return [0, 1, 2].map((r) => `${s.text(r, 1)} ${s.text(r, 2)}`)
+    }
+    expect(book.info.xlsx!.sheets.map((s) => s.name)).toEqual(['Order'])
+    expect(await shown()).toEqual(['4 50', '2 18', 'May 4'])
+    expect((await (await book.sheet(0)).detail(0, 2))!.formula).toBe('=B1*[1]Prices!B1')
+    await book.set(0, 1, '5')
+    await book.set(1, 0, 'Bolt')
+    expect(await shown()).toEqual(['5 62.5', '2 75', 'May 5'])
+
+    expect(await book.saved('xl/workbook.xml')).toMatch(/<\/sheets><externalReferences><externalReference r:id="rId4"\/><\/externalReferences><definedNames><definedName name="TAX">\[1\]Prices!\$B\$2</)
+    expect(await book.saved('xl/_rels/workbook.xml.rels')).toContain('<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/>')
+    expect(await book.saved('xl/externalLinks/_rels/externalLink1.xml.rels')).toContain('Target="prices.ods" TargetMode="External"')
+    expect(await book.saved('xl/externalLinks/externalLink1.xml')).toEndWith(
+      '<sheetNames><sheetName val="Prices"/><sheetName val="Old &amp; new"/></sheetNames><sheetDataSet>' +
+        '<sheetData sheetId="0"><row r="1"><cell r="A1" t="str"><v>Bolt</v></cell><cell r="B1"><v>12.5</v></cell></row><row r="2"><cell r="A2" t="str"><v>Nut</v></cell><cell r="B2"><v>3</v></cell></row><row r="9"><cell r="C9"/></row></sheetData>' +
+        '<sheetData sheetId="1"><row r="1"><cell r="A1" t="str"><v>May</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>',
+    )
+    expect(await book.saved('[Content_Types].xml')).toContain('<Override PartName="/xl/externalLinks/externalLink1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.externalLink+xml"/>')
+    // saved and opened again, it goes on
+    const again = await edited(new Uint8Array(await ((await book.engine.call('save', [])) as Blob).arrayBuffer()), 'book.xlsx')
+    await again.set(0, 1, '2')
+    expect(await shown(again)).toEqual(['2 25', '2 75', 'May 2'])
+  })
+
+  test('hold their value alone where the file keeps nothing of it, or Excel computes them only while that file is open', async () => {
+    const rows = [
+      formula('[.B1]*[FILE$Sizes.B1]', num(7), '7'),
+      formula('SUM([FILE$Prices.B1:$Sizes.B2])', num(8), '8'),
+      formula('COUNTIF([FILE$Prices.A1:.A2];"Nut")+[.B1]', num(5), '5'),
+      formula('IF([.B1]>0;SUMIFS([FILE$Prices.B1:.B2];[FILE$Prices.A1:.A2];"Nut");0)', num(3), '3'),
+      formula('SUM(OFFSET([FILE$Prices.B1];0;0;2;1))', num(15.5), '15.5'),
+      // (beside it, one whose COUNTIF is of cells here)
+      formula('COUNTIF([.B1:.B2];">0")*[FILE$Prices.B2]', num(6), '6'),
+    ]
+    const book = await edited(await ods(order(...rows.map((f, r) => rowXml(text('x'), number(4 + r), f))) + prices, { auto }))
+    const xml = await book.saved()
+    expect(rows.map((_, r) => new RegExp(`<c r="C${r + 1}"[^>]*>(.*?)</c>`).exec(xml)![1])).toEqual(['<v>7</v>', '<v>8</v>', '<v>5</v>', '<v>3</v>', '<v>15.5</v>', '<f>COUNTIF(B1:B2,"&gt;0")*[1]Prices!B2</f><v>6</v>'])
+    await book.set(0, 1, '0')
+    expect((await book.sheet(0)).block.rows.map((r) => r.cells.find((c) => c[0] === 2)![1])).toEqual(['7', '8', '5', '3', '15.5', '3'])
+    // without that one nothing links to the other file
+    const none = await converted(await ods(order(...rows.slice(0, 5).map((f) => rowXml(text('x'), number(4), f))) + prices, { auto }))
+    expect(await none('xl/workbook.xml')).not.toContain('externalReferences')
+    expect(await none('[Content_Types].xml')).not.toContain('externalLink')
+  })
+
+  test('name the file where it is: beside a flat one, or at its own address', async () => {
+    const source = (href: string) => `<table:table-source xlink:type="simple" xlink:href="${href}"/>`
+    // (an apostrophe is doubled in a formula, and not in the name of a table)
+    const target = async (source: string, flat = false, name = 'prices.ods') => {
+      const read = formula('[FILE$Prices.A1]', num(1), '1').replace('prices.ods', name.replace('&apos;', '&apos;&apos;'))
+      const body = order(rowXml(read)) + kept('Prices', rowXml(number(1)), source).replace('prices.ods&apos;', `${name}&apos;`)
+      const bytes = flat
+        ? new TextEncoder().encode(`<office:document ${NS} office:mimetype="application/vnd.oasis.opendocument.spreadsheet"><office:body><office:spreadsheet>${body}</office:spreadsheet></office:body></office:document>`)
+        : await ods(body)
+      const { file } = flat ? await convertFlatOdf(bytes) : (await convertOdfZip(await ZipArchive.open(new BlobSource(new Blob([bytes as Uint8Array<ArrayBuffer>])))))!
+      return / Target="([^"]*)"/.exec(await (await ZipArchive.open(new BlobSource(file))).text('xl/externalLinks/_rels/externalLink1.xml.rels'))![1]
+    }
+    expect(await target(source('../../my prices.ods'))).toBe('../my%20prices.ods')
+    expect(await target(source('../prices.ods'), true)).toBe('../prices.ods')
+    expect(await target(source('http://example.org/a.ods'))).toBe('http://example.org/a.ods')
+    expect(await target('', false, 'Ann&apos;s.ods')).toBe("file:///home/me/Ann's.ods")
   })
 })

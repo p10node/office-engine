@@ -6,7 +6,7 @@
  * functions get the `_xlfn.` prefix Excel stores them with.
  */
 import { dict } from '../../dict'
-import { foreignFormula } from '../../xlsx/formula/excel'
+import { foreignFormula, readsClosedBook } from '../../xlsx/formula/excel'
 import { quoteSheet } from '../../xlsx/formula/refs'
 
 export { quoteSheet }
@@ -53,16 +53,28 @@ export function excelFunction(name: string): string {
 }
 
 interface Endpoint {
+  /** the address of another file */
+  file?: string
   sheet?: string
   cell: string
   bad: boolean
+}
+
+/** the address of another file that a reference starts with: `'file:///home/me/prices.ods'#` */
+function ofFile(s: string): { file: string; rest: string } | undefined {
+  const m = /^'((?:[^']|'')*)'#([\s\S]*)$/.exec(s)
+  return m ? { file: m[1].replace(/''/g, "'"), rest: m[2] } : undefined
 }
 
 /** one side of a reference: [$]['Sheet'|Sheet].[$]A[$]1 */
 function endpoint(s: string): Endpoint | null {
   let i = 0
   let sheet: string | undefined
-  if (s.startsWith("'") && s.includes("'#")) return null // another document
+  const of = ofFile(s)
+  if (of) {
+    const e = endpoint(of.rest)
+    return e?.sheet === undefined ? null : { ...e, file: of.file }
+  }
   if (s[i] === '$') i++
   if (s[i] === "'") {
     let name = ''
@@ -109,16 +121,24 @@ function splitRange(s: string): string[] {
   return out
 }
 
+/** how a formula names a sheet of another file that it reads from `cell` on; undefined where its cells are not known */
+export type OtherSheet = (file: string, sheet: string, cell: string) => string | undefined
+
 /**
  * An ODF reference (the inside of `[…]`, or a cell-range-address) in Excel syntax; `sheetName` maps the sheet
- * names (renamed for Excel). '#REF!' when it cannot be (another document, deleted).
+ * names (renamed for Excel), `other` names those of other files. '#REF!' when it cannot be (another file, deleted).
  */
-export function excelRef(ref: string, sheetName: (s: string) => string = (s) => s): string {
+export function excelRef(ref: string, sheetName: (s: string) => string = (s) => s, other?: OtherSheet): string {
   const parts = splitRange(ref.trim())
   if (parts.length > 2) return '#REF!'
   const ends = parts.map(endpoint)
   if (ends.some((e) => !e || e.bad)) return '#REF!'
   const [a, b] = ends as Endpoint[]
+  if (a.file !== undefined || b?.file !== undefined) {
+    const one = a.file !== undefined && (b?.file ?? a.file) === a.file && (b?.sheet ?? a.sheet) === a.sheet
+    const sheet = one ? other?.(a.file!, a.sheet!, a.cell) : undefined
+    return sheet === undefined ? '#REF!' : `${sheet}!${a.cell}${b ? `:${b.cell}` : ''}`
+  }
   const s1 = a.sheet !== undefined ? sheetName(a.sheet) : undefined
   const s2 = b?.sheet !== undefined ? sheetName(b.sheet) : undefined
   if (!b) return s1 !== undefined ? `${quoteSheet(s1)}!${a.cell}` : a.cell
@@ -133,16 +153,16 @@ export function excelRef(ref: string, sheetName: (s: string) => string = (s) => 
 const ERRORS = ['#NULL!', '#DIV/0!', '#VALUE!', '#REF!', '#NAME?', '#NUM!', '#N/A', '#GETTING_DATA']
 
 /**
- * An OpenFormula formula in Excel syntax (no leading "="); undefined when it isn't one we can read.
- * `sheetName` maps sheet names (some are renamed to fit Excel's rules); `block` says whether a name of the workbook
- * stands for cells of several rows and columns.
+ * An OpenFormula formula in Excel syntax (no leading "="); undefined when it isn't one we can read, or reads another
+ * file in a way a workbook cannot. `sheetName` maps sheet names (some are renamed to fit Excel's rules); `block` says
+ * whether a name of the workbook stands for cells of several rows and columns; `other` names the sheets of other files.
  */
-export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false): string | undefined {
-  const f = translated(src, sheetName, block)
-  return f === undefined ? undefined : foreignFormula(f)
+export function excelFormula(src: string, sheetName?: (s: string) => string, block: (name: string) => boolean = () => false, other?: OtherSheet): string | undefined {
+  const f = translated(src, sheetName, block, other)
+  return f === undefined || readsClosedBook(f) ? undefined : foreignFormula(f)
 }
 
-function translated(src: string, sheetName: ((s: string) => string) | undefined, block: (name: string) => boolean): string | undefined {
+function translated(src: string, sheetName: ((s: string) => string) | undefined, block: (name: string) => boolean, other: OtherSheet | undefined): string | undefined {
   let f = src.trim()
   const ns = /^([a-z][\w-]*):(?==)/i.exec(f)
   if (ns) {
@@ -187,7 +207,10 @@ function translated(src: string, sheetName: ((s: string) => string) | undefined,
         else if (f[j] === ']' && !q) break
       }
       if (j >= n) return undefined
-      out += excelRef(f.slice(i + 1, j), sheetName)
+      const inside = f.slice(i + 1, j)
+      const ref = excelRef(inside, sheetName, other)
+      if (ref === '#REF!' && ofFile(inside)) return undefined
+      out += ref
       i = j + 1
     } else if (c === '{') {
       array++
@@ -273,7 +296,7 @@ export function isBlock(arg: string): boolean {
   return !!m && (m[1] !== m[3] || !m[1]) && (m[2] !== m[4] || !m[2])
 }
 
-const AREA = "(?:(?:'(?:[^']|'')+'|[\\w.:\\u00c0-\\uffff]+)!)?[$\\w.\\\\\\u00c0-\\uffff]+(?::[$\\w]+)?"
+const AREA = "(?:(?:'(?:[^']|'')+'|(?:\\[\\d+\\])?[\\w.:\\u00c0-\\uffff]+)!)?[$\\w.\\\\\\u00c0-\\uffff]+(?::[$\\w]+)?"
 const AREAS = new RegExp(`^(${AREA})(?:,${AREA})*$`)
 
 /** whether an argument of INDEX, as written, is cells of several rows and columns: a range or a name, also in brackets; of several areas the first counts */
@@ -307,7 +330,7 @@ export function rangeOnSheet(addr: string): { sheet?: string; range: string } | 
   const parts = splitRange(addr.trim())
   if (parts.length > 2) return undefined
   const ends = parts.map(endpoint)
-  if (ends.some((e) => !e || e.bad)) return undefined
+  if (ends.some((e) => !e || e.bad || e.file !== undefined)) return undefined
   const [a, b] = ends as Endpoint[]
   if (b?.sheet !== undefined && a.sheet !== undefined && b.sheet !== a.sheet) return undefined
   return { sheet: a.sheet, range: b ? `${a.cell}:${b.cell}` : a.cell }
