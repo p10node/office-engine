@@ -74,10 +74,17 @@ export function linkOf(n: ONode): string | undefined {
 
 const CONTENT = new Set(['text:p', 'text:h', 'text:list', 'office:annotation'])
 
-/** a cell with something to show (a value, a formula, text, a comment, a merge) */
+/** the columns and rows a merged cell takes; undefined for one that is not merged, or that another one covers */
+export function spanOf(k: ONode): [number, number] | undefined {
+  if (k.name !== 'table:table-cell') return undefined
+  const span: [number, number] = [rep(k.attrs['table:number-columns-spanned']), rep(k.attrs['table:number-rows-spanned'])]
+  return span[0] > 1 || span[1] > 1 ? span : undefined
+}
+
+/** a cell with something to show (a value, a formula, text, a comment, a merge), or to keep under a merged one */
 export function hasContent(k: ONode): boolean {
   const a = k.attrs
-  if (a['office:value-type'] || a['table:formula'] || rep(a['table:number-columns-spanned']) > 1 || rep(a['table:number-rows-spanned']) > 1) return true
+  if (a['office:value-type'] || a['table:formula'] || spanOf(k)) return true
   for (const x of k.kids) if (typeof x !== 'string' && CONTENT.has(x.name)) return true
   return false
 }

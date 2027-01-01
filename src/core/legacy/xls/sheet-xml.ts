@@ -195,9 +195,11 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
     let maxC = -1
     const emptyRow = (r: number) => {
       const info = rows.get(r)!
-      if (info.ht === undefined && !info.hidden && !info.level && info.xf === undefined) return
+      // (where the sheet hides its empty rows, being written is what shows one)
+      const shows = (defRowFlags & 2) !== 0
+      if (!shows && info.ht === undefined && !info.hidden && !info.level && info.xf === undefined) return
       const open = rowOpen(r)
-      if (open !== `<row r="${r + 1}">`) out.push(open.slice(0, -1) + '/>')
+      if (shows || open !== `<row r="${r + 1}">`) out.push(open.slice(0, -1) + '/>')
     }
     let k = 0
     while (k < count) {

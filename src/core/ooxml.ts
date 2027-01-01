@@ -342,6 +342,8 @@ export function packXlsx(opts: {
   firstSheet?: number
   date1904?: boolean
   workbookPr?: boolean
+  /** the parts of the workbooks it links to, in the order of the numbers formulas give them (`[1]Prices!B1`) */
+  externalLinks?: string[]
   definedNames?: string
   fullCalcOnLoad?: boolean
   /** made from a file of another format, not every macro and name of which is kept */
@@ -361,11 +363,12 @@ export function packXlsx(opts: {
   wb.rel('sharedStrings', 'sharedStrings.xml')
   pack.add('xl/styles.xml', opts.stylesXml)
   pack.add('xl/sharedStrings.xml', opts.sharedStringsXml)
+  const links = (opts.externalLinks ?? []).map((target) => `<externalReference r:id="${wb.rel('externalLink', target)}"/>`).join('')
   const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
   const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
   const wbXml =
     `${XML_HEAD}<workbook ${SML_NS_R}>${opts.converted ? `<fileVersion appName="${CONVERTED}"/>` : ''}${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
-    `<sheets>${sheetTags}</sheets>${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
+    `<sheets>${sheetTags}</sheets>${links && `<externalReferences>${links}</externalReferences>`}${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
   return pack.addMain(wb, wbXml).pack()
 }
 

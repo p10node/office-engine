@@ -719,6 +719,25 @@ describe('cell links, black and white, errors (#338)', () => {
     expect(pdf.match(/\/Subtype\/Link/g)?.length).toBe(6)
   })
 
+  test('a merged cell has the link of its first cell, not one of a cell under it', async () => {
+    const sheet: PrintSheet = {
+      name: 'One',
+      rows: row(1, ['both', 'under']) + row(2, ['none', 'under']) + row(3, ['all']) + row(4, ['none']) + row(5, ['under']) + row(6, ['and beside', 'under', 'x']),
+      tail:
+        '<mergeCells count="5"><mergeCell ref="A1:B1"/><mergeCell ref="A2:B2"/><mergeCell ref="A3:B3"/><mergeCell ref="A4:B5"/><mergeCell ref="A6:B6"/></mergeCells>' +
+        '<hyperlinks><hyperlink ref="A1" r:id="rL1"/><hyperlink ref="B1" r:id="rL2"/><hyperlink ref="B2" r:id="rL2"/><hyperlink ref="A3:B3" r:id="rL1"/><hyperlink ref="A5" r:id="rL2"/><hyperlink ref="A6:C6" r:id="rL1"/></hyperlinks>',
+      links: ['https://example.com/shown', 'https://example.com/under'],
+    }
+    const { wb } = await open([sheet])
+    const { pages } = await workbookPages(wb, [0], opts())
+    const url = 'https://example.com/shown'
+    expect(links(pages[0]).sort((a, b) => a.box[1] - b.box[1])).toEqual([
+      { url, box: [67, 72, 128, 20] },
+      { url, box: [67, 112, 128, 20] },
+      { url, box: [67, 172, 192, 20] },
+    ])
+  })
+
   /** the colours a page is painted in, but for the white of the paper */
   const colours = (page: Page) => {
     const out = new Set<string>()
