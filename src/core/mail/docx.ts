@@ -8,6 +8,7 @@ import { htmlToParas } from '../html'
 import { dataPicture, importParas, type PictureBytes, readPicture, sizedPicture } from '../htmlimport'
 import { rtfToDocx } from '../legacy/rtf'
 import { sameBytes } from '../opc'
+import { sentenceLinks, type TextLink } from '../url'
 import { crc32 } from '../zipwrite'
 import { CALENDAR_LIMITS } from '../limits'
 import { readCalendar } from './ics'
@@ -231,9 +232,45 @@ function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { para
   return { paras, remote: remotePictures(html) }
 }
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'}]/g
+/** `text` with a space for the bracket that closes the one right before an address: `[mailto:ann@example.org]On Behalf Of` */
+function unbracketed(text: string): string {
+  return text.replace(/([([{])((?:(?:https?|ftps?):\/\/|www\.|mailto:)[^\s<>"]+)/gi, (all, open: string, address: string) => {
+    const close = open === '(' ? ')' : open === '[' ? ']' : '}'
+    for (let i = 0, deep = 1; i < address.length; i++) {
+      if (address[i] === open) deep++
+      else if (address[i] === close && --deep === 0) return `${open}${address.slice(0, i)} ${address.slice(i + 1)}`
+    }
+    return all
+  })
+}
 
-/** a plain-text body: a paragraph per line, web addresses as links, quoted lines (">") grey */
+/** The web and mail addresses in a line: each of them, also those behind a letter of a script without spaces (`请访问https://…`). */
+function addresses(line: string): TextLink[] {
+  let at = 0
+  return line.split(/(?<=\p{Lo})(?=(?:https?|ftps?):\/\/|www\.|mailto:)/iu).flatMap((piece) => {
+    const from = at
+    at += piece.length
+    // (`[mailto:]` and `www...` name nobody)
+    return sentenceLinks(unbracketed(piece), Infinity).flatMap((l) => (/^mailto:(?!.*@)/i.test(l.href) ? [] : { start: from + l.start, end: from + l.end, href: l.href }))
+  })
+}
+
+/**
+ * The links of a line of plain text. A `_`, `*` or `~` at the end of a web address is its own (`#object.__init__`), but
+ * for the one that ends what the same sign before it begins (`*Site: https://…*`).
+ */
+function lineLinks(line: string): TextLink[] {
+  return addresses(line).map((l) => {
+    let end = l.end
+    if (!/^mailto:/i.test(l.href) && /[_*~]/.test(line[end] ?? '')) {
+      const begun = line.slice(Math.max(0, l.start - 200), l.start + 1).match(/(?<![^\s\p{Ps}\p{Pi}"'>])[*~]+(?=[^\s*~])/gu)?.join('') ?? ''
+      while (/[_*~]/.test(line[end] ?? '') && !begun.includes(line[end])) end++
+    }
+    return end === l.end ? l : { start: l.start, end, href: l.href + line.slice(l.end, end) }
+  })
+}
+
+/** a plain-text body: a paragraph per line, web and mail addresses as links, quoted lines (">") grey */
 function textBody(text: string): ImportPara[] {
   return text
     .replace(/^﻿/, '')
@@ -244,10 +281,10 @@ function textBody(text: string): ImportPara[] {
       const set = /^\s*>/.test(line) ? { color: GREY } : undefined
       const runs: ImportRun[] = []
       let at = 0
-      for (const m of line.matchAll(URL_RE)) {
-        if (m.index! > at) runs.push({ text: line.slice(at, m.index), set })
-        runs.push({ text: m[0], href: m[0], set: { ...set, color: '#0563c1', u: 'single' } })
-        at = m.index! + m[0].length
+      for (const { start, end, href } of lineLinks(line)) {
+        if (start > at) runs.push({ text: line.slice(at, start), set })
+        runs.push({ text: line.slice(start, end), href, set: { ...set, color: '#0563c1', u: 'single' } })
+        at = end
       }
       if (at < line.length) runs.push({ text: line.slice(at), set })
       return { runs, after: 0 }
