@@ -15,7 +15,7 @@ import type { DocFonts } from '../common/fonts'
 import { useForceUpdate, useIsoLayoutEffect } from '../common/hooks'
 import { lineStarts, paraLines, PROBE_CSS, scaleIn, tableLines, unscaled } from './measure'
 import { sectionOf, type Lines, type PageFootnotes, type PageNote, type ViewSection } from './paginate'
-import { BlockView, frameOf, placeOf, spaceAround, type RenderCtx } from './render'
+import { BlockView, ctxIn, frameOf, placeOf, spaceAround, type RenderCtx } from './render'
 import { layoutTabs } from './tabs'
 import type { Notes } from './walk'
 
@@ -409,7 +409,7 @@ export function MeasureNotes({ state, ctx, docStyle, lang, cssZoom, scroller, be
         <div key={q.id} style={{ width: `${q.width}pt` }}>
           {q.blocks.map((b, i) => (
             <div key={i} style={{ display: 'flow-root' }}>
-              <BlockView block={b} ctx={ctx} {...spaceAround(b, beside(q.blocks, i, -1), beside(q.blocks, i, 1), ctx.addSpace)} frame={frameOf(q.blocks, i)} />
+              <BlockView block={b} ctx={ctxIn(ctx, q.width)} {...spaceAround(b, beside(q.blocks, i, -1), beside(q.blocks, i, 1), ctx.addSpace)} frame={frameOf(q.blocks, i)} />
             </div>
           ))}
         </div>

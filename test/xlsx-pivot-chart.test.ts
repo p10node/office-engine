@@ -140,6 +140,12 @@ describe('a PivotChart', () => {
     expect(await drawn(pivotBook(tabular, [['$C$1', '$A$2:$B$8', '$C$2:$C$8']]))).toEqual(want)
   })
 
+  test('names its points and groups as their cells show them, each in its own format', async () => {
+    const o = await openBook(await pivotBook({ ...NESTED, grid: NESTED.grid.map(([a, b]) => [a === 'Bob' ? 45292 : a, b]) }, ONE))
+    for (const [r, numFmt] of [[1, '"Region "@'], [2, '@" (1)"'], [3, 'yyyy-mm-dd']] as const) await o.engine.call('xlsx.format', [0, { r0: r, c0: 0, r1: r, c1: 0 }, { numFmt }])
+    expect(seriesOf(await modelOf(o))).toEqual([{ name: 'saved', cats: ['Ann (1)', '2024-01-01', 'Ann'], values: [10, 20, 5], outer: [['Region East', '', 'West']] }])
+  })
+
   test('a member that is folded up is a point of its own', async () => {
     const folded: Table = { ...NESTED, grid: [...NESTED.grid.slice(0, 5), ['Grand Total', 35]], ref: 'A1:B6', rowItems: [...NESTED.rowItems.slice(0, 4), ['grand', 0, 0]] }
     expect(await drawn(pivotBook(folded, [['$B$1', '$A$2:$A$6', '$B$2:$B$6']]))).toEqual([{ name: 'saved', cats: ['Ann', 'Bob', ''], values: [10, 20, 5], outer: [['East', '', 'West']] }])

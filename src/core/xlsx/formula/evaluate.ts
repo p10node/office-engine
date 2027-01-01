@@ -134,6 +134,10 @@ export class Evaluator implements Ev {
     return this.legacy && !this.arrays
   }
 
+  older(): boolean {
+    return this.legacy
+  }
+
   single(v: Val, top: boolean): Operand {
     // (the older language: one value of a range or of an array alike)
     if (this.intersects()) return this.scalar(v)

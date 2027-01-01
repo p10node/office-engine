@@ -52,6 +52,8 @@ interface Rec {
   id: number
   path: string
   op: string
+  /** of a part of another step (`fit`), or of what took one back: it is not counted among its site's (see `MAX_RECS`) */
+  part?: boolean
   /** shapes whose XML changed, appeared (before: null) or went (after: null) */
   shapes: Map<string, Pair<string | null>>
   /** individual table cells (`a:tc`) changed when the rest of their graphic frame stayed the same */
@@ -286,7 +288,9 @@ const MEDIA_RE = /^ppt\/media\/[^/]+$/
  * kept, for a rollback during a rebase). The bound is on each site's own operations, counted by the counter in the
  * operation's id: the same set on every replica, whatever order the operations were applied in (the order
  * differs: a local operation is applied before the hub places it among the others). A bound on all of them in the order
- * they were applied let a replica forget an operation another still had, and undo it there alone.
+ * they were applied let a replica forget an operation another still had, and undo it there alone. The size a text takes
+ * (`fit`) goes with the step before it and is not counted; so that these do not pile up, no more than four times as many
+ * are kept in all.
  */
 export const MAX_RECS = 300
 
@@ -295,6 +299,9 @@ function idParts(id: string): { site: string; n: number } | null {
   const m = /^([^.]+)\.(\d+)\./.exec(id)
   return m ? { site: m[1], n: Number(m[2]) } : null
 }
+
+/** how many of a site's records count: not those of parts of a step */
+const counted = (list: { rec: Rec }[]) => list.filter((x) => !x.rec.part).length
 
 /** the shapes of a slide shape tree: the top level of `p:spTree` that has an id; key = the id (a repeated one gets a suffix) */
 function frameOf(xml: string, layout: string | null): Frame {
@@ -587,7 +594,7 @@ export class PptxCollabWorker {
     while (i > 0 && list[i - 1].n > n) i--
     list.splice(i, 0, { n, rec })
     // (kept twice as many as are looked up: a rollback during a rebase only ever needs the last ones)
-    while (list.length > this.maxRecs * 2) this.drop(list.shift()!.rec)
+    while (list.length > this.maxRecs * 2 && (list.length > this.maxRecs * 4 || counted(list) > this.maxRecs * 2)) this.drop(list.shift()!.rec)
   }
 
   private drop(rec: Rec) {
@@ -609,7 +616,8 @@ export class PptxCollabWorker {
     if (!rec) return undefined
     const list = this.sites.get(idParts(op)?.site ?? '')
     const i = list ? list.findIndex((x) => x.rec === rec) : -1
-    return i >= 0 && list!.length - i <= this.maxRecs ? rec : undefined
+    // (a part of a step is there as long as that)
+    return i >= 0 && counted(list!.slice(i)) + (rec.part ? 1 : 0) <= this.maxRecs ? rec : undefined
   }
 
   private async model(path: string): Promise<PptxCollabResult> {
@@ -684,6 +692,8 @@ export class PptxCollabWorker {
     const i = this.index(path)
     if (i < 0) return { res: {}, rec: null }
     const before = await this.capture(path)
+    // (it may take a shape away, on which another makes a comment meanwhile)
+    if (op.t !== 'text') await pres.comments.look(path)
     const had = pres.deleted.get(path)?.size ?? 0
     const made: string[] = []
     if (op.t === 'text') {
@@ -726,6 +736,7 @@ export class PptxCollabWorker {
     pres.redoStack = []
     const rec = diffFrames(before, await this.capture(path), { id: ++this.seq, path, op: op.id })
     rec.epoch = this.epoch
+    if (op.t === 'shapes' ? op.ops.every((o) => o.op === 'fit') : op.t === 'revert' && this.byOp.get(op.target)?.part) rec.part = true
     const noted = pres.deleted.get(path)
     if (noted && noted.size > had) rec.noted = [...noted].slice(had)
     if (made.length) rec.made = made

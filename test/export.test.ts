@@ -139,7 +139,7 @@ describe('what a download of a document holds', () => {
       wp(wr('Body start.')) + wp(box) + wtbl([wtr([wp(wr('OUTERCELL')) + inner + wp(''), wp(box)]), wtr([wp(gone), wp(gone)], '<w:del w:id="8" w:author="a"/>'), wtr([wp(wr('last')), wp('')])]) + wp(wr('Body end.')),
     )
     expect(docxToText(blocks)).toBe('Body start.\nTEXTBOXWORD\nOUTERCELL NESTEDWORD N2\tTEXTBOXWORD\nlast\t\nBody end.\n')
-    expect(docxToMarkdown(blocks)).toBe('Body start.\n\nTEXTBOXWORD\n\n| OUTERCELL NESTEDWORD N2 | TEXTBOXWORD |\n| --- | --- |\n| last |   |\n\nBody end.\n')
+    expect(docxToMarkdown(blocks)).toBe('Body start.\n\nTEXTBOXWORD\n\n| OUTERCELL<br>NESTEDWORD N2 | TEXTBOXWORD |\n| --- | --- |\n| last |   |\n\nBody end.\n')
     const html = docxToHtml(blocks)
     expect(html).toContain('<p>TEXTBOXWORD</p>\n<table>\n<tr><td><p>OUTERCELL</p>\n<table>\n<tr><td>NESTEDWORD</td><td>N2</td></tr>\n</table></td><td>TEXTBOXWORD</td></tr>\n<tr><td>last</td><td></td></tr>\n</table>')
     expect(html).not.toContain('GONE')

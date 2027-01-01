@@ -150,6 +150,11 @@ describe('where a save puts things (#575)', () => {
     ['a paragraph made a list item', '<p>a</p>\n<p>b</p>\n<p>c</p>\n', (bs) => void Object.assign(bs[1], { lst: 'bullet', ps: ITEM }), '<p>a</p>\n<ul>\n<li>b</li>\n</ul>\n<p>c</p>\n'],
     ['all of a list numbered', '<ul class="k">\n  <li>a</li>\n  <li>b</li>\n</ul>\n', (bs) => bs.forEach((b) => (b.lst = 'number')), '<ol class="k">\n  <li>a</li>\n  <li>b</li>\n</ol>\n'],
     ['a heading made a paragraph', '<h2 class=t>Title</h2>\n', (bs) => void Object.assign(bs[0], { ps: NORMAL, runs: [{ t: 'text', text: 'Title', s: {} }] }), '<p class=t>Title</p>\n'],
+    ['typed after a line break: behind the white space of the source there', '<p>a<br>\n  <b>b</b></p>', type('a\n', 'x '), '<p>a<br>\n  x <b>b</b></p>'],
+    ['a space typed after a line break shows, once', '<p>a<br>\n  <b>b</b></p>', type('a\n', ' '), '<p>a<br>\n  &nbsp;<b>b</b></p>'],
+    ['a space taken out: one that was hidden behind it, alone in an element, does not come in its place', '<p>one <b> </b>two</p>', (bs) => void (bs[0].runs[0].text = 'onetwo'), '<p>one<b></b>two</p>'],
+    ['a no-break space taken out between two spaces: the one the source has behind them stays hidden', '<p>a <b>&nbsp; </b> b</p>', (bs) => void (bs[0].runs[1].text = ' '), '<p>a <b>&nbsp;</b>b</p>'],
+    ['a line break taken out: no space comes in its place', '<p>a<br>\n  <b>b</b></p>', (bs) => void (bs[0].runs[0].text = 'a'), '<p>a<b>b</b></p>'],
     ['words taken out leave no space a browser would drop', '<p>a big dog</p>', (bs) => void (bs[0].runs[0].text = 'a  dog '), '<p>a &nbsp;dog&nbsp;</p>'],
   ]
   for (const [name, src, change, want] of cases) {

@@ -105,10 +105,14 @@ export const DATE: Record<string, FnDef> = {
     if (s < 0 || s > lastDay()) throw ERR.NUM
     return s
   }),
-  TIME: S(3, 3, ([h, m, s]) => {
-    const t = whole(h) * 3600 + whole(m) * 60 + whole(s)
+  // (Excel keeps hours, minutes and seconds in 16 bits each: TIME(0,0,40000) is no time there)
+  TIME: S(3, 3, (a) => {
+    const [h, m, s] = a.map(whole)
+    if ([h, m, s].some((x) => x < -32768 || x > 32767)) throw ERR.NUM
+    const t = h * 3600 + m * 60 + s
     if (t < 0) throw ERR.NUM
-    return (t % 86400) / 86400
+    // (past a day, the days are taken off the result, as Excel does it: to the last digit what its lookups find)
+    return t / 86400 - Math.floor(t / 86400)
   }),
   YEAR: S(1, 1, ([x]) => serialToYmd(shownDay(x)).y),
   MONTH: S(1, 1, ([x]) => serialToYmd(shownDay(x)).m),

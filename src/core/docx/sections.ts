@@ -2,6 +2,7 @@
  * Which section a page belongs to, what it shows from it and what number it has: one rule, for the pages of a PDF
  * (`layout/flow.ts`) and those of the view (`react/docx`).
  */
+import { gone } from './hidden'
 import { formatNumber } from './numbering'
 import type { Block, DocxMeta, LineNumbers, PageSetup, SectExtra, Paragraph } from './types'
 
@@ -106,7 +107,7 @@ export interface PageNumbering {
   /** its number as shown */
   number: number
   hfKind: HFPageKind
-  /** left empty before a section that begins on the even or odd page after it (`parityOf`) */
+  /** left empty before the section that begins on the page after it (`pageLeftOut`) */
   blank?: boolean
 }
 
@@ -122,11 +123,25 @@ export function numberPage(prev: PageNumbering | undefined, sec: number, sx: Pic
   return { sec, inSection, number, hfKind }
 }
 
+/** the parity of the number a section's first page is to have ('evenPage', 'oddPage') */
+const parityOf = (kind: string) => (kind === 'evenPage' ? 0 : kind === 'oddPage' ? 1 : undefined)
+
 /**
- * The parity of the number a section's first page is to have ('evenPage', 'oddPage'): a page that would not have it is
- * left out before it, and counted.
+ * The page left empty, and counted, between `prev` and the first page of section `s` (its index `sec`), which begins on a
+ * page of its own; undefined: none. A section on an even or odd page has its place in the numbering. Where even and odd
+ * pages are the two sides of a sheet (headers of their own, or facing pages), two odd ones, or two even ones, have an
+ * empty one between them: a section whose numbers start again at 1 after page i.
  */
-export const parityOf = (kind: string) => (kind === 'evenPage' ? 0 : kind === 'oddPage' ? 1 : undefined)
+export function pageLeftOut(prev: PageNumbering | undefined, sec: number, s: Pick<Section, 'kind' | 'sx' | 'page'>, evenOdd: boolean | undefined): PageNumbering | undefined {
+  if (!prev || prev.sec === sec) return undefined
+  const page = numberPage(prev, sec, s.sx, evenOdd)
+  const want = parityOf(s.kind)
+  if (want !== undefined && page.number % 2 !== want) return { ...page, blank: true }
+  // (a column break is no new page)
+  const sides = (evenOdd || s.page.mirror) && s.kind !== 'nextColumn'
+  // (the section has the number it starts at: that of the empty page is the one before)
+  return sides && (page.number - prev.number) % 2 === 0 ? { ...page, number: page.number - 1, blank: true } : undefined
+}
 
 /** the header's and the footer's key in `SectExtra.hf` for each kind of page */
 export const HF_OF = {
@@ -167,6 +182,28 @@ export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.
  * the view and in the PDF alike, from what it holds now (not the half without the break that a split of it makes)
  */
 export const markOnly = (p: Paragraph): boolean => !!p.mark && !!p.pb && !p.runs.length && !p.marker
+
+/** whether block `i` of the body is an empty paragraph that ends a section: Word begins no page for the line it may have */
+export const endsEmpty = (blocks: readonly Block[], i: number): boolean => {
+  const p = blocks[i]
+  return p?.t === 'p' && !p.runs.length && blocks[i + 1]?.t === 'sect'
+}
+
+/**
+ * Whether such a paragraph only carries the break: it has no line, no number, no border and no space of its own then. Not
+ * where it is all the text of its section, nor after a floating table or a drop cap (which go with it), nor, from Word 2013 on
+ * (`DocxMeta.modern`), after any table.
+ */
+export const flatEnd = (blocks: readonly Block[], i: number, modern: boolean | undefined): boolean => {
+  // (the mark behind a column break has its line)
+  if (!endsEmpty(blocks, i) || (blocks[i] as Paragraph).br?.col) return false
+  let j = i - 1
+  while (j >= 0 && gone(blocks, j)) j--
+  const prev = blocks[j]
+  // (after a hidden paragraph it has its line: from Word 2013 on always, before that where a page break comes before them)
+  if ((j < i - 1 || (blocks[i] as Paragraph).behind) && (modern || (prev?.t === 'p' && markOnly(prev)))) return false
+  return (prev?.t === 'p' && !prev.ps.cap) || (prev?.t === 'tbl' && !prev.fl && !modern)
+}
 
 /** the count of the numbered lines: the last number given, and the page and section it is of */
 export interface LineCount {
