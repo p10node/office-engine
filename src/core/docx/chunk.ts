@@ -20,6 +20,7 @@ import { dirOf, OpcPackage, relativeTarget, relOfType, relsPathFor, resolvePath,
 import { isMhtml } from '../plain'
 import { clone, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, type RChild, type RNode } from '../raw'
 import { BlobSource, BufferSource } from '../source'
+import { spliceIn } from '../splice'
 import { readText } from '../textfile'
 import { ZipArchive } from '../zip'
 import { inside, moved, PPR_ORDER, uriOf, type Scope } from './writer'
@@ -649,7 +650,7 @@ export async function withChunks(pkg: OpcPackage, mainPath: string): Promise<{ p
           const apart = (): RNode => ({ q: `${dest.w}p`, a: '', c: [], self: true })
           if (isBlock(got[0], 'tbl') && isBlock(before, 'tbl')) got.unshift(apart())
           if (!got.length || (isBlock(got.at(-1), 'tbl') && (!after || !isBlock(after, 'p')))) got.push(apart())
-          n.c.splice(i, 1, ...got)
+          spliceIn(n.c, i, 1, got)
           i += got.length - 1
           done.add(id)
           taken = true

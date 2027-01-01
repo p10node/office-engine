@@ -44,6 +44,7 @@ import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
 import { mathOmml, OE_NS } from '../math/omml'
 import { hash128, hash128Bytes, hexOf } from '../hash'
+import { spliceIn } from '../splice'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
@@ -2687,10 +2688,10 @@ function putBy(doc: DocxDocument, ids: number[], op: BlockPlace, own?: Place): P
     if (own && by === 'near' && at.item <= own.item) break
     const g = groupFor(doc, at)
     const i = g.indexOf(ref as number)
-    g.splice(i < 0 ? (after ? 0 : g.length) : i + after, 0, ...ids)
+    spliceIn(g, i < 0 ? (after ? 0 : g.length) : i + after, 0, ids)
     return { item: at.item, ord: at.ord }
   }
-  if (own) groupFor(doc, own).unshift(...ids)
+  if (own) spliceIn(groupFor(doc, own), 0, 0, ids)
   return own
 }
 
@@ -2731,7 +2732,7 @@ export function settled(doc: DocxDocument, ranges = unsettled(doc)): Map<string,
   const out = new Map(doc.groups)
   for (const [from, to] of ranges) {
     const places: Place[] = []
-    for (let item = from; item <= to; item++) places.push(...placesIn(doc, item))
+    for (let item = from; item <= to; item++) for (const p of placesIn(doc, item)) places.push(p)
     settlePlaces(doc, places, out)
   }
   // (what a cell holds stays in it: each is looked at by itself)
@@ -2892,18 +2893,18 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const put = putBy(doc, listPids, op.beside)
     // (no block next to them has a place: where the file had them)
     if (put) at = put
-    else groupFor(doc, at).unshift(...listPids)
+    else spliceIn(groupFor(doc, at), 0, 0, listPids)
   } else if (idx >= 0) {
     // nothing takes its place: remember where it stood
     if (!listPids.length) doc.gone.set(op.anchor, group[idx - 1])
-    group.splice(idx, 1, ...listPids)
+    spliceIn(group, idx, 1, listPids)
   } else {
     // removed on its own, it comes back the same way (collaboration reverting that removal: tables around it, no
     // paragraph to place it by): to where it stood
     if (!doc.gone.has(op.anchor) || !listPids.includes(op.anchor)) throw new Error(`Paragraph ${op.anchor} is not in the document`)
     const after = doc.gone.get(op.anchor)
     doc.gone.delete(op.anchor)
-    group.splice(after === undefined ? 0 : group.indexOf(after) + 1, 0, ...listPids)
+    spliceIn(group, after === undefined ? 0 : group.indexOf(after) + 1, 0, listPids)
   }
   for (const pid of [...(op.beside ? [] : [op.anchor]), ...(op.remove ?? [])]) {
     if (listPids.includes(pid)) continue
@@ -3985,7 +3986,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
         return isControl(out, 'repeatingSectionItem') ? unwrapped(out) : [out]
       })
     }
-    list.splice(list.indexOf(section), 1, ...unwrapped(section))
+    spliceIn(list, list.indexOf(section), 1, unwrapped(section))
     for (const [tr, x] of items) if (x.section === section) items.delete(tr)
   }
 
@@ -4097,7 +4098,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
         if (last ? t.at < at : t.at !== at) continue
         const found = tableAt(t.src)
         if (!found?.node) continue
-        all.push(...idsIn(found.node))
+        for (const id of idsIn(found.node)) all.push(id)
         next.push({ of: found.node, xml: found.node, from: found.tc })
       }
     }
@@ -4240,7 +4241,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const down = take(vm && c.tc ? below.get(c.tc) : undefined)
       // (the cell of the file that went on from it is that still: with its own properties and what it holds)
       if (down && !claimed.has(down)) {
-        all.push(...idsIn(down))
+        for (const id of idsIn(down)) all.push(id)
         const pr = cellPr(down, true, inRow, at, span, vm, c.cell)
         setCellChange(pr, c.cell)
         tcs.push({ of: down, xml: serialize(withPr(down, pr)) })

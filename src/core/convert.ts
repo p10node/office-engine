@@ -1199,7 +1199,8 @@ class BodyWriter {
       skipMerged()
       return out
     })
-    const cols = Math.max(1, ...placed.map((r) => r.reduce((n, c) => Math.max(n, c.col + c.span), 0)))
+    // (not spread into a call: a table may have more rows than a call takes arguments)
+    const cols = placed.reduce((most, r) => r.reduce((n, c) => Math.max(n, c.col + c.span), most), 1)
     const total = Math.round(width * TW_PX)
     const shares = t.widths?.length === cols ? t.widths : Array.from({ length: cols }, () => 1 / cols)
     const grid = shares.map((f) => Math.max(1, Math.round(f * total)))

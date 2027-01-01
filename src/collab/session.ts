@@ -1562,7 +1562,7 @@ export class CollabSession<Op = unknown> {
     for (const e of this.log) {
       if (e.seq <= b.base || e.site === b.site) continue
       ops = this.over(ops, e.ops)
-      prior.push(...e.ops)
+      for (const op of e.ops) prior.push(op)
     }
     const out = ops.filter(notNull)
     if (prior.length) this.adapter.merged?.(out, prior, sent.filter((_, i) => ops[i] !== null))
