@@ -2,7 +2,7 @@
  * What the measure pass reads of a rendered block beyond its height: where its rows (a table) or lines (a paragraph)
  * are, so that pagination can cut it between two of them.
  */
-import type { Table, TableRow } from '../../core/docx/types'
+import type { Paragraph, Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
 import type { Lines, NoteMark } from './paginate'
 import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
@@ -83,6 +83,12 @@ const neverCut = (tr: HTMLTableRowElement, row: TableRow): boolean =>
       td.dataset.ci === undefined ? td.classList.contains('de-gap') : td.rowSpan === 1 && td.childElementCount === 1 && plainLine(td.firstElementChild!),
     ))
 
+/**
+ * The paragraphs of cells whose lines could not be told apart when they were read. They are read again with any row that
+ * is measured beside them: else the pages would cut them once more, find that they cannot, and go back and forth.
+ */
+const unclear = new WeakSet<Paragraph>()
+
 /** where a rendered row can be cut between lines of its cells; undefined for one that cannot */
 function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boolean, k: number): RowUnits | undefined {
   if (tr.hidden || tr.classList.contains('de-gone') || neverCut(tr, row)) return undefined
@@ -101,10 +107,11 @@ function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boo
       const b = src.blocks[i]
       if (b?.t === 'p' && !el.classList.contains('de-gone')) {
         const lines = paraLines(el, k).ys.map((v) => v + at.top)
-        if (lines.length > 2 && starts) {
+        if (lines.length > 2 && (starts || unclear.has(b))) {
           const offsets = lineStarts(el, lines.map((v) => v - at.top), 0, k)
           if (offsets) return { ...at, ys: lines, at: offsets, text: true }
           // lines that cannot be told apart: the paragraph is not cut
+          unclear.add(b)
           return { ...at, ys: [lines[0], lines[lines.length - 1]] }
         }
         return { ...at, ys: lines, text: true }
@@ -289,14 +296,17 @@ const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-miss
  * (Small raised text a line begins with, as the number of a note, ends above the middle of the text after it: what goes
  * on right beside it is on its line all the same. Not so what begins at the other end of the paragraph: in lines set
  * closer than their text is high, a large word that begins a line may reach as far up as the end of the line before.)
+ * A line that begins within an object (text kept whole that goes over several) is no place for a page to begin: `inside`.
  */
 export function paraLines(el: HTMLElement, k = 1): Lines {
   const box = el.getBoundingClientRect()
   const cs = getComputedStyle(el)
   const top = parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)
   const bottom = unscaled(box.height, k) - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth)
-  const lines: { t: number; b: number }[] = []
+  const lines: { t: number; b: number; inside?: boolean }[] = []
   let last: DOMRect | undefined
+  /** 1: an object is read, 2: some of it is on a line already */
+  let object = 0
   const beside = (r: DOMRect, x: DOMRect) => {
     const gap = Math.max(r.left - x.right, x.left - r.right)
     return gap >= -1 && gap <= r.height / 2 && (x.top + x.bottom) / 2 >= r.top
@@ -309,8 +319,9 @@ export function paraLines(el: HTMLElement, k = 1): Lines {
     if (cur && ((t + b) / 2 <= cur.b || beside(r, last!))) {
       cur.t = Math.min(cur.t, t)
       cur.b = Math.max(cur.b, b)
-    } else lines.push({ t, b })
+    } else lines.push({ t, b, inside: object > 1 })
     last = r
+    if (object) object = 2
   }
   const range = theRange()
   const walk = (n: Node) => {
@@ -322,19 +333,25 @@ export function paraLines(el: HTMLElement, k = 1): Lines {
         // (a shape over or behind the text is on no line)
         if ((c as Element).matches('.de-float')) continue
         if ((c as Element).matches(ATOMIC)) add((c as Element).getBoundingClientRect())
+        else if ((c as Element).hasAttribute('data-obj')) (object = 1), walk(c), (object = 0)
         else walk(c)
       }
     }
   }
   walk(el)
   const ys = [top]
+  const inside: number[] = []
+  let above = top
   for (let i = 1; i < lines.length; i++) {
     const y = (lines[i - 1].b + lines[i].t) / 2
     // lines that overlap that much are taken as one
-    if (y > ys[ys.length - 1] + 0.5 && y < bottom - 0.5) ys.push(y)
+    if (y <= above + 0.5 || y >= bottom - 0.5) continue
+    above = y
+    if (lines[i].inside) inside.push(y)
+    else ys.push(y)
   }
   ys.push(Math.max(bottom, top))
-  return { ys }
+  return { ys, ...(inside.length ? { inside } : {}) }
 }
 
 /**
@@ -388,11 +405,16 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
     }
     return runs[lo]
   }
-  /** the middle of the character at `o`, from the top of the paragraph */
+  /** whether what is drawn at `o`, or else last before it, ends its line: a line break, or an object that ends with one */
+  const ends = (o: number) => {
+    const r = runAt(o)
+    return r.text ? r.text.data[Math.min(o - r.o, r.n - 1)] === '\n' : r.el.textContent!.endsWith('\n')
+  }
+  /** the middle of the character at `o`, from the top of the paragraph; of an object, on the line it begins on */
   const mid = (o: number) => {
     const r = runAt(o)
     let rect: DOMRect
-    if (!r.text) rect = r.el.getBoundingClientRect()
+    if (!r.text) rect = r.el.getClientRects()[0] ?? r.el.getBoundingClientRect()
     else {
       // (what comes before the first run is not drawn, as hidden text: it is where that begins)
       let i = Math.max(0, Math.min(o - r.o, r.n - 1))
@@ -413,9 +435,8 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
       if (mid(m) > ys[k]) hi = m
       else lo = m + 1
     }
-    // a line break belongs to the line it ends
-    const r = lo < len ? runAt(lo) : undefined
-    if (r?.text && r.text.data[lo - r.o] === '\n') lo++
+    // a line break belongs to the line it ends; one right after another is a line of its own, an empty one
+    if (lo < len && runAt(lo).text && ends(lo) && !ends(lo - 1)) lo++
     // (nothing but the empty line after the break that ends the paragraph)
     if (lo >= len && !(k === ys.length - 2 && broken)) return undefined
     at.push(lo)
