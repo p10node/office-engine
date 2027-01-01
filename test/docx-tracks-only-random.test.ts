@@ -45,7 +45,7 @@ type Method = NonNullable<{ [K in keyof DocxEditor]: DocxEditor[K] extends (...a
 /** what is no command: it asks something, or is a step of one, or what a room and the view call when something was done */
 type NoCommand =
   | 'all' | 'allSelected' | 'arrow' | 'asIfNever' | 'author' | 'beyond' | 'cameBack' | 'carry' | 'carryOver' | 'cellRange' | 'changeCount' | 'changesElsewhere' | 'changesHere' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'countSent' | 'drawChanges' | 'onTyped' | 'paraShape' | 'passed' | 'recorded' | 'seen' | 'unseen'
-  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteApart' | 'inPlainControl' | 'mayJoin' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'finishAllSent' | 'floating' | 'inRange' | 'extendTo' | 'floatIn' | 'flushHeld' | 'forgetCommand' | 'goTo' | 'gridded' | 'heightAt' | 'heldParas' | 'hfed' | 'hold' | 'holdLink' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast' | 'locate'
+  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteApart' | 'inPlainControl' | 'mayJoin' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'finishAllSent' | 'floating' | 'inRange' | 'extendTo' | 'floatIn' | 'flushHeld' | 'forgetCommand' | 'goTo' | 'gridded' | 'heightAt' | 'heldParas' | 'hfed' | 'hold' | 'holdLink' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast' | 'locate' | 'lookInto'
   | 'moved' | 'moveOf' | 'movesRead' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pasOf' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace' | 'replaying'
   | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'settleAllSent' | 'settleSent' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textOf' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
   | 'tracks' | 'unnumbered' | 'widthAt' | 'without' | 'withRuns' | 'within'
@@ -235,7 +235,7 @@ async function check(seed: number, seen: Seen, skip = new Set<number>()): Promis
 }
 
 /** the ones that found something */
-const FOUND = [218, 268, 296, 534, 542, 826, 886, 1155, 1253, 1293, 1339, 1376, 1523, 1541, 1583, 1623, 1780, 1781, 1820, 1839, 1843, 1856, 2051, 2094, 2451, 20236, 20633, 30178, 30412, 31425, 50546, 70105, 71324, 100443]
+const FOUND = [218, 268, 296, 534, 542, 826, 886, 1155, 1253, 1293, 1339, 1376, 1523, 1541, 1583, 1623, 1780, 1781, 1820, 1839, 1843, 1856, 1921, 2051, 2094, 2451, 20236, 20633, 30178, 30412, 31425, 50546, 70105, 71324, 100443]
 
 test('whatever is done to a document that takes tracked changes only, rejecting all of it gives the document back', async () => {
   const [from, n] = [Number(process.env.FROM ?? 1), Number(process.env.SEEDS ?? 40)]

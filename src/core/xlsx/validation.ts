@@ -6,7 +6,7 @@
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
 import { originOf, type Corner } from './cond-area'
-import { anchoredAt, cornerOf, joined, outside, shiftRuleFormula, shiftSqref, type Piece, type Rewrite, type Shift, deletedBy } from './follow'
+import { anchoredAt, cornerOf, joined, outside, shiftRuleFormula, shiftSqref, type Piece, type Rewrite, type Shift, deletedBy, withCorners } from './follow'
 import { stripFunctionPrefixes, translateRule } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
@@ -43,11 +43,11 @@ export const LIST_TEXT_MAX = 255
 const CELLS = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
 const on = (v: string | undefined) => v === '1' || v === 'true'
 
-/** the ranges of a `sqref` (`A1 B2:C9`) that are cells of a sheet */
+/** the ranges of a `sqref` (`A1 B2:C9`, `B:B`) that are cells of a sheet */
 export function parseSqref(text: string, rows = MAX_ROWS): Range[] {
   const out: Range[] = []
   for (const part of text.trim().split(/\s+/)) {
-    const m = CELLS.exec(part)
+    const m = CELLS.exec(withCorners(part))
     if (!m) continue
     const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
     const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]

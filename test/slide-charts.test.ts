@@ -15,8 +15,8 @@ const axes = (inside = '') => `<c:catAx><c:axId val="1"/>${inside}<c:crossAx val
 const group = (tag: string, inside: string) => `<c:${tag}>${tag.startsWith('bar') && !inside.includes('barDir') ? '<c:barDir val="col"/>' : ''}${inside}<c:axId val="1"/><c:axId val="2"/></c:${tag}>`
 const chart = (plot: string, before = '', after = '', view = '') => `<c:chartSpace ${NS}>${before}<c:chart>${view}<c:autoTitleDeleted val="1"/><c:plotArea>${plot}</c:plotArea></c:chart>${after}</c:chartSpace>`
 
-/** as a slide reads its charts, or (`slides` false) a document */
-const read = async (xml: string, slides = true): Promise<ChartModel> => (await readSavedChart(parseXml(xml), { theme: DEFAULT_THEME, ...(slides ? { slides: true, clear: true } : {}) }))!
+/** as a slide reads its charts, or (`slides` false) a document; `left`: in a file of a later version than Office 2007 */
+const read = async (xml: string, slides = true, left = false): Promise<ChartModel> => (await readSavedChart(parseXml(xml), { theme: DEFAULT_THEME, left, ...(slides ? { slides: true, clear: true } : {}) }))!
 
 interface Text {
   x: number
@@ -159,39 +159,41 @@ describe('data labels without a position', () => {
 })
 
 describe('what a chart on a slide has where its file says nothing', () => {
+  /** in a file of a later version, or (`left` false) of Office 2007 */
+  const saved = (xml: string, left = true) => read(xml, true, left)
   const columns = (n: number, inside = '') => chart(group('barChart', Array.from({ length: n }, (_, i) => ser(i, Q, [5, -3, 4], inside)).join('')) + axes())
 
   test('negative columns are inverted, however many series there are (#1656)', async () => {
-    const inverted = async (xml: string, slides = true) => (await read(xml, slides)).groups[0].series.map((s) => !!s.invertIfNegative)
+    const inverted = async (xml: string, left = true) => (await saved(xml, left)).groups[0].series.map((s) => !!s.invertIfNegative)
     expect(await inverted(columns(3))).toEqual([true, true, true])
     expect(await inverted(columns(3, '<c:invertIfNegative val="0"/>'))).toEqual([false, false, false])
     expect(await inverted(columns(3, '<c:invertIfNegative val="1"/>'), false)).toEqual([true, true, true])
     expect(await inverted(columns(3), false)).toEqual([false, false, false])
-    expect(renderChart(await read(columns(3)), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(3)
+    expect(renderChart(await saved(columns(3)), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(3)
     // the colors still vary with one series only
-    expect((await read(columns(3))).groups[0].varyColors).toBe(false)
-    expect((await read(columns(1))).groups[0].varyColors).toBe(true)
+    expect((await saved(columns(3))).groups[0].varyColors).toBe(false)
+    expect((await saved(columns(1))).groups[0].varyColors).toBe(true)
   })
 
   test('negative columns of several series have the color chosen for them, flat and in 3D (#1656)', async () => {
     const chosen = '<c:extLst><c:ext uri="{6F2FDCE9-48DA-4B69-8628-5D25D57E5C99}"><c14:invertSolidFillFmt><c14:spPr><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></c14:spPr></c14:invertSolidFillFmt></c:ext></c:extLst>'
     const own = '<c:dPt><c:idx val="1"/><c:invertIfNegative val="0"/></c:dPt>'
     const three = (inside = '') => chart(group('barChart', ser(0, Q, [5, -3, 4], inside).replace('</c:ser>', `${chosen}</c:ser>`) + ser(1, Q, [5, -3, 4])) + axes())
-    const count = async (xml: string, slides = true) => (renderChart(await read(xml, slides), 480, 320).match(/fill="#C00000"/gi) ?? []).length
+    const count = async (xml: string, left = true) => (renderChart(await saved(xml, left), 480, 320).match(/fill="#C00000"/gi) ?? []).length
     expect(await count(three())).toBe(1)
-    expect(renderChart(await read(three()), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(1)
-    // a point that says so itself, and a document, whose files say it
+    expect(renderChart(await saved(three()), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(1)
+    // a point that says so itself, and a file of Office 2007
     expect([await count(three(own)), await count(three(), false)]).toEqual([0, 0])
     const solid = (xml: string) => xml.replaceAll('barChart>', 'bar3DChart>').replace('<c:autoTitleDeleted', '<c:view3D/><c:autoTitleDeleted')
     const [plain, colored] = [solid(columns(2)), solid(three())]
-    expect(renderChart(await read(colored), 480, 320)).not.toBe(renderChart(await read(plain), 480, 320))
-    expect(renderChart(await read(solid(three(own))), 480, 320)).toBe(renderChart(await read(plain), 480, 320))
+    expect(renderChart(await saved(colored), 480, 320)).not.toBe(renderChart(await saved(plain), 480, 320))
+    expect(renderChart(await saved(solid(three(own))), 480, 320)).toBe(renderChart(await saved(plain), 480, 320))
   })
 
   test('a dark chart style brings its background, black with round corners (#1650)', async () => {
     const styled = (n: number, after = '') => columns(2).replace('<c:chart>', `<c:style val="${n}"/><c:chart>`).replace('</c:chartSpace>', `${after}</c:chartSpace>`)
     for (const n of [41, 42, 48]) {
-      const m = await read(styled(n))
+      const m = await saved(styled(n))
       expect([m.bg, m.textColor, m.rounded]).toEqual(['#000000', '#ffffff', true])
       expect(renderChart(m, 480, 320)).toMatch(/<rect [^>]*rx="[^"]+"[^>]*fill="#000000"|<rect [^>]*fill="#000000"[^>]*rx=/)
     }
@@ -199,7 +201,8 @@ describe('what a chart on a slide has where its file says nothing', () => {
     expect((await read(styled(2))).bg).toBeNull()
     expect((await read(styled(42, '<c:spPr><a:noFill/></c:spPr>'))).bg).toBeNull()
     expect((await read(styled(42, '<c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr>'))).bg).toBe('#123456')
-    expect((await read(styled(42).replace('<c:style', '<c:roundedCorners val="0"/><c:style'))).rounded).toBeUndefined()
+    expect((await saved(styled(42).replace('<c:style', '<c:roundedCorners val="0"/><c:style'))).rounded).toBeUndefined()
+    expect((await saved(styled(42), false)).rounded).toBeUndefined()
     // a document's: as it was
     expect(await read(styled(42), false)).toMatchObject({ bg: '#262626' })
     expect((await read(styled(42), false)).rounded).toBeUndefined()

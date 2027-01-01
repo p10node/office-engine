@@ -10,7 +10,8 @@
  * (a relationship a file came with and does not use) stays.
  */
 import { dirOf, madeId, type OpcPackage, type Rels } from '../opc'
-import { escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode, takenBranch } from '../raw'
+import type { Gone } from './comments'
+import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode, takenBranch } from '../raw'
 import { parseXml, SLIDE_UNDERSTOOD } from '../xml'
 
 /**
@@ -472,15 +473,16 @@ export function notedOfCopy(noted: Set<string>, from: Rels, to: Rels): Set<strin
 
 /**
  * A file a collaboration joins from keeps what was deleted (the others can still take the deletion back), and says
- * here what that is: a copy that opens it saves what theirs do. No relationship leads to the part; a save that is not
- * for that removes it.
+ * here what that is: a copy that opens it saves what theirs do. And where the shapes were that comments go with
+ * (`places`), so that it shows those where the others do. No relationship leads to the part; a save that is not for
+ * that removes it.
  */
 export const DELETED_PART = 'office-engine/deleted.xml'
 
-export function writeDeleted(pkg: OpcPackage, deleted: Deleted) {
-  if (!deleted.size) return
+export function writeDeleted(pkg: OpcPackage, deleted: Deleted, places: Gone[] = []) {
+  if (!deleted.size && !places.length) return
   const list = [...deleted].map(([slide, noted]) => [slide, [...noted]])
-  pkg.setPart(DELETED_PART, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<deleted xmlns="urn:office-engine:deleted">${escText(JSON.stringify(list))}</deleted>`)
+  pkg.setPart(DELETED_PART, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<deleted xmlns="urn:office-engine:deleted"${places.length ? ` places="${escAttr(JSON.stringify(places))}"` : ''}>${escText(JSON.stringify(list))}</deleted>`)
 }
 
 /** the note of the part; nothing noted when there is none. Throws when the part is there and is not a note. */
@@ -491,4 +493,14 @@ export async function readDeleted(pkg: OpcPackage): Promise<Deleted> {
   const entry = (e: unknown): e is [string, string[]] => Array.isArray(e) && typeof e[0] === 'string' && Array.isArray(e[1]) && e[1].every((k) => typeof k === 'string')
   if (root.n !== 'deleted' || !Array.isArray(list) || !list.every(entry)) throw new Error(`The file is damaged: ${DELETED_PART} cannot be read`)
   return new Map(list.map(([slide, noted]) => [slide, new Set(noted)]))
+}
+
+/** the places the part says; none when there is none, or what it says is none */
+export async function readPlaces(pkg: OpcPackage): Promise<Gone[]> {
+  try {
+    const all: unknown = pkg.has(DELETED_PART) ? JSON.parse(parseXml(await pkg.text(DELETED_PART)).a.places ?? '[]') : []
+    return Array.isArray(all) ? all.filter((x): x is Gone => Array.isArray(x) && typeof x[0] === 'string' && [x[1], x[2], x[3]].every((v) => Number.isFinite(v))) : []
+  } catch {
+    return []
+  }
 }

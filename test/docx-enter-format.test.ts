@@ -183,7 +183,7 @@ describe('a paragraph emptied', () => {
       expect((await e.reopened()).looks()).toEqual(['ab' + LOOK + '|cd', 'last'])
     })
 
-  test('typing over all of it, over several paragraphs too, takes the format it starts with', async () => {
+  test('typing over all of it takes the format it starts with; over several paragraphs deleted, that of the last', async () => {
     const e = await editor(await bareDocx(p(run('ab', RICH), run('cd')) + p(run('ef', '<w:i/>'))))
     opInsert(e.ed, e.select('0', 0, 4), 'x')
     await e.settle()
@@ -194,7 +194,7 @@ describe('a paragraph emptied', () => {
     await e.settle()
     e.select('0', 0)
     e.type('y')
-    expect((await e.reopened()).looks()).toEqual(['y' + LOOK])
+    expect((await e.reopened()).looks()).toEqual(['y<i>'])
   })
 
   test('text without a format leaves none, and nothing is written for it', async () => {

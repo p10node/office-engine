@@ -207,8 +207,45 @@ const STYLE_SWITCH: Record<string, Record<string, string>> = dict({
 const BIG_SIZE: Record<string, string> = dict({ big: '1.2em', Big: '1.623em', bigg: '2.047em', Bigg: '2.470em' })
 const BOX: Side[] = ['top', 'bottom', 'left', 'right']
 const ENCLOSE: Record<string, [Side[], Strike[]]> = dict({ boxed: [BOX, []], fbox: [BOX, []], cancel: [[], ['bltr']], bcancel: [[], ['tlbr']], xcancel: [[], ['bltr', 'tlbr']], sout: [[], ['h']] })
+/** what of a text only says how it looks: its words are shown as they are */
+const TEXT_LOOK = new Set([
+  ...Object.keys(TEXT_CMD), 'textmd', 'textsc', 'textsl', 'uline', ...Object.keys(STYLE_SWITCH), ...Object.keys(FONT_SWITCH), 'em', 'sl', 'sc', 'bfseries', 'mdseries', 'itshape', 'slshape', 'scshape', 'upshape',
+  'rmfamily', 'sffamily', 'ttfamily', 'normalfont', 'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'relax', 'protect', 'strut', 'null', 'allowbreak', 'nobreak',
+  '-', '/', '@',
+])
+/** the accents of a text: the mark put on the next letter, and what stands where there is none */
+const TEXT_ACCENT: Record<string, [string, string]> = dict({
+  "'": ['\u0301', '\u00b4'], '`': ['\u0300', '`'], '^': ['\u0302', '^'], '"': ['\u0308', '\u00a8'], '~': ['\u0303', '~'], '=': ['\u0304', '\u00af'], '.': ['\u0307', '\u02d9'],
+  u: ['\u0306', '\u02d8'], v: ['\u030c', '\u02c7'], H: ['\u030b', '\u02dd'], r: ['\u030a', '\u02da'], c: ['\u0327', '\u00b8'], k: ['\u0328', '\u02db'], d: ['\u0323', '.'], b: ['\u0331', '_'],
+})
+/** the letters and signs of a text that have a command */
+const TEXT_SIGN: Record<string, string> = dict({
+  ss: '\u00df', SS: '\u1e9e', ae: '\u00e6', AE: '\u00c6', oe: '\u0153', OE: '\u0152', o: '\u00f8', O: '\u00d8', aa: '\u00e5', AA: '\u00c5', l: '\u0142', L: '\u0141', i: '\u0131', j: '\u0237', dh: '\u00f0', DH: '\u00d0', dj: '\u0111',
+  DJ: '\u0110', th: '\u00fe', TH: '\u00de', ng: '\u014b', NG: '\u014a', S: '\u00a7', P: '\u00b6', pounds: '\u00a3', copyright: '\u00a9', dag: '\u2020', ddag: '\u2021', ldots: '\u2026', dots: '\u2026', LaTeX: 'LaTeX', TeX: 'TeX',
+  textasciitilde: '~', textasciicircum: '^', textunderscore: '_', textbraceleft: '{', textbraceright: '}', textdollar: '$', textless: '<', textgreater: '>', textbar: '|', textbardbl: '\u2016',
+  textendash: '\u2013', textemdash: '\u2014', textellipsis: '\u2026', textquoteleft: '\u2018', textquoteright: '\u2019', textquotedblleft: '\u201c', textquotedblright: '\u201d', textdegree: '\u00b0', textregistered: '\u00ae',
+  textcopyright: '\u00a9', texttrademark: '\u2122', textsterling: '\u00a3', texteuro: '\u20ac', textbullet: '\u2022', textdagger: '\u2020', textdaggerdbl: '\u2021', textsection: '\u00a7', textparagraph: '\u00b6',
+  textexclamdown: '\u00a1', textquestiondown: '\u00bf', guillemotleft: '\u00ab', guillemotright: '\u00bb',
+})
+/** the spaces of a text */
+const TEXT_SPACE: Record<string, string> = dict({ ' ': ' ', ',': '\u2009', ';': '\u2009', ':': '\u2009', '>': '\u2009', thinspace: '\u2009', enspace: '\u2002', nobreakspace: '\u00a0', newline: ' ', quad: '\u2003', qquad: '\u2003\u2003', '\\': ' ' })
 /** escapes that are their character */
 const ESCAPED: Record<string, string> = dict({ '%': '%', $: '$', '#': '#', '&': '&', _: '_', '{': '{', '}': '}' })
+
+/** commands of a text whose inside is math, also where their arguments would be words */
+const MATH_INSIDE = new Set(['left', 'begin', 'substack', 'not'])
+
+/** where math in a text that began before `from` ends, or its group: at the first `close` that is in no {…} */
+function endOf(src: string, from: number, close: '$' | '\\)' | '}'): number {
+  let depth = 0
+  for (let j = from; j < src.length; j++) {
+    if (!depth && src.startsWith(close, j)) return j
+    if (src[j] === '\\') j++
+    else if (src[j] === '{') depth++
+    else if (src[j] === '}') depth--
+  }
+  return -1
+}
 
 const isLetter = (c: string) => /^\p{L}$/u.test(c)
 const isDigit = (c: string | undefined) => c !== undefined && c >= '0' && c <= '9'
@@ -222,6 +259,8 @@ class Parser {
   private dstyle: boolean
   /** the \tag{…} of the row being read */
   private tag?: MNode
+  /** the arguments are words: of a command in a text (\text{\fbox{two words}}), of this look */
+  private words?: { variant?: string }
   /** commands not known, for the error message */
   readonly unknown: string[] = []
 
@@ -520,6 +559,7 @@ class Parser {
 
   /** an argument: a {group} or one token */
   private arg(): MNode {
+    if (this.words) return this.text(this.raw(), this.words.variant)
     const t = this.peek()
     if (t === null || t === '}' || t === '&' || t === '^' || t === '_' || t === '\\\\' || t === '\\end' || t === '\\right') throw new TexError('Missing argument')
     // one digit is one token: \frac12, x^23 (the 3 is not in the script)
@@ -830,7 +870,7 @@ class Parser {
     return this.node(el('merror', [mtext('\\' + name)]))
   }
 
-  /** \text{…}: words, with $…$ math inside */
+  /** \text{…}: words, with $…$ or \(…\) math inside */
   private text(src: string, variant?: string): MNode {
     const parts: MNode[] = []
     let buf = ''
@@ -838,32 +878,95 @@ class Parser {
       if (buf) parts.push(this.node(mtext(buf, variant ? { mathvariant: variant } : undefined)))
       buf = ''
     }
-    for (let j = 0; j < src.length; j++) {
+    /** the accents that wait for their letter, the innermost first */
+    let accents: [string, string][] = []
+    /** text, the first letter of it with the accents that wait (without a letter they stand alone) */
+    const put = (text: string, letter = true) => {
+      if (accents.length && letter) {
+        const [first] = text
+        // (an i or j has no dot under a mark)
+        const base = first === '\u0131' ? 'i' : first === '\u0237' ? 'j' : first
+        text = (base + accents.map((a) => a[0]).join('')).normalize('NFC') + text.slice(first.length)
+      } else if (accents.length) text = accents.map((a) => a[1]).join('') + text
+      accents = []
+      buf += text
+    }
+    /** what `read` makes of the text from `from` on, as a parser of its own; where it stopped */
+    const part = (from: number, to: number, words: boolean, read: (p: Parser) => MNode | null) => {
+      put('', false)
+      flush()
+      const inner = new Parser(to < src.length ? src.slice(0, to) : src, words && this.dstyle)
+      inner.i = from
+      inner.depth = this.depth + 1
+      if (inner.depth > MAX_DEPTH) throw new TexError('Nested too deeply')
+      if (words) inner.words = { variant }
+      const n = read(inner)
+      if (n) parts.push(n)
+      this.unknown.push(...inner.unknown)
+      this.tag ??= inner.tag
+      this.made += inner.made
+      return inner.i
+    }
+    const math = (from: number, to: number) => part(from, to, false, (p) => p.top())
+    /** past the white space at `j`, which ends a command */
+    const spaces = (j: number) => {
+      while (/\s/.test(src[j] ?? '')) j++
+      return j
+    }
+    for (let j = 0; j < src.length; ) {
       const c = src[j]
       if (c === '\\') {
-        const m = /^\\([a-zA-Z]+|.)/s.exec(src.slice(j, j + 40))
-        const cmd = m?.[1] ?? ''
-        j += cmd.length
-        if (ESCAPED[cmd] !== undefined) buf += ESCAPED[cmd]
-        else if (cmd === ' ' || cmd === ',' || cmd === ';' || cmd === ':') buf += cmd === ' ' ? ' ' : '\u2009'
-        else if (cmd === 'quad' || cmd === 'qquad') buf += cmd === 'quad' ? '\u2003' : '\u2003\u2003'
-        else if (cmd === 'textbackslash') buf += '\\'
-        else if (cmd === '\\') buf += ' '
-        else if (ORD[cmd] || UPRIGHT[cmd] || OP[cmd]) buf += ORD[cmd] ?? UPRIGHT[cmd] ?? OP[cmd]
-        // \textbf{…} and the like inside: their text
+        const cmd = /^\\([a-zA-Z]+|.)/su.exec(src.slice(j, j + 40))?.[1] ?? ''
+        j += 1 + cmd.length
+        const accent = TEXT_ACCENT[cmd]
+        const symbol = ORD[cmd] || UPRIGHT[cmd] || OP[cmd]
+        if (accent) {
+          accents.unshift(accent)
+          j = spaces(j)
+        } else if (ESCAPED[cmd] !== undefined) put(ESCAPED[cmd], false)
+        else if (TEXT_SPACE[cmd] !== undefined) put(TEXT_SPACE[cmd], false)
+        else if (cmd === 'textbackslash') put('\\', false)
+        else if (TEXT_SIGN[cmd] !== undefined) {
+          put(TEXT_SIGN[cmd], isLetter(TEXT_SIGN[cmd]))
+          // (the space behind a symbol of math is kept)
+          if (!symbol) j = spaces(j)
+        } else if (cmd === '(') {
+          const e = endOf(src, j, '\\)')
+          if (e < 0) throw new TexError('Unclosed \\( in \\text')
+          math(j, e)
+          j = e + 2
+        } else if (cmd === 'color') {
+          // (what follows it in its group)
+          const e = endOf(src, j, '}')
+          j = part(j, e < 0 ? src.length : e, false, (p) => {
+            const model = p.rawOpt()
+            const c = colorOf(p.raw(), model)
+            const rest = p.text(p.s.slice(p.i), variant)
+            p.i = p.s.length
+            return c ? p.node(el('mstyle', [rest], { mathcolor: c })) : rest
+          })
+        } else if (symbol) put(symbol)
+        else if (!TEXT_LOOK.has(cmd)) {
+          // as anywhere in a formula: a gap, a frame, a sign; one that is not known is shown as written
+          const [at, unknown] = [j, this.unknown.length]
+          j = part(j, src.length, !MATH_INSIDE.has(cmd), (p) => p.command(cmd))
+          if (j === at && this.unknown.length === unknown && isLetter(cmd[0] ?? '')) j = spaces(j)
+        }
       } else if (c === '$') {
-        const e = src.indexOf('$', j + 1)
+        const e = endOf(src, j + 1, '$')
         if (e < 0) throw new TexError('Unclosed $ in \\text')
-        flush()
-        const inner = new Parser(src.slice(j + 1, e), false)
-        inner.depth = this.depth + 1
-        if (inner.depth > MAX_DEPTH) throw new TexError('Nested too deeply')
-        parts.push(inner.top())
-        this.made += inner.made
-        j = e
-      } else if (c === '~') buf += '\u00a0'
-      else if (c !== '{' && c !== '}') buf += c
+        math(j + 1, e)
+        j = e + 1
+      } else {
+        // (a surrogate pair is one letter)
+        const ch = String.fromCodePoint(src.codePointAt(j)!)
+        j += ch.length
+        if (ch === '{') continue
+        if (ch === '}') accents.length && put('', false)
+        else put(ch === '~' ? '\u00a0' : ch, isLetter(ch) || isDigit(ch))
+      }
     }
+    put('', false)
     flush()
     return parts.length === 1 ? parts[0] : this.node(el('mrow', parts))
   }
