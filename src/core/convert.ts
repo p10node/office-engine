@@ -1169,36 +1169,7 @@ class BodyWriter {
 
   /** a table filling `width` px: its cells laid out on a grid (spans merge grid cells) */
   private table(t: ImportTable, width: number): string {
-    // the grid: where each cell starts, past the cells of rows above that span down into the row
-    const below: number[] = []
-    // (which cell each grid column is under, while one spans down into it)
-    const owner: (ImportCell | undefined)[] = []
-    const placed = t.rows.map((row) => {
-      const out: { cell: ImportCell | null; col: number; span: number }[] = []
-      let col = 0
-      const skipMerged = () => {
-        while ((below[col] ?? 0) > 0) {
-          // one continuation as wide as the cell it continues: Word merges down only cells of the same span
-          let span = 1
-          while ((below[col + span] ?? 0) > 0 && owner[col + span] === owner[col]) span++
-          out.push({ cell: null, col, span })
-          for (let k = 0; k < span; k++) below[col + k]--
-          col += span
-        }
-      }
-      for (const cell of row) {
-        skipMerged()
-        const span = Math.max(1, Math.min(64, cell.colSpan ?? 1))
-        out.push({ cell, col, span })
-        for (let k = 0; k < span; k++) {
-          below[col + k] = Math.max(0, Math.min(1000, cell.rowSpan ?? 1) - 1)
-          owner[col + k] = cell
-        }
-        col += span
-      }
-      skipMerged()
-      return out
-    })
+    const placed = onGrid(t.rows)
     const cols = Math.max(1, ...placed.map((r) => r.reduce((n, c) => Math.max(n, c.col + c.span), 0)))
     const total = Math.round(width * TW_PX)
     const shares = t.widths?.length === cols ? t.widths : Array.from({ length: cols }, () => 1 / cols)
@@ -1235,6 +1206,39 @@ class BodyWriter {
     })
     return x + '</w:tbl>'
   }
+}
+
+/** the rows of a table on its grid: where each cell starts, past the cells of rows above that span down into the row (null: the continuation of one) */
+export function onGrid<C extends { colSpan?: number; rowSpan?: number }>(rows: C[][]): { cell: C | null; col: number; span: number }[][] {
+  const below: number[] = []
+  // (which cell each grid column is under, while one spans down into it)
+  const owner: (C | undefined)[] = []
+  return rows.map((row) => {
+    const out: { cell: C | null; col: number; span: number }[] = []
+    let col = 0
+    const skipMerged = () => {
+      while ((below[col] ?? 0) > 0) {
+        // one continuation as wide as the cell it continues: Word merges down only cells of the same span
+        let span = 1
+        while ((below[col + span] ?? 0) > 0 && owner[col + span] === owner[col]) span++
+        out.push({ cell: null, col, span })
+        for (let k = 0; k < span; k++) below[col + k]--
+        col += span
+      }
+    }
+    for (const cell of row) {
+      skipMerged()
+      const span = Math.max(1, Math.min(64, cell.colSpan ?? 1))
+      out.push({ cell, col, span })
+      for (let k = 0; k < span; k++) {
+        below[col + k] = Math.max(0, Math.min(1000, cell.rowSpan ?? 1) - 1)
+        owner[col + k] = cell
+      }
+      col += span
+    }
+    skipMerged()
+    return out
+  })
 }
 
 /**

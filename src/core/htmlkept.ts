@@ -38,8 +38,8 @@ function signature(src: string, el: LElement): string {
   if (!attrs.length) return ''
   // (a link's other attributes are asked for while its address is in the document: see `items`)
   if (el.tagName === 'A' && el.getAttribute('href') !== null) return `<a ${attrs.sort().join(' ')} to ${el.getAttribute('href')!.trim()}>`
-  // (the tag's name may change: a paragraph made a heading)
-  return `<${LOOKS.has(el.tagName) ? el.tagName.toLowerCase() : ''} ${attrs.sort().join(' ')}>`
+  // (the tag's name may change: a paragraph made a heading, a `<q>` whose marks are text now a `<span>`)
+  return `<${LOOKS.has(el.tagName) ? el.tagName.toLowerCase() : el.tagName === 'Q' ? 'span' : ''} ${attrs.sort().join(' ')}>`
 }
 
 /** what of the source a paragraph of the file is: where it stands, and whether it is still in the document */

@@ -151,13 +151,19 @@ describe('tables made by chance', () => {
       const parts = Array.from({ length: 1 + Math.floor(rnd() * 3) }, () => {
         const own = said()
         const tag = pick(['thead', 'tbody', 'tfoot', ''])
-        return tag ? `<${tag}${attrs(own)}>${row([...around, own])}${row([...around, own])}</${tag}>` : row(around)
+        const from = want.length
+        const text = tag ? `<${tag}${attrs(own)}>${row([...around, own])}${row([...around, own])}</${tag}>` : row(around)
+        return { tag, text, cells: want.slice(from) }
       })
-      const src = `<div${attrs(around[0])}><table${attrs(around[1])}>${parts.join('\n')}</table></div>`
+      const src = `<div${attrs(around[0])}><table${attrs(around[1])}>${parts.map((p) => p.text).join('\n')}</table></div>`
       seen.add(src)
-      expect(await html(src)).toEqual(want)
+      // (the first head stands above the other parts, the first foot below them)
+      const [head, foot] = ['thead', 'tfoot'].map((tag) => parts.find((p) => p.tag === tag))
+      const place = (p: (typeof parts)[number]) => (p === head ? 0 : p === foot ? 2 : 1)
+      const stands = [...parts].sort((a, b) => place(a) - place(b)).flatMap((p) => p.cells)
+      expect(await html(src)).toEqual(stands)
       const at = Math.floor(rnd() * want.length)
-      expect(await typed(src, at, 'Z')).toBe(src.replace(`>c${at}<`, `>c${at}Z<`))
+      expect(await typed(src, stands.indexOf(want[at]), 'Z')).toBe(src.replace(`>c${at}<`, `>c${at}Z<`))
     }
     expect(seen.size).toBeGreaterThan(110)
   }, 60_000)

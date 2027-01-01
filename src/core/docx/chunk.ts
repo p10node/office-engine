@@ -9,7 +9,7 @@
  */
 import { parasToDocx, textToParas } from '../convert'
 import { isZip } from '../filetype'
-import { htmlToParas, parseHtml } from '../html'
+import { htmlToParas } from '../html'
 import { importParas } from '../htmlimport'
 import { isRtf } from '../legacy'
 import { rtfToDocx } from '../legacy/rtf'
@@ -124,9 +124,9 @@ const walk = (list: RChild[], visit: (n: RNode) => void) => {
   for (const n of list) if (isNode(n)) visit(n), walk(n.c, visit)
 }
 
-/** a page of HTML as a document; `area`: the room there is for its tables and pictures, px */
-function pageDocx(html: string, area: { w: number; h: number }): Promise<Blob> {
-  return parasToDocx(importParas(htmlToParas(html, false, { tables: true }), { levels: true }), { area, page: {} })
+/** a page of HTML as a document; `area`: the room there is for its tables and pictures, px; `anew`: see `Read.anew` */
+function pageDocx(html: string, area: { w: number; h: number }, anew: () => void): Promise<Blob> {
+  return parasToDocx(importParas(htmlToParas(html, false, { tables: true, anew }), { levels: true }), { area, page: {} })
 }
 
 class Taker {
@@ -139,7 +139,7 @@ class Taker {
   /** the document's styles by type and name, and their ids */
   private styles?: { named: Map<string, string>; ids: Set<string | undefined> }
   readonly notes = new Set<string>()
-  /** a page among them has tags out of place (see `OpenResult.misnested`) */
+  /** a page among them was read otherwise before (see `OpenResult.misnested`) */
   misnested = false
   /** the document has no text beside the embedded files */
   bare = false
@@ -218,8 +218,7 @@ class Taker {
       const text = packed ? '' : readText(bytes, type, undefined, undefined, page).text
       const saved = packed ? bytes : page && isMhtml(text) ? new TextEncoder().encode(text) : undefined
       const html = page ? (saved ? mhtmlToHtml(saved, { decoded: !packed }) : text) : ''
-      if (parseHtml(html).misnested) this.misnested = true
-      docx = await (page ? pageDocx(html, area) : parasToDocx(textToParas(text), { area }))
+      docx = await (page ? pageDocx(html, area, () => void (this.misnested = true)) : parasToDocx(textToParas(text), { area }))
     }
     const zip = await ZipArchive.open(own ? new BufferSource(bytes) : new BlobSource(docx))
     this.pay(zip.list().reduce((n, e) => n + e.size, 0))

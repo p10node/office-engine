@@ -11,7 +11,7 @@ export interface HtmlBlock {
   paras: ImportPara[]
   /** how many paragraphs of a document they are */
   count: number
-  /** it has tags out of place (see `OpenResult.misnested`) */
+  /** it was read otherwise before (see `OpenResult.misnested`) */
   misnested?: true
 }
 

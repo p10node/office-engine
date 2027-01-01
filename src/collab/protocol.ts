@@ -488,8 +488,12 @@
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
  * - 165: HTML with tags out of place is read as browsers read it: cells in no row, a form around rows, a text between
  *   the cells of a table (it stands before the table), an end tag in a cell for what is open around the table (it ends
- *   nothing), `</br>` and a `</p>` without its `<p>` (the line ends). So are blocks of HTML in Markdown, and HTML in a
- *   document (each copy reads the upload itself): see `MISNESTED_REV`
+ *   nothing), `</br>` and a `</p>` without its `<p>` (the line ends), `</h2>` in an `<h1>`. The foot of a table written
+ *   before its rows stands below them, its head above them, and no cell reaches out of the part it is in; a row of a
+ *   table in a cell is a line with a tab between two cells, none for the white space there, and has no empty line
+ *   before a block. `&copy2024` is read as © and 2024, `&#150;` as the dash of Windows-1252, and `?a=1&copy=2` as the
+ *   address it is; a `<q>` has its quotation marks. So are blocks of HTML in Markdown, and HTML in a document (each
+ *   copy reads the upload itself): see `MISNESTED_REV`
  */
 export const OPS_REV = 165
 
@@ -528,7 +532,7 @@ export const DIAGRAM_REV = 77
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 80
 
-/** the same for a file with tags of HTML out of place (`OpenResult.misnested`), which opens as another document since */
+/** the same for a file whose HTML has tags out of place, or is read otherwise for what else revision 165 says (`OpenResult.misnested`): it opens as another document since */
 export const MISNESTED_REV = 165
 
 /**

@@ -384,7 +384,7 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   })
 }
 
-/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, that text between two rules at the start shows, and (of an HTML file too) that tags are out of place (see `OpenResult.itemHeads`, `OpenResult.firstRule`, `OpenResult.misnested`) */
+/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, that text between two rules at the start shows, and (of an HTML file too) that its HTML was read otherwise before (see `OpenResult.itemHeads`, `OpenResult.firstRule`, `OpenResult.misnested`) */
 export interface MarkdownSays {
   titles?: Record<string, string>
   itemHeads?: true

@@ -265,8 +265,20 @@ describe('the documents a diagram is drawn into', () => {
     ['a.html', '<table><td>a</td></table>', MISNESTED_REV],
     ['a.html', '<div><table><tr><td>a</div>b</td></tr></table></div>', MISNESTED_REV],
     ['a.html', '<p>a</br>b</p>', MISNESTED_REV],
-    ['a.html', '<table><thead><tr><th>a<tfoot><tr><td>b<tbody><tr><td>c</table>', HTML_REV],
+    ['a.html', '<table><thead><tr><th>a<tbody><tr><td>b<tfoot><tr><td>c</table>', HTML_REV],
+    ['a.html', '<table><thead><tr><th>a<tfoot><tr><td>c<tbody><tr><td>b</table>', MISNESTED_REV],
+    ['a.html', '<p>&copy; 2024, a&nbsp;b AT&T</p>', HTML_REV],
+    ['a.html', '<p>&copy2024</p>', MISNESTED_REV],
+    ['a.html', '<p>&#150;</p>', MISNESTED_REV],
+    ['a.html', '<h1>a</h2>b', MISNESTED_REV],
+    ['a.html', '<style>q{quotes:none}</style><p>a <q>b</q></p>', HTML_REV],
+    ['a.html', '<p>a <q>b</q></p>', MISNESTED_REV],
+    ['a.html', '<table><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td></tr></table>', HTML_REV],
+    ['a.html', '<table><tr><td>a<table><tr><td></td><td>c</td></tr></table></td></tr></table>', MISNESTED_REV],
+    ['a.html', '<table><tr><td>a<table><tr><td>b</td>\n<td>c</td></tr></table></td></tr></table>', MISNESTED_REV],
+    ['a.html', '<table><tr><td>a<table><tr><td>b</td><td><p>c</p></td></tr></table></td></tr></table>', MISNESTED_REV],
     ['a.md', 'a\n\n<table>\n<td>a</td>\n</table>\n', MISNESTED_REV],
+    ['a.md', 'a\n\n<p>a <q>b</q></p>\n', MISNESTED_REV],
   ]
   for (const [name, text, needs] of FILES)
     test(`a room of ${JSON.stringify(text.slice(0, 40))} (${name}) edited before revision ${needs} is refused, one edited at it is joined`, async () => {
