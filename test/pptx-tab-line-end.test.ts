@@ -8,8 +8,8 @@ const para = (text: string, over: Partial<ParaSpec> = {}): ParaSpec => ({
   runs: text.split('|').map((t) => (t === '\n' ? { text: '', style, br: true } : { text: t, style })), align: 'left', marL: 0, indent: 0, before: 0, after: 0, emptySize: 16, tabDef: 96, tabBreaks: true, ...over,
 })
 /** each line as its words with where they begin, `0` standing for ten digits (89 px) */
-async function laid(text: string, over: Partial<ParaSpec> = {}, width = 280, wrap = true): Promise<string[]> {
-  const out = await layoutParagraphs(new FontBook([]), [para(text.replace(/0/g, '0000000000'), over)], width, { wrap })
+async function laid(text: string, over: Partial<ParaSpec> = {}, width = 280, wrap = true, breakAt?: number): Promise<string[]> {
+  const out = await layoutParagraphs(new FontBook([]), [para(text.replace(/0/g, '0000000000'), over)], width, { wrap, breakAt })
   return out.lines!.map((l) => {
     const words: string[] = []
     for (const x of out.items.slice(l.start, l.end)) {
@@ -52,6 +52,12 @@ test('a tab with no text after it makes no line; one that fits stays, and so doe
   // (a stop at the end of the line is on it)
   expect(await laid('00\tb', { tabDef: 280 })).toEqual(['00@0', 'b@0'])
   expect(await laid('00\tb', { tabDef: 280.4 })).toEqual(['00@0', 'b@0'])
+})
+
+test('a block as wide as its text has the lines of its box, aligned in itself', async () => {
+  // (the tab behind the second word fits in the box, not in the block: it does not begin the next line)
+  for (const width of [200, 280]) expect(await laid('00\tb\t00', { tabDef: 90 }, width, true, 280)).toEqual(['00@0 b@180', '00@0'])
+  expect(await laid('00\tb\t00', { tabDef: 90, align: 'right' }, 200, true, 280)).toEqual(['00@11 b@191', '00@22'])
 })
 
 test('as before: right, centre and decimal stops, lines that do not wrap, text that is not a slide’s', async () => {

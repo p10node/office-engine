@@ -95,6 +95,8 @@ export interface ParaSpec {
 export interface LayoutOptions {
   /** break lines at the width (default true) */
   wrap?: boolean
+  /** the width lines are broken and tabs are set at, where they are then aligned in another: a block as wide as its text has the lines of its box */
+  breakAt?: number
   /**
    * a line longer than the width runs over on the sides its alignment gives: centred on both, right-aligned to the
    * left (without it, every such line starts at the left)
@@ -355,8 +357,9 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const bulletW = place ? Math.max(place.room, markW) : 0
     const marR = p.marR ?? 0
     const firstX = place ? place.at + bulletW : p.marL + p.indent
-    const avail = (first: boolean) => Math.max(0, width - marR - (first ? firstX : p.marL))
-    const lines = breakLines(runs, avail, opts.wrap !== false, p, width - marR, firstX)
+    const edge = (opts.breakAt ?? width) - marR
+    const avail = (first: boolean) => Math.max(0, edge - (first ? firstX : p.marL))
+    const lines = breakLines(runs, avail, opts.wrap !== false, p, edge, firstX)
     const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
     if (empty) {
       // an empty paragraph is one line of its end size
@@ -389,7 +392,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       // a line of nothing but a break: as high as an empty paragraph
       if (!above && !below) above = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
       const baseline = y + above
-      const room = avail(li === 0)
+      const room = Math.max(0, width - marR - (li === 0 ? firstX : p.marL))
       const extra = Math.max(0, room - line.width)
       const free = opts.spill ? room - line.width : extra
       // justified: the room left goes to the spaces between words (not to those that end the line)

@@ -795,7 +795,7 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, breakAt: colW, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }

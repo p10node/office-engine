@@ -191,6 +191,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
   // with the line at the margin; so do those of a centred or right-aligned paragraph of a document)
   const align = !doc || (!rtl && /^(center|right)$/.test(pel.style.textAlign)) ? pel.style.textAlign : undefined
+  /** whether the lines of a slide begin at the side their text starts at */
+  const begins = !align || align === 'justify' || align === (rtl ? 'right' : 'left')
   // (a contents line whose text ends before its number: read with the room for that from the start, see below)
   const plain = doc && !rtl && pel.style.textAlignLast !== 'justify'
   const early = plain && parseFloat(pel.style.paddingRight) > 0 && (stops.length ? stops[stops.length - 1].a : tabs[0].dataset.ptab) === 'right'
@@ -314,7 +316,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       if ((over > TAB_SLACK || text === 'above') && !hasInk(textBetween(pel, t, undefined))) {
         // (PowerPoint: with no text after it, it makes no line. Where the line does not begin at the side its text starts
         // at it takes no room: the text would be moved by it, which it is not in the PDF)
-        w = text !== 'above' && (!align || align === 'justify' || align === (rtl ? 'right' : 'left')) ? w - over : 0
+        w = text !== 'above' && begins ? w - over : 0
       } else if (text === 'above') turn = true
       else if (over > TAB_SLACK && text && at.x > indL + 0.5 && stopAfter(indL).pos <= right + TAB_SLACK) {
         yield () => (t.dataset.turn = 'on')
@@ -324,6 +326,9 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         w = gapTo(at)[0]
       }
       w -= Math.max(0, at.x + w - right + 0.05)
+    } else if (!doc) {
+      // (lines that do not wrap: the same)
+      if (!begins && !hasInk(textBetween(pel, t, undefined))) w = 0
     } else if (doc && !held && !shift) {
       const text = textBefore(pel, t)
       turn = text === 'above'

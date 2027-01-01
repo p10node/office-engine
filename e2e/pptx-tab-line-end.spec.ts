@@ -75,6 +75,43 @@ test('right to left the stops count from the right', async () => {
   expect(v.errors).toEqual([])
 })
 
+test('in a text centered as a block the tabs go by the width of its box, not by that of the text', async () => {
+  const block = ' anchorCtr="1"'
+  const v = await open(
+    box(10, 0, para('ab\tcd\tef\tgh\tij'), block) +
+      box(11, 110, para('ab\tcd') + para('ab\tcd\tef'), block) +
+      box(12, 220, para('ab\tcd\tef'), `${block} wrap="none"`) +
+      box(13, 330, para('אב\tגד\tהו', ' algn="r" rtl="1"'), block) +
+      box(14, 440, para('other'), block),
+  )
+  /** the places by how far they are from the first word of the box, and the middle of the text from that of the box */
+  const from = async (id: number) => {
+    const all = (await words(v, id)).map((p) => [...p.matchAll(/(\S+) (-?[\d.]+),(\d+)/g)].map((m) => ({ word: m[1], x: Number(m[2]), line: m[3] })))
+    return all.map((p) => p.map((w) => `${w.word} ${Math.round((w.x - all[0][0].x) / 5) * 5},${w.line}`).join(' '))
+  }
+  expect(await from(10)).toEqual(['ab 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1'])
+  expect(await from(11)).toEqual(['ab 0,0 cd 100,0', 'ab 0,0 cd 100,0 ef 200,0'])
+  expect(await from(12)).toEqual(['ab 0,0 cd 100,0 ef 200,0'])
+  expect(await from(13)).toEqual(['אב 0,0 גד 100,0 הו 200,0'])
+  // (and the block is in the middle still: as far from one side as from the other)
+  const sides = await text(v, 11).evaluate((e) => {
+    const [a, b] = [e.getBoundingClientRect(), e.firstElementChild!.getBoundingClientRect()]
+    return [b.left - a.left, a.right - b.right]
+  })
+  expect(sides[0]).toBeGreaterThan(20)
+  expect(Math.abs(sides[0] - sides[1])).toBeLessThan(1)
+  // typed in the box: the same places
+  await text(v, 14).getByText('other').click()
+  await v.page.keyboard.press('ControlOrMeta+End')
+  await v.page.keyboard.type('\tcd\tef\tgh\tij')
+  await v.page.waitForTimeout(200)
+  expect(await from(14)).toEqual(['other 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1'])
+  await v.page.keyboard.press('Escape')
+  await v.page.waitForTimeout(200)
+  expect(await from(14)).toEqual(['other 0,0 cd 100,0 ef 200,0 gh 300,0 ij 100,1'])
+  expect(v.errors).toEqual([])
+})
+
 test('while it is typed: the tab goes to the next line when text comes after it, and back when that is taken away', async () => {
   const v = await open(box(10, 0, para('ab\tcd\tef\tgh')) + box(11, 150, para('other')))
   await text(v, 10).click({ position: { x: 4, y: 6 } })
