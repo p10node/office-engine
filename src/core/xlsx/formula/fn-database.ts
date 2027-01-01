@@ -129,8 +129,10 @@ export const DATABASE: Record<string, FnDef> = {
   }),
   DGET: A(3, 3, (a, ev) => {
     const { col, recs } = select(a, ev, false)
-    if (!recs.length) throw ERR.VALUE
-    if (recs.length > 1) throw ERR.NUM
-    return recs[0][col] ?? null
+    // (a record whose field is empty has nothing to give: it is neither the one found nor one too many)
+    const filled = recs.filter((r) => (r[col] ?? null) !== null)
+    if (!filled.length) throw ERR.VALUE
+    if (filled.length > 1) throw ERR.NUM
+    return filled[0][col]
   }),
 }

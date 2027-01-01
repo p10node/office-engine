@@ -12,6 +12,7 @@
 import { createElement, type ReactNode } from 'react'
 import { decimalAt } from '../../core/decimal'
 import type { ParaStyle } from '../../core/docx/types'
+import { layoutRooms } from './rooms'
 
 const PX = 96 / 72
 
@@ -67,7 +68,8 @@ function stopsOf(attr: string): Stop[] {
 /**
  * The width, on its first line, of what stands between the tab `from` and the tab `to` (the end of the paragraph
  * without one), px on screen; `upTo`: of so many characters of it (below 0: all). Read text by text: a range over the
- * elements between the two is not read the same by every browser.
+ * elements between the two is not read the same by every browser. (A box around text, `data-bdr`, is wider than its text:
+ * its start counts where it is behind `from`, its end where that is before `to` and all is asked for.)
  */
 function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined, upTo = -1): number {
   const doc = pel.ownerDocument
@@ -76,16 +78,18 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   let top: number | undefined
   let a = Infinity
   let b = -Infinity
-  const add = (rects: Iterable<DOMRect>) => {
+  const add = (rects: Iterable<DOMRect>, left = true, right = true) => {
     for (const r of rects) {
       if (!r.width) continue
       top ??= r.top
       // (what goes on on the next line is not what stands at the stop)
       if (Math.abs(r.top - top) > r.height / 2) continue
-      a = Math.min(a, r.left)
-      b = Math.max(b, r.right)
+      if (left) a = Math.min(a, r.left)
+      if (right) b = Math.max(b, r.right)
     }
   }
+  const boxes: Element[] = []
+  const all = upTo < 0
   let started = false
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n === from) started = true
@@ -99,6 +103,7 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       const floats = e.matches('.de-float, .de-float-of, .de-flow-float, .de-flow-strut')
       if (whole && !floats) add([e.getBoundingClientRect()])
       if (whole || floats) walker.currentNode = lastIn(e)
+      else if (e.hasAttribute('data-bdr')) boxes.push(e)
       continue
     }
     const len = n.textContent?.length ?? 0
@@ -107,7 +112,11 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
     add(range.getClientRects())
     if (upTo >= 0 && (upTo -= len) < 0) break
   }
-  return b > a ? b - a : 0
+  if (b <= a) return 0
+  for (const e of boxes) add(e.getClientRects(), true, all && !(to && e.contains(to)))
+  const around = all && from.closest('[data-bdr]')
+  if (around && !(to && around.contains(to))) add(around.getClientRects(), false)
+  return b - a
 }
 
 /** in an object that is drawn elsewhere and is on no line (see `takesNoRoom`) */
@@ -600,6 +609,8 @@ function widthOf(els: HTMLElement[], n: number): number {
       rects.push(...range.getClientRects())
     }
     for (const r of rects) if (r.width) [left, right] = [Math.min(left, r.left), Math.max(right, r.right)]
+    // (the box around it begins before its text)
+    if (rects.length && el.hasAttribute('data-bdr')) left = Math.min(left, el.getBoundingClientRect().left)
     if (n <= 0) break
   }
   return right > left ? right - left : 0
@@ -610,7 +621,10 @@ const undecimal = (el: HTMLElement) => {
   el.style.removeProperty('--docx-decimal-at')
 }
 
-/** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */
+/**
+ * lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`:
+ * see `ParaView`), then the room of the pictures in its lines, which tabs may move to the next one
+ */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
   for (const el of root.querySelectorAll<HTMLElement>('[data-held]')) {
@@ -625,6 +639,7 @@ export function layoutTabs(root: ParentNode | null | undefined) {
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
   layoutParas(paras)
   for (const pel of apart) layoutParas([pel])
+  layoutRooms(root)
 }
 
 /** `k` shares of the paragraph's width and `c` px */

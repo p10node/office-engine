@@ -9,6 +9,7 @@ import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT, mirrored } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { addDocProps, type DocProps } from './legacy/props'
+import { quoteColor } from './markdown/quotebar'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
 import { sheetName } from './names'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML, wmlNotesXml } from './ooxml'
@@ -830,6 +831,8 @@ export interface ImportPara {
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
+  /** of an item: how many of these begin in it (`- > text`; none in `> - text`) */
+  quoteIn?: number
   /** how deep in list items a paragraph that is no item itself is (a second paragraph or a code block of one) */
   indent?: number
   image?: ImportImage
@@ -1112,7 +1115,7 @@ class BodyWriter {
       }
       prevList = list
       // (a quote within a quote has two bars; the space after the bar says how deep it is to whoever reads it back)
-      const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="BFBFBF"/>` : ''
+      const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="${quoteColor(p.quoteIn)}"/>` : ''
       const rule = p.rule ? '<w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/>' : ''
       if (quote || rule) pPr += `<w:pBdr>${quote}${rule}</w:pBdr>`
       if (p.bidi) pPr += '<w:bidi/>'
@@ -1205,7 +1208,9 @@ class BodyWriter {
     const grid = shares.map((f) => Math.max(1, Math.round(f * total)))
     const line = t.borders ? 'w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"' : 'w:val="nil"'
     const borders = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((side) => `<w:${side} ${line}/>`).join('')
-    let x = `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblLook w:val="0000"/></w:tblPr>`
+    // (said here: without it, and with no style of tables in the document, Word leaves none)
+    const cellSpace = '<w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>'
+    let x = `<w:tbl><w:tblPr><w:tblW w:w="${total}" w:type="dxa"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/>${cellSpace}<w:tblLook w:val="0000"/></w:tblPr>`
     x += `<w:tblGrid>${grid.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`
     placed.forEach((row, r) => {
       x += '<w:tr>'
@@ -1309,7 +1314,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   }
   const rels = relsXml(
     body,
-    `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/>` + (fresh ? `<Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : '') + (notes ? `<Relationship Id="rId4" Type="${REL}/footnotes" Target="footnotes.xml"/>` : ''),
+    `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` + (notes ? `<Relationship Id="rId4" Type="${REL}/footnotes" Target="footnotes.xml"/>` : ''),
   )
   const pack = new OoxmlPack('word/document.xml', DOCX_MIME)
   pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${spaces(body)}><w:body>${body}${sect}</w:body></w:document>`)
@@ -1320,16 +1325,14 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
     pack.add('word/footnotes.xml', wmlNotesXml('footnote', notes, `xmlns:w="${W}" xmlns:r="${REL}"${spaces(notes)}`), `${WML_CT}.footnotes+xml`)
     pack.add('word/_rels/footnotes.xml.rels', relsXml(notes, ''))
   }
-  if (fresh) {
-    // (what Word 2013 and later write in theirs: without it a document opens in compatibility mode)
-    const compat = [['compatibilityMode', 15], ['overrideTableStyleFontSizeAndJustification', 1], ['enableOpenTypeFeatures', 1], ['doNotFlipMirrorIndents', 1], ['differentiateMultirowTableHeaders', 1]]
-    pack.add(
-      'word/settings.xml',
-      `${XML}<w:settings xmlns:w="${W}"><w:characterSpacingControl w:val="doNotCompress"/><w:compat>${compat.map(([k, v]) => `<w:compatSetting w:name="${k}" w:uri="http://schemas.microsoft.com/office/word" w:val="${v}"/>`).join('')}</w:compat></w:settings>`,
-      `${WML_CT}.settings+xml`,
-    )
-    addDocProps(pack, fresh.props)
-  }
+  // (what Word 2013 and later write in theirs: without it a document opens in compatibility mode, and its tables stand as in one of Word 2010)
+  const compat = [['compatibilityMode', 15], ['overrideTableStyleFontSizeAndJustification', 1], ['enableOpenTypeFeatures', 1], ['doNotFlipMirrorIndents', 1], ['differentiateMultirowTableHeaders', 1]]
+  pack.add(
+    'word/settings.xml',
+    `${XML}<w:settings xmlns:w="${W}"><w:characterSpacingControl w:val="doNotCompress"/><w:compat>${compat.map(([k, v]) => `<w:compatSetting w:name="${k}" w:uri="http://schemas.microsoft.com/office/word" w:val="${v}"/>`).join('')}</w:compat></w:settings>`,
+    `${WML_CT}.settings+xml`,
+  )
+  if (fresh) addDocProps(pack, fresh.props)
   for (const m of media) pack.addMedia(`word/media/${m.name}`, m.data)
   return pack.pack()
 }

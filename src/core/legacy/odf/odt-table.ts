@@ -1,4 +1,5 @@
 /** OpenDocument tables in text (table:table) → WordprocessingML tables: column grid, spans, borders, shading, padding. */
+import { styleOf, thickness } from '../../docx/border-lines'
 import { tblHeadXml } from '../word'
 import { children, isRtl, type ONode, toHex, toPt, turned } from './common'
 import { bdrXml, border, borders, type Bdr, SIDES, tw, type Side } from './odt-props'
@@ -139,8 +140,9 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
 
   const rowBg = (row: Row) => toHex(host.props('table-row', row.node.attrs['table:style-name'], 'style:table-row-properties')['fo:background-color'])
   const tableBg = toHex(tp['fo:background-color'])
+  const thick = (b: Bdr | undefined) => (b && b.val !== 'nil' ? thickness(styleOf(b.val), b.sz / 8) : 0)
   // what a cell style says, worked out once per style
-  const looks = new Map<string, { borders: string; fill?: string; clear: boolean; rest: string; pad: Partial<Record<Side, number>> }>()
+  const looks = new Map<string, { borders: string; fill?: string; clear: boolean; rest: string; pad: Partial<Record<Side, number>>; line: Record<'top' | 'bottom', number> }>()
   const lookOf = (name: string | undefined) => {
     let l = looks.get(name ?? '')
     if (l) return l
@@ -163,6 +165,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
       clear: p['fo:background-color'] === 'transparent',
       rest,
       pad,
+      line: { top: thick(bdr.top), bottom: thick(bdr.bottom) },
     }
     looks.set(name ?? '', l)
     return l
@@ -174,6 +177,26 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     return { x, pad: l.pad }
   }
 
+  // the least height of a row has the margins of its cells and its lines in it; in Word, and in an .odt Word writes, they
+  // come on top of it: the most any cell that begins in the row has, and the widest line above it (see `leastHeight`)
+  const around = rows.map(() => 0)
+  if (!host.byWord) {
+    const line = Array<number>(nrows + 1).fill(0)
+    placed.forEach(({ out }, r) => {
+      const most = { top: 0, bottom: 0 }
+      for (const [c, e] of out) {
+        if (e.covered || c >= ncols) continue
+        const l = lookOf(e.node.attrs['table:style-name'])
+        const end = Math.min(nrows, r + e.rs)
+        for (const s of ['top', 'bottom'] as const) most[s] = Math.max(most[s], l.pad[s] ?? 0)
+        line[r] = Math.max(line[r], l.line.top)
+        line[end] = Math.max(line[end], l.line.bottom)
+      }
+      around[r] = most.top + most.bottom
+    })
+    line.forEach((w, r) => (around[Math.min(r, nrows - 1)] += w))
+  }
+
   let first = pbb
   let body = ''
   rows.forEach((row, r) => {
@@ -183,7 +206,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     let trPr = ''
     if (rp['fo:keep-together'] === 'always') trPr += '<w:cantSplit/>'
     if (exact && exact > 0) trPr += `<w:trHeight w:val="${tw(exact)}" w:hRule="exact"/>`
-    else if (min && min > 0) trPr += `<w:trHeight w:val="${tw(min)}" w:hRule="atLeast"/>`
+    else if (min && min > around[r]) trPr += `<w:trHeight w:val="${tw(min - around[r])}" w:hRule="atLeast"/>`
     if (row.header) trPr += '<w:tblHeader/>'
     trPr += host.mark(row.node)
     const bg = rowBg(row) ?? tableBg

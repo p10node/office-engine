@@ -299,6 +299,9 @@ export function notElsewhere(body: Block[], bi: number, count: number, next: Blo
   return next.filter((b, i) => next.indexOf(b) === i && (!outside.some((x) => sameBlock(x, b)) || (b.t === 'p' && range.some((x) => sameBlock(x, b)))))
 }
 
+/** the margin at the left and right of a cell of a table made here (pt), Word's own */
+export const CELL_PAD = 5.4
+
 /** New table model (rows × cols) with simple single borders. */
 export function newTable(rowsN: number, colsN: number, width: number, mk: () => Paragraph): Table {
   const border = '0.5pt solid #000000'
@@ -307,7 +310,7 @@ export function newTable(rowsN: number, colsN: number, width: number, mk: () => 
     t: 'tbl',
     cols: new Array(colsN).fill(w),
     rows: Array.from({ length: rowsN }, () => ({
-      cells: Array.from({ length: colsN }, () => ({ blocks: [mk()], colSpan: 1, rowSpan: 1, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4] as [number, number, number, number] })),
+      cells: Array.from({ length: colsN }, () => ({ blocks: [mk()], colSpan: 1, rowSpan: 1, borders: { t: border, r: border, b: border, l: border }, pad: [0, CELL_PAD, 0, CELL_PAD] as [number, number, number, number] })),
     })),
   }
 }
@@ -374,7 +377,7 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
   const occ: boolean[][] = []
   const rows: Table['rows'] = []
   const nCols = columnsIn(seeds)
-  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill, set: { shd: true } } : {}) })
+  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, CELL_PAD, 0, CELL_PAD], ...(c.fill ? { shd: c.fill, set: { shd: true } } : {}) })
   seeds.forEach((row, ri) => {
     const cells: TableCell[] = []
     let g = 0

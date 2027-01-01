@@ -77,7 +77,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * save="host" (the page receives the saved file, by the `save` event, in place of a download),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * date-order ("dmy" | "mdy": which comes first in the dates of a CSV / TSV file that does not say it; see DocViewer `dateOrder`);
- * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
+ * auto-format (what a document changes as it is typed: "links", "lists", "typography"; "false": nothing; without it: links and lists);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
  * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
  * changes the room does not have yet are not kept on the device).
@@ -306,7 +306,7 @@ export class OfficeViewerElement extends ElementBase {
 function formatAttr(v: string | null): MountOptions['autoFormat'] {
   if (v === null) return undefined
   const names = v.toLowerCase().split(/[\s,]+/)
-  return { links: names.includes('links'), typography: names.includes('typography') }
+  return { links: names.includes('links'), lists: names.includes('lists'), typography: names.includes('typography') }
 }
 
 /** the `fonts` attribute: a JSON list of fonts by URL; anything else is ignored, with a warning */

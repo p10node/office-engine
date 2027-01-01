@@ -252,13 +252,13 @@ function shareLines(all: Worked[], cols: number) {
 
 /**
  * The lines and margins of a cell by the sides of the page. A right-to-left table is said as if it were not one and shown
- * mirrored: the left of a cell is on its right. Screen and PDF both take them from here.
+ * mirrored: the line left of a cell is on its right. Its margins are not: Word has them left and right as they are said,
+ * if only by w:start and w:end. Screen and PDF both take them from here.
  */
 export function shownCell(t: Table, c: TableCell): Pick<TableCell, 'borders' | 'pad'> {
   const borders = settledLines(t)?.get(c) ?? c.borders
   if (!t.bidi) return borders === c.borders ? c : { borders, pad: c.pad }
-  const [top, right, bottom, left] = c.pad
-  return { borders: { t: borders.t, r: borders.l, b: borders.b, l: borders.r }, pad: [top, left, bottom, right] }
+  return { borders: { t: borders.t, r: borders.l, b: borders.b, l: borders.r }, pad: c.pad }
 }
 
 /** a line of a cell as it is weighed: the whole thickness, the number of lines, the order of the kinds, how dark it is */
@@ -323,9 +323,89 @@ function settledLines(t: Table): Map<TableCell, TableCell['borders']> | undefine
 /** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
 export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')
 
-/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px) */
-export function tableLeft(t: Table, total: number, width: number): number {
+/**
+ * How far a table reaches past the text around it in a document of Word 2010 or earlier (`DocxMeta.oldTables`), pt: at the
+ * side its rows begin by the margin of its first cell, so that the text in it is in line with that around it, and at the
+ * other, where its width is a share of the text's, by that of the last cell of the row. A table in a cell does not.
+ */
+export function tableReach(t: Table): [begin: number, end: number] {
+  const cells = t.rows[0]?.cells ?? []
+  const gap = t.look?.gap ?? 0
+  return [(cells[0]?.pad[3] ?? 0) + gap, (cells[cells.length - 1]?.pad[1] ?? 0) + gap]
+}
+
+/** the width (pt) that a table's own is a share of, where the text is `width` wide; `reach`: see `tableReach` */
+export const shareOf = (width: number, reach: readonly number[] | undefined): number => width + (reach ? reach[0] + reach[1] : 0)
+
+/**
+ * What a floating table of such a document has outside of the place it is given, left and right (pt): the margin of its
+ * first cell, and that of the table, whatever its cells say. Its indent counts there, which Word 2013 leaves alone; a
+ * right-to-left one keeps its left edge.
+ */
+export function floatReach(t: Table, reach: readonly number[]): [left: number, right: number] {
+  const right = t.look?.own.mar?.right ?? t.look?.style.wholeTable?.mar?.right ?? 5.4
+  return [t.bidi ? 0 : reach[0] - (t.indL ?? 0), right]
+}
+
+/**
+ * How far out of the text a table of such a document begins (pt). One at the side its rows begin goes out only where an
+ * indent is said, by it or by its style, if only 0: Word counts that one to the text of the first cell. With none (a file
+ * without Word's own table style) it begins at the text itself, though a share of the width still has the margins in it.
+ * One put to the other side goes out there, but not in a text box (`boxed`).
+ */
+export const tableShift = (t: Table, reach: readonly number[] | undefined, boxed?: boolean): number =>
+  !reach || (t.align === 'right' ? boxed : t.look?.noIndent) ? 0 : reach[0]
+
+/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px); `reach`, `boxed`: see `tableShift` */
+export function tableLeft(t: Table, total: number, width: number, reach?: readonly number[], boxed?: boolean): number {
   const side = tableSide(t)
-  const indent = t.align ? 0 : (t.indL ?? 0) * (4 / 3)
+  const indent = ((t.align ? 0 : (t.indL ?? 0)) - tableShift(t, reach, boxed)) * (4 / 3)
   return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
+}
+
+const lineRoom = (css: string | undefined) => (parseLine(css)?.w ?? 0) * (4 / 3)
+const between = new WeakMap<Table, { lines: number[]; unders: number[] }>()
+
+/**
+ * The room the lines between the rows of a table take (px), which the rows' heights have in them as in Word: `lines[r]`
+ * above row r (at the end, below the last), the widest border of the cells on both sides of it; `unders[r]`: of the cells
+ * that end in row r alone. None where cells stand apart: each has its own lines.
+ */
+export function rowLines(t: Table): { lines: number[]; unders: number[] } {
+  let have = between.get(t)
+  if (have) return have
+  const n = t.rows.length
+  const lines = Array<number>(n + 1).fill(0)
+  const unders = Array<number>(n).fill(0)
+  if (!t.look?.gap)
+    t.rows.forEach((row, ri) => {
+      for (const cell of row.cells) {
+        const last = Math.min(ri + Math.max(1, cell.rowSpan), n) - 1
+        lines[ri] = Math.max(lines[ri], lineRoom(cell.borders.t))
+        unders[last] = Math.max(unders[last], lineRoom(cell.borders.b))
+      }
+    })
+  unders.forEach((v, ri) => (lines[ri + 1] = Math.max(lines[ri + 1], v)))
+  between.set(t, (have = { lines, unders }))
+  return have
+}
+
+/**
+ * How high a row of no exact height is at least (px), 0 where the file does not say. Word gives the height a row says to
+ * its text alone: the margins of the cells, the most any of them has, and the lines come on top. `line`: the room the
+ * lines above and below the row take of it; the lines of cells that stand apart are added here, the room between them
+ * is not.
+ */
+export function leastHeight(t: Table, ri: number, line: number): number {
+  const row = t.rows[ri]
+  if (!row.h) return 0
+  const most = (of: (c: TableCell) => number) => row.cells.reduce((m, c) => Math.max(m, of(c)), 0)
+  const own = t.look?.gap ? most((c) => lineRoom(c.borders.t) + lineRoom(c.borders.b)) : line
+  return (row.h + most((c) => c.pad[0]) + most((c) => c.pad[2])) * (4 / 3) + own
+}
+
+/** the height (px) the file gives a row on the screen, 0 for none: CSS shares a line between two rows out among them */
+export function rowHeight(t: Table, ri: number): number {
+  const { lines } = rowLines(t)
+  return t.rows[ri].exact ? (t.rows[ri].h ?? 0) * (4 / 3) : leastHeight(t, ri, (lines[ri] + lines[ri + 1]) / 2)
 }

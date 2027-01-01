@@ -12,7 +12,7 @@ import type { DrawItem, Page } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, mode, para } from './docx-builder'
 import { testFont } from './font-builder'
 
 const EM = testFont({ family: 'Test Em', advance: 1000, space: 500 })
@@ -35,7 +35,7 @@ const anchor = ({ w, h, x = 0, vRel = 'paragraph', wrap = 'wrapSquare', side = '
   `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" behindDoc="0"><wp:positionH relativeFrom="column">${alignRight ? '<wp:align>right</wp:align>' : `<wp:posOffset>${x * PT}</wp:posOffset>`}</wp:positionH><wp:positionV relativeFrom="${vRel}"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="${w * PT}" cy="${h * PT}"/>${wrap === 'wrapSquare' ? `<wp:wrapSquare wrapText="${side}"/>` : `<wp:${wrap}/>`}<wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`
 
 async function layout(body: string): Promise<Page[]> {
-  const blob = await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Test Em" w:hAnsi="Test Em"/><w:sz w:val="24"/>', files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' })
+  const blob = await bareDocx(body, { settings: mode(15), rPrDefault: '<w:rFonts w:ascii="Test Em" w:hAnsi="Test Em"/><w:sz w:val="24"/>', files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' })
   const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
   const doc = await DocxDocument.open(pkg, (await pkg.mainPart()).path)
   return docxPages(await readDocx(doc), { fonts: new FontBook([{ family: 'Test Em', src: EM }]), part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null) })

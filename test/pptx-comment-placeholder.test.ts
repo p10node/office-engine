@@ -94,21 +94,23 @@ describe('a comment on a placeholder', () => {
     expect(await d.part()).toBe(strFromU8(unzipSync(new Uint8Array(await file.arrayBuffer()))[PART]))
   })
 
-  test('stays where the document has it when the placeholder is moved, or gets another layout, also in the saved file', async () => {
+  test('goes with the placeholder when that is moved, or gets another layout, also in the saved file', async () => {
     for (const change of ['move', 'layout']) {
       const d = await open(deck({ shapes: sp(2, 'type="title"') + BOX, on: [2], layout: LAYOUT }))
       const title = d.model.els.find((e) => 'sid' in e && e.sid === 2)!
       if (change === 'move') await d.engine.call('pptx.shapes', [0, [{ op: 'xfrm', top: 2, box: { ...title.box, x: 400, y: 300 } }]])
-      else {
+      let to = [410, 320]
+      if (change === 'layout') {
         const { layouts, current } = (await d.engine.call('pptx.layouts', [0])) as { layouts: { path: string }[]; current?: string }
         await d.engine.call('pptx.shapes', [0, [{ op: 'layout', layout: layouts.find((l) => l.path !== current)!.path }]])
         // (the title stands elsewhere now)
         const now = ((await d.engine.call('pptx.slide', [0])) as SlideModel).els.find((e) => 'sid' in e && e.sid === 2)!
         expect([now.box.x, now.box.y]).not.toEqual([title.box.x, title.box.y])
+        to = [now.box.x + 10, now.box.y + 20].map((v) => Math.round(v * 10) / 10)
       }
-      expect(await d.at(2)).toEqual([50, 50])
+      expect(await d.at(2)).toEqual(to)
       const again = await open((await d.engine.call('save', [])) as Blob)
-      expect(await again.at(2)).toEqual([50, 50])
+      expect(await again.at(2)).toEqual(to)
     }
   })
 })

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { leastHeight, rowLines } from '../src/core/docx/table-look'
 import type { Block, DocxMeta, Paragraph, Table } from '../src/core/docx/types'
 import type { SlideEl, SlideModel } from '../src/core/pptx/types'
 import type { BlockOut } from '../src/core/xlsx/types'
@@ -183,6 +184,9 @@ describe('pages', () => {
     expect(tbl.rows[0].cells[0].shd).toBe('#1d4ed8')
     expect(cellText(tbl, 1, 2)).toBe('1480.5')
     expect(cellText(tbl, 3, 1)).toBe('21')
+    // (every row 20 pt high with the margins of its cells and its lines, the last with the one below the table)
+    const { lines } = rowLines(tbl)
+    expect(tbl.rows.map((_, r) => Math.round(leastHeight(tbl, r, lines[r] + (r === 3 ? lines[4] : 0)) * 0.75))).toEqual([20, 20, 20, 20])
 
     // footnote: a superscript mark in the text, the note after the body
     const noted = paras.find((p) => textOf(p).startsWith('Readings are averaged'))!

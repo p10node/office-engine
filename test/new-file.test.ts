@@ -104,8 +104,10 @@ describe('#410 a new document is on the paper and in the language of who makes i
   })
 
   test('what is made of a file does not depend on who opens it: no paper, language or date of theirs', async () => {
-    for (const b of [await parasToDocx([]), await rowsToXlsx([]), await blankPptx()]) expect([...(await parts(b)).keys()].filter((k) => /docProps|settings/.test(k))).toEqual([])
+    for (const b of [await parasToDocx([]), await rowsToXlsx([]), await blankPptx()]) expect([...(await parts(b)).keys()].filter((k) => /docProps/.test(k))).toEqual([])
     const p = await parts(await parasToDocx([]))
+    // (only how Word lays it out, see docx-old-tables.test.ts)
+    expect(p.get('word/settings.xml')).not.toMatch(/Lang|rsid/)
     expect(p.get('word/document.xml')).toContain('<w:pgSz w:w="12240" w:h="15840"/>')
     expect(p.get('word/styles.xml')).toContain('<w:lang w:val="en-US"/>')
   })

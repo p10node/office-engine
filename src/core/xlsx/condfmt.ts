@@ -721,10 +721,14 @@ class Pass {
     const { at, colors } = rule.scale!
     const points = at.map((t) => this.threshold(rule, t))
     if (points.some((p) => p === undefined)) return undefined
-    const p = points as number[]
+    // (as in Excel: the limits from low to high, whatever order they are given in; the colors stay in theirs. Where they
+    // are all one number, the value is at the highest)
+    const p = (points as number[]).sort((a, b) => a - b)
+    if (v >= p[p.length - 1]) return colors[colors.length - 1]
     if (v <= p[0]) return colors[0]
-    for (let i = 1; i < p.length; i++) if (v <= p[i]) return mix(colors[i - 1], colors[i], p[i] > p[i - 1] ? (v - p[i - 1]) / (p[i] - p[i - 1]) : 1)
-    return colors[colors.length - 1]
+    let i = 1
+    while (v > p[i]) i++
+    return mix(colors[i - 1], colors[i], (v - p[i - 1]) / (p[i] - p[i - 1]))
   }
 
   /** the icon of `v`, null for "No Cell Icon"; undefined where the thresholds give no number */

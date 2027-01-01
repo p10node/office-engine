@@ -9,7 +9,7 @@ import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { docxToText } from '../src/react/file/text'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, mode, para } from './docx-builder'
 import { caret, load, tableAt } from './docx-table-harness'
 import { testFont } from './font-builder'
 
@@ -27,7 +27,7 @@ const exact = (px: number) => `<w:trHeight w:val="${px * 15}" w:hRule="exact"/>`
 const HIDDEN = '<w:hidden/>'
 
 const open = async (body: string, styles = '') => {
-  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { rPrDefault: RPR, styles }))))
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { rPrDefault: RPR, styles, settings: mode(15) }))))
   return DocxDocument.open(pkg, (await pkg.mainPart()).path)
 }
 const first = async (body: string, styles = '') => tableAt((await readDocx(await open(body, styles))).blocks)

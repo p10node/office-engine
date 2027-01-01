@@ -382,6 +382,13 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
       own = false
       return true
     }
+    // Some fonts take "é" apart into "e" and its accent, for their rules to place the accent. Marks are not placed here,
+    // the composed glyph has them where they belong, and it is what stands for the character in a PDF
+    const whole = (from: number, to: number | undefined, glyph: number, parts: number[]) => {
+      const c = text.slice(from, to ?? seg.to)
+      if ([...c.normalize('NFC')].length > 1 || [...c.normalize('NFD')].length < 2) return undefined
+      return parts.reduce((w, g) => w + font.advanceOf(g), 0) === font.advanceOf(glyph) ? 'as wide' : 'other'
+    }
     advances = []
     dx = []
     // (right to left, a shaper orders and mirrors everything)
@@ -391,7 +398,7 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
       const joining = forms && JOINING[seg.iso]
       // (the forms go by the place of each letter in the whole text, as the clusters do)
       const tag = joining || seg.tag
-      let ok = !font.gsub || substitute(font.gsub, tag, ids, clusters, ligatures, joining ? forms! : undefined)
+      let ok = !font.gsub || substitute(font.gsub, tag, ids, clusters, ligatures, joining ? forms! : undefined, shaped || joining ? undefined : whole)
       if (ids.some((g) => g > 0xffff)) {
         const kept = ids.map((g, i) => [g, clusters[i]]).filter(([g, at]) => g <= 0xffff || !zero.push(at))
         refill(ids, kept.map((x) => x[0]))

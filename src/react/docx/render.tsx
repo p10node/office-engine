@@ -1,24 +1,25 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { cellDecimal } from '../../core/docx/cell-decimal'
-import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
+import { drawsNothing, gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
+import { formParts, smallCapParts, smallCapSize } from '../../core/docx/capitals'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
-import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import type { Clear, DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
 import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
-import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
+import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
-import { beside, spaceOf } from '../../core/docx/spacing'
-import { columnWidths } from '../../core/docx/table-fit'
+import { beside, cellEdges, edgeStyle, spaceOf, type Edges } from '../../core/docx/spacing'
+import { columnWidths, fitIn } from '../../core/docx/table-fit'
 import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
-import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
+import { isHidden, rowHeight, shownCell, shownRows, shareOf, tableFrame, tableReach, tableShift, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
-import { lineRatio } from './line-height'
+import { lineDepth, lineRatio } from './line-height'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -32,7 +33,7 @@ import { aroundText, fitToText, framesOf, groupElement, pictureElement, turnedSi
 import { FloatOnPage } from './float'
 import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './flow'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
-import { bandsOf, capOf } from '../../core/docx/wrap'
+import { bandsOf, capOf, clearsIn } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
 import { boxHeight, onHeight, sayHeight } from './box-height'
 import { WordArtView } from './wordart'
@@ -41,7 +42,7 @@ import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
 import { drawnKey } from './walk'
 import { highlight, languageOf, type Token } from '../../core/syntax'
-import { sizeObserver } from '../common/dom'
+import { sizeObserver, winOf } from '../common/dom'
 
 export interface RenderCtx {
   client: DocumentClient
@@ -56,6 +57,8 @@ export interface RenderCtx {
   editable: boolean
   /** the spaces of two paragraphs are added up (see `DocxMeta`) */
   addSpace?: boolean
+  /** tables stand with the text of their first cell in line with the text around them (see `DocxMeta`) */
+  oldTables?: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
   web?: boolean
   /** for the web page: the text is not on pages, and reflows (see `flow.tsx`) */
@@ -64,6 +67,10 @@ export interface RenderCtx {
   repeat?: boolean
   /** in a table cell */
   cell?: boolean
+  /** in a text box */
+  boxed?: boolean
+  /** in a cell whose text is turned: what is above a line there is at its side on the page */
+  turned?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
   inHeading?: boolean
   /** a header or footer: it is on every page, its headings are none of the document's */
@@ -86,6 +93,8 @@ export interface RenderCtx {
   inLine?: boolean
   /** in a table cell: how wide its text is (px), for the floats placed by the cell */
   cellWidth?: number
+  /** outside a cell, on pages: how wide the text is (px), for a table that is a share of it */
+  textWidth?: number
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -127,13 +136,13 @@ export function authorColor(author: string | undefined): string {
  * `run`'s style as a tracked change: inserted text underlined, deleted text struck through, in the author's colour,
  * with the lines the text has of its own (struck-through text inserted is still struck through). One style for all
  * the lines: solid, as the change's. (Longhands only, here and in `runCss`: React warns when a run's style changes
- * and has both a shorthand and one of its longhands.)
+ * and has both a shorthand and one of its longhands.) `apart`: `letters` draws the line through deleted text.
  */
-function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
+function trackCss(tc: TrackMark, run: CSSProperties, apart?: boolean): CSSProperties {
   const color = authorColor(tc.author)
   const own = String(run.textDecorationLine ?? '').split(' ').filter((x) => x && x !== 'none')
-  const line = tc.k === 'ins' ? 'underline' : 'line-through'
-  return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' '), textDecorationColor: color, textDecorationStyle: 'solid' }
+  const line = tc.k === 'ins' ? 'underline' : apart ? '' : 'line-through'
+  return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' ').trim() || 'none', textDecorationColor: color, textDecorationStyle: 'solid' }
 }
 
 /** the fill of a cell of a row, or column, that was put in or deleted: Word's light blue and pink, over its own */
@@ -172,7 +181,6 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (s.hl || s.shd) css.background = cssColor(s.hl ?? s.shd)
   if (s.va) css.verticalAlign = s.va === 'sup' ? 'super' : 'sub'
   if (s.caps) css.textTransform = 'uppercase'
-  if (s.smallCaps) css.fontVariant = 'small-caps'
   if (s.spacing) css.letterSpacing = `${s.spacing}pt`
   // (the text of a document has neither, see `.de-doc`, unless the run asks)
   const set = fontFeatures(s, s.sz ?? usual, text)
@@ -180,7 +188,7 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (set.ligatures) css.fontVariantLigatures = 'common-ligatures'
   // (raised letters make their line higher, as in Word; smaller ones are raised from where they stand)
   if (s.pos) css.verticalAlign = s.va ? `calc(${s.va === 'sup' ? 0.51 : -0.31}em + ${s.pos}pt)` : `${s.pos}pt`
-  if (s.em) Object.assign(css, emphasis(s.em))
+  if (s.em) Object.assign(css, emphasis(s.em, inSmallCaps(s)))
   const fx = effectOf(s)
   if (fx) {
     if (fx.ink) css.color = fx.ink
@@ -190,13 +198,19 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   return css
 }
 
-const emphasis = (em: NonNullable<RunStyle['em']>): CSSProperties => ({
-  textEmphasis: em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot',
+/** `small`: of small capitals, where the marks are drawn by elements (see `marked`) and those of the browser only take their room */
+const emphasis = (em: NonNullable<RunStyle['em']>, small: boolean): CSSProperties => ({
+  textEmphasis: `${em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot'}${small ? ' transparent' : ''}`,
   // (in turned text the sides have other names, see `.de-turn`)
   textEmphasisPosition: em === 'underDot' ? 'var(--de-under, under)' : 'var(--de-over, over)',
 })
-/** the line through the text is not the color of the one under it: it is drawn by an element of its own (CSS has one color for both) */
-const struckApart = (s: RunStyle) => !!s.uc && !!s.u && s.u !== 'none' && (!!s.strike || !!s.dstrike)
+/** in small capitals (All caps goes before) */
+const inSmallCaps = (s: RunStyle) => !!s.smallCaps && !s.caps
+/**
+ * The line through the text is drawn by an element of its own: it is not the color of the one under it (CSS has one color
+ * for both), or the text has letters of two sizes
+ */
+const struckApart = (s: RunStyle) => (!!s.strike || !!s.dstrike) && ((!!s.uc && !!s.u && s.u !== 'none') || inSmallCaps(s))
 
 /** a line of a box on screen, in a color CSS takes */
 const screenBorder = (b: Border, side: LineSide) => screenLine({ ...b, color: cssColor(b.color) ?? 'currentColor' }, side)
@@ -205,22 +219,24 @@ const imageOf = (layer: string) => layer.slice(0, layer.indexOf('") ') + 2)
 const placeOfLayer = (layer: string): string[] => layer.slice(imageOf(layer).length + 1).split(/ \/ | (?=repeat-|border-box)/)
 
 /**
- * The box around a run (w:bdr). It takes no room of the line: what it adds on a side goes off its margin there. `l`,
- * `r`: the text before or after it has the same box, which goes on around it.
+ * The box around a run (w:bdr). Its lines, with their distance from the text, take room on all four sides, as in Word:
+ * the line is higher by them (not one of an exact height). `l`, `r`: the text before or after it has the same box, which
+ * goes on around it.
  */
-function runBoxCss(b: Border, l: boolean, r: boolean): CSSProperties {
+function runBoxCss(b: Border, l: boolean, r: boolean, exact?: boolean): CSSProperties {
   const sides = (['top', 'bottom', ...(l ? [] : ['left']), ...(r ? [] : ['right'])] as LineSide[]).map((side) => screenBorder(b, side))
   const line = sides[0].border
   const layers = sides.flatMap((s) => s.layer ?? [])
   const space = b.space ?? 0
-  const out = `${-(b.w + space)}pt`
   return {
     // (sides of the line, not of the page: the text of a cell can be turned)
     borderBlock: line,
     paddingBlock: `${space}pt`,
+    // (the height of a line of `.de-p`, see the style sheet, with the box in it)
+    ...(exact ? {} : { lineHeight: `max(var(--docx-least, 0pt), calc(var(--docx-lh, 1) * (var(--docx-ratio, 1.17) * 1em + ${2 * (b.w + space)}pt)))` }),
     ...(layers.length ? { backgroundImage: layers.map(imageOf).join(', '), backgroundPosition: layers.map((x) => placeOfLayer(x)[0]).join(', '), backgroundSize: layers.map((x) => placeOfLayer(x)[1]).join(', '), backgroundRepeat: layers.map((x) => placeOfLayer(x)[2]).join(', '), backgroundOrigin: 'border-box', backgroundClip: 'border-box' } : {}),
-    ...(l ? {} : { borderInlineStart: line, paddingInlineStart: `${space}pt`, marginInlineStart: out }),
-    ...(r ? {} : { borderInlineEnd: line, paddingInlineEnd: `${space}pt`, marginInlineEnd: out }),
+    ...(l ? {} : { borderInlineStart: line, paddingInlineStart: `${space}pt` }),
+    ...(r ? {} : { borderInlineEnd: line, paddingInlineEnd: `${space}pt` }),
     boxDecorationBreak: 'clone',
     WebkitBoxDecorationBreak: 'clone',
   }
@@ -230,8 +246,8 @@ function boxSides(runs: Inline[], i: number): string {
   const own = JSON.stringify(boxOf(runs[i]))
   const same = (step: number) => {
     let k = i + step
-    // (a run with nothing in it is not between the two)
-    while (runs[k]?.t === 'text' && !(runs[k] as { text: string }).text) k += step
+    // (a run with nothing in it, or with hidden text, is not between the two)
+    while (runs[k] && ((runs[k].t === 'text' && !(runs[k] as { text: string }).text) || drawsNothing(runs[k]))) k += step
     const b = boxOf(runs[k])
     return !!b && JSON.stringify(b) === own
   }
@@ -239,9 +255,9 @@ function boxSides(runs: Inline[], i: number): string {
 }
 const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'text' || x.t === 'ref' || x.t === 'field') ? x.s.bdr : undefined)
 /** the style of a run with its box, `sides` of which its neighbours go on with */
-const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => {
+const boxed = (css: CSSProperties, s: RunStyle, sides = '', exact?: boolean): CSSProperties => {
   if (!s.bdr) return css
-  const box = runBoxCss(s.bdr, sides.includes('l'), sides.includes('r'))
+  const box = runBoxCss(s.bdr, sides.includes('l'), sides.includes('r'), exact)
   if (!box.backgroundImage) return { ...css, ...box }
   // (drawn lines are images over the run's fill)
   const { background, ...rest } = css
@@ -258,20 +274,86 @@ const MARK = { dot: '\u2022', underDot: '\u2022', circle: '\u25e6', comma: '\ufe
 
 /**
  * Text with a mark at each letter that takes no room of its line, for lines of an exact height: `text-emphasis` makes a
- * line higher. (Elements in the line, not boxes: a line is broken where it is without them.)
+ * line higher; and for small capitals, whose marks it puts as high as each letter's size says. (Elements in the line, not
+ * boxes: a line is broken where it is without them.) `look`: how the text in it is drawn
  */
-function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
+function marked(node: ReactNode, em: NonNullable<RunStyle['em']>, look?: (text: string) => ReactNode): ReactNode {
   if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{marked(x as ReactNode, em)}</Fragment>)
   // (text of another script and text between tabs are elements in it)
   if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, marked(node.props.children, em))
-  if (typeof node !== 'string' || !MARKED.test(node)) return node
-  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
+  if (typeof node !== 'string') return node
+  const drawn = look ?? ((text: string) => text)
+  if (!MARKED.test(node)) return drawn(node)
+  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined} data-small={look && ''}>{drawn(t)}</span> : t && <Fragment key={i}>{drawn(t)}</Fragment>))
 }
 
-/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height */
-function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
-  const text = exact && s.em ? marked(node, s.em) : node
-  return struckApart(s) ? <span style={{ textDecorationLine: 'line-through', textDecorationStyle: s.dstrike ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span> : text
+/**
+ * The text of a run (as `inScripts` has it) with what puts the lines after its text wrapping breaks below floats: a page
+ * keeps them free (`cleared` in paginate.ts), and an empty line goes below too only if it is not without any width; where
+ * the browser carries floats on (`carried`), it goes below those itself (also below one that begins further down, which
+ * the PDF does not). `clears`: of the breaks to come
+ */
+function belowFloats(node: ReactNode, clears: (Clear | null)[], carried: boolean): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{belowFloats(x as ReactNode, clears, carried)}</Fragment>)
+  if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, belowFloats(node.props.children, clears, carried))
+  if (typeof node !== 'string' || !node.includes('\n')) return node
+  return node.split(/(?<=\n)/).map((t, i) => {
+    const side = t.endsWith('\n') && clears.shift()
+    if (!side) return t
+    return <Fragment key={i}>{t}<span data-below="" {...(carried ? { className: 'de-wrap', style: { clear: side === 'all' ? 'both' : side } } : { style: { paddingLeft: 0.1 } })} /></Fragment>
+  })
+}
+
+/** what stands in a run in capitals as it is typed: see `formParts` */
+const AS_IS: CSSProperties = { textTransform: 'none' }
+
+/**
+ * Text in capitals (the run's own `text-transform` makes them) or in small capitals, as the PDF sets it: the browser's
+ * small capitals are of another size, have wide spaces, and like its capitals make two characters of ß. (The smaller
+ * letters add nothing to the height of their line.) `usual`: see `runCss`
+ */
+function inCapitals(node: ReactNode, s: RunStyle, usual: number): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{inCapitals(x as ReactNode, s, usual)}</Fragment>)
+  if (isValidElement<{ children?: ReactNode }>(node)) return node.props.children === undefined ? node : cloneElement(node, {}, inCapitals(node.props.children, s, usual))
+  if (typeof node !== 'string') return node
+  const form = (text: string): ReactNode => {
+    const parts = formParts(text)
+    return parts.length === 1 && !parts[0].kept ? text : parts.map((x, i) => (x.kept ? <span key={i} style={AS_IS}>{x.text}</span> : x.text))
+  }
+  if (s.caps) return form(node)
+  const sz = s.sz ?? usual
+  const css: CSSProperties = { fontSize: `${smallCapSize(sz) / sz}em`, lineHeight: 0, textTransform: 'uppercase' }
+  // (Chrome leaves out the line under or through the spaces that end text of another size, as if the line ended there)
+  const end = / *$/.exec(node)!.index
+  const small = (text: string) => <span style={css}>{form(text)}</span>
+  return smallCapParts(node).map((p, i) => {
+    if (!p.small) return <Fragment key={i}>{s.em ? marked(node.slice(p.from, p.to), s.em) : node.slice(p.from, p.to)}</Fragment>
+    const text = Math.min(p.to, Math.max(p.from, end))
+    return (
+      <Fragment key={i}>
+        {text > p.from && (s.em ? marked(node.slice(p.from, text), s.em, small) : small(node.slice(p.from, text)))}
+        {p.to > text && <span style={{ ...css, textDecorationSkipSpaces: 'none' } as CSSProperties}>{node.slice(text, p.to)}</span>}
+      </Fragment>
+    )
+  })
+}
+
+/**
+ * `text` with the line through it that `struckApart` asks for, or that it has as deleted text (`gone`). A browser puts a
+ * line through each letter at the height of its own size, in steps through small capitals; a line under the text is at
+ * one height, so there it is that, moved up.
+ */
+function struck(s: RunStyle, text: ReactNode, gone?: boolean): ReactNode {
+  const small = inSmallCaps(s)
+  if (!struckApart(s) && !(small && gone)) return text
+  const line: CSSProperties = small ? { textDecorationLine: 'underline', textUnderlineOffset: '-0.35em', textDecorationSkipInk: 'none' } : { textDecorationLine: 'line-through' }
+  return <span style={{ ...line, textDecorationStyle: s.dstrike && !gone ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span>
+}
+
+/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height; `usual`: see `runCss`; `gone`: deleted, as a tracked change */
+function letters(s: RunStyle, node: ReactNode, usual = 10, exact?: boolean, gone?: boolean): ReactNode {
+  const own = exact && s.em && !inSmallCaps(s) ? marked(node, s.em) : node
+  return struck(s, s.caps || s.smallCaps ? inCapitals(own, s, usual) : own, gone)
 }
 
 /**
@@ -352,6 +434,65 @@ function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
 }
 
 /**
+ * `spare`: what of it the line spacing adds under the line (pt), which may go past the end of a page; `lone`: as much of
+ * one that has text before or after it, where that wraps and it is alone on its line (see `layoutRooms`)
+ */
+interface ObjectRoom {
+  css: CSSProperties
+  spare: number
+  lone?: number
+}
+
+/**
+ * The room above and below the pictures, charts, shapes and text boxes in the lines of a paragraph, by their runs. A line
+ * that one of them makes higher has what a multiple of the line spacing adds as well: so much of the height of its text,
+ * not of the picture's. One with text beside it stands on the baseline, with the room below that the text's letters
+ * have; one alone is all of its line. As in Word and the PDF (`lineHeight` of layout/para.ts). (What is on one line is
+ * known here up to the line breaks in the text, and where it wraps once it is laid out: `--docx-alone`; the browser has
+ * half of what a line has over its text above it, so that a picture beside text has as well.)
+ */
+function objectRooms(p: Paragraph, ctx: RenderCtx): (ObjectRoom | undefined)[] | undefined {
+  const drawn = (x: Inline) => (x.t === 'img' ? !x.hidden && x.away === undefined : x.t === 'box' ? !x.hidden : x.t === 'shape' && !x.rule && !!x.h) && !(x as { fl?: Float }).fl
+  if (!p.runs.some(drawn)) return undefined
+  const { ps } = p
+  const more = ps.line && ps.lineRule !== 'atLeast' ? ps.line - 1 : 0
+  const out: (ObjectRoom | undefined)[] = []
+  /** the objects of the line, and the most its text says (pt): its height, and what is below the baseline (see `lineDepth`) */
+  let line: { objs: number[]; high: number; under: number; letters: number } = { objs: [], high: 0, under: 0, letters: 0 }
+  const end = () => {
+    const { objs, high, under, letters } = line
+    const room = (above: number, below: number) => `${+above.toFixed(3)}pt ${+below.toFixed(3)}pt`
+    const bare = objs.length ? more * (p.markSz ?? ctx.sz ?? 11) * lineRatio(p.markFont ?? ctx.font ?? '') : 0
+    const lone = Math.max(0, bare)
+    const alone = room(Math.min(0, bare), lone)
+    const extra = more * high
+    const gap = under - letters
+    for (const i of objs)
+      if (high) out[i] = { css: { marginBlock: room(extra / 2 - gap, extra / 2 + under), verticalAlign: 'bottom', '--docx-alone': alone } as CSSProperties, spare: Math.max(0, extra), lone }
+      else if (bare) out[i] = { css: { marginBlock: alone, verticalAlign: 'bottom' }, spare: lone }
+    line = { objs: [], high: 0, under: 0, letters: 0 }
+  }
+  p.runs.forEach((x, i) => {
+    if (drawn(x)) return void line.objs.push(i)
+    if (x.t !== 'text' && x.t !== 'ref' && x.t !== 'field') return
+    ;(x.t === 'field' ? '1' : x.text).split('\n').forEach((text, k) => {
+      if (k) end()
+      // (spaces and tabs have no height beside a picture)
+      if (!/[^ \t]/.test(text)) return
+      for (const { s } of scriptParts(text, x.s) ?? [{ s: x.s }]) {
+        const sz = s.sz ?? ctx.sz ?? 11
+        const [under, letters] = lineDepth(s.font ?? ctx.font ?? '', s.b, s.i)
+        line.high = Math.max(line.high, sz * lineRatio(s.font ?? ctx.font ?? '', s.b, s.i))
+        line.under = Math.max(line.under, sz * under)
+        line.letters = Math.max(line.letters, sz * letters)
+      }
+    })
+  })
+  end()
+  return out
+}
+
+/**
  * Lines of an exact height are that high whatever is in them. A line box of the browser holds the paragraph's own font
  * at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
  * baseline, and the line grows. So the runs take no height of their own (`EXACT`), each in the middle of its letters, and
@@ -378,12 +519,17 @@ const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontS
 export interface Space {
   above?: number
   below?: number
+  /** of a table: the style of the paragraph before it (see `Edges`) */
+  prior?: string
+  /** the paragraph takes no line: it only ends its section (see `flatEnd`) */
+  flat?: boolean
 }
 
-/** The space around `b` between its neighbours, as `spaceOf` says it (`cell`: they are those of a table cell). */
-export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, cell?: boolean): Space {
+/** The space around `b` between its neighbours, as `spaceOf` says it (`edge`: they are those of a table cell, with this before and after it). */
+export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, edge?: Edges): Space {
+  if (b?.t === 'tbl') return { prior: prev ? edgeStyle(prev, -1) : edge?.before }
   if (b?.t !== 'p') return {}
-  const { before, after } = spaceOf(b, prev, next, add, cell)
+  const { before, after } = spaceOf(b, prev, next, add, !!edge, edge)
   return { above: before, below: after }
 }
 
@@ -421,6 +567,14 @@ function paraCss(ps: ParaStyle, { above, below }: Space, flow?: boolean): CSSPro
     if (first) css.textIndent = first > 0 ? `min(${first}pt, 30%)` : outdentCss(first, String(start ?? '0px'), !!ps.bidi)
   }
   return css
+}
+
+/** the space and the indents of a paragraph whose text is turned: by its lines, not by the page (a box of borders is not) */
+function byLines(css: CSSProperties, bidi: boolean | undefined): CSSProperties {
+  const { paddingTop, paddingBottom, paddingLeft, paddingRight, marginLeft, marginRight, ...rest } = css
+  const [start, end] = bidi ? [paddingRight, paddingLeft] : [paddingLeft, paddingRight]
+  const [outStart, outEnd] = bidi ? [marginRight, marginLeft] : [marginLeft, marginRight]
+  return { ...rest, paddingBlockStart: paddingTop, paddingBlockEnd: paddingBottom, paddingInlineStart: start, paddingInlineEnd: end, marginInlineStart: outStart, marginInlineEnd: outEnd }
 }
 
 /**
@@ -565,11 +719,83 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
   )
 }
 
+const px = (v: string) => parseFloat(v) || 0
+
+/**
+ * Gives turned texts that have not the room for their lines the height they need (as `turned` of the PDF): the shortest
+ * lines that all stand in the cell, or that take no more room than lines as long as can be. Those of a table together,
+ * out of the table while lengths are tried: it is laid out once for all of them, not for each.
+ */
+function fitTurned(els: HTMLElement[]) {
+  for (const el of els) el.style.height = ''
+  const at = els.map((el) => {
+    const { width, height } = getComputedStyle(el)
+    // (`z`: what the page is zoomed by)
+    return { el, room: px(width), lo: px(height), hi: TURNED, z: el.getBoundingClientRect().width / (px(width) || 1) || 1 }
+  })
+  /** how wide the lines are, one beside the other */
+  const wide = ({ el, z }: (typeof at)[number]) => [...el.children].reduce((a, x) => {
+    const s = getComputedStyle(x)
+    return a + x.getBoundingClientRect().width / z + px(s.marginLeft) + px(s.marginRight)
+  }, 0)
+  const low = at.filter((x) => x.room && x.lo < x.hi && wide(x) > x.room + 0.5)
+  if (!low.length) return
+  for (const { el, room, hi } of low) Object.assign(el.style, { position: 'absolute', width: `${room}px`, minHeight: '0', height: `${hi}px` })
+  const most = low.map((x) => Math.max(x.room, wide(x)) + 0.5)
+  while (low.some((x) => x.hi - x.lo > 0.5)) {
+    const mid = low.map((x) => (x.lo + x.hi) / 2)
+    low.forEach((x, i) => (x.el.style.height = `${mid[i]}px`))
+    const over = low.map((x, i) => wide(x) > most[i])
+    low.forEach((x, i) => (x[over[i] ? 'lo' : 'hi'] = mid[i]))
+  }
+  for (const { el, hi } of low) Object.assign(el.style, { position: '', width: '', minHeight: '', height: `${hi}px` })
+}
+
+/** Turned text in rows that say their height: wrapped at the height they come to (see `.de-turn[data-wraps]`), or `fitTurned`, unless the last of these rows is of exact height (`cut`). */
+function TurnedText({ turn, va, cut, measuring, children }: { turn: 'lr' | 'rl'; va?: string; cut: boolean; measuring: boolean; children: ReactNode }) {
+  const host = useRef<HTMLDivElement>(null)
+  useIsoLayoutEffect(() => {
+    const el = host.current
+    let table = el?.closest('table')
+    for (let up = table; up; up = up.parentElement?.closest('table')) table = up
+    const all = [...(table?.querySelectorAll<HTMLElement>('.de-turn[data-wraps]') ?? [])]
+    // (the first of a table sees to all of them, also to those of tables in its cells)
+    if (!el || all[0] !== el) return
+    const own = new Map<Element, HTMLElement[]>()
+    for (const x of all) own.set(x.closest('table')!, [...(own.get(x.closest('table')!) ?? []), x])
+    /** how many tables `x` is in */
+    const depth = (x: Element | null | undefined): number => (x ? 1 + depth(x.parentElement?.closest('table')) : 0)
+    // (a table in a cell first: the cells beside it are as high as that)
+    const tables = [...own].sort(([a], [b]) => depth(b) - depth(a)).map(([, els]) => els)
+    const fit = () => tables.forEach((els) => fitTurned(els.filter((x) => x.dataset.wraps !== 'cut')))
+    fit()
+    if (measuring || typeof ResizeObserver === 'undefined') return
+    const seen = all.flatMap((x) => [x, ...x.children])
+    const sizes = () => seen.map((x) => { const s = getComputedStyle(x); return `${s.width} ${s.height}` }).join()
+    // (a font that comes late, a column made wider. Not while the sizes are told: that would be a loop)
+    let was = sizes(), frame = 0
+    const again = () => {
+      frame = 0
+      fit()
+      was = sizes()
+    }
+    const watch = sizeObserver(el, () => {
+      if (!frame && sizes() !== was) frame = winOf(el).requestAnimationFrame(again)
+    })
+    for (const x of seen) watch.observe(x)
+    return () => {
+      watch.disconnect()
+      if (frame) winOf(el).cancelAnimationFrame(frame)
+    }
+  })
+  return <div ref={host} className={`de-turn de-turn-${turn}`} data-va={va} data-wraps={cut ? 'cut' : ''}>{children}</div>
+}
+
 /**
  * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that fits its text is drawn at the
  * height the text takes; the others keep their size, and what does not fit is cut.
  */
-function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
   const host = useRef<HTMLSpanElement>(null)
   const frames = framesOf(x)
   const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
@@ -578,6 +804,8 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   const live = !!grows && !ctx.flow
   const watched = live && !!x.drawing
   const measuring = ctx.measuring ? ctx : undefined
+  // (what it holds is in the box, not in the cell the box stands in: as in the PDF)
+  const inner = useMemo(() => (ctx.cell || !ctx.boxed ? { ...ctx, cell: false, boxed: true } : ctx), [ctx])
   useIsoLayoutEffect(() => {
     const el = host.current?.querySelector<HTMLElement>(':scope > .de-tframe')
     if (!el || !live) return
@@ -605,10 +833,10 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   }, [live, watched, measuring, x])
   const fitted = watched && need ? fitToText(x.drawing, grows, need, x.h * PX) : undefined
   const drawing = fitted ? fitted.drawing : x.drawing
-  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} />
+  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
   let at = 0
   return (
-    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), ...room, width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
       {drawing && !ctx.measuring && (
         <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
           <DiagramView el={drawing} client={ctx.client} live />
@@ -639,7 +867,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         return (
           <span key={k} className="de-tframe" style={style}>
             {x.blocks.slice(from, at).map((b, i, all) => (
-              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
+              <BlockView key={from + i} block={b} ctx={b.t === 'tbl' && width !== undefined ? ctxIn(inner, (f.vert ? area.height - it - ib : width - il - ir) / PX) : inner} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
             ))}
           </span>
         )
@@ -652,14 +880,14 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
  * A text box in a page that reflows. One with one upright text is as wide as there is room, its text wraps in it and
  * it is as high as that takes, its drawing stretched behind. Any other keeps its layout, made smaller as a whole.
  */
-function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+function FlowBox({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
   const frames = framesOf(x)
   const f = frames[0]
   const one = frames.length === 1 && !f.vert && !f.box.rot && !f.box.flipV && !!x.w
   const named = labelOf(x.alt, ...(x.alts ?? []))
   const attrs = { ...obj, ...(named ? { role: 'group', 'aria-label': named } : {}) }
   const blocks = (from: number, n: number, width: number) => {
-    const inner: RenderCtx = { ...ctx, cellWidth: width, flow: { ...ctx.flow!, width } }
+    const inner: RenderCtx = { ...ctx, textWidth: undefined, cellWidth: width, flow: { ...ctx.flow!, width } }
     return x.blocks.slice(from, from + n).map((b, i, all) => <BlockView key={from + i} block={b} ctx={inner} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />)
   }
   const drawing = x.drawing && (
@@ -683,7 +911,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
   }
   if (one)
     return (
-      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), width: '100%', maxWidth: `${x.w}pt` }}>
+      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), ...room, width: '100%', maxWidth: `${x.w}pt` }}>
         {drawing && <span className="de-flow-back">{drawing}</span>}
         <span className="de-tframe" style={frameCss(0)}>
           {blocks(0, f.n, Math.max(1, f.box.w - f.margins[0] - f.margins[2] - f.ins[0] - f.ins[2]))}
@@ -692,7 +920,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
     )
   let at = 0
   return (
-    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={objExact(exact)}>
+    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={{ ...objExact(exact), ...room }}>
       {drawing}
       {frames.map((g, k) => {
         const from = at
@@ -927,12 +1155,14 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, box, exact, room, spare, lone, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = bare ? {} : {
     'data-o': o,
     'data-obj': '',
+    'data-spare': spare || undefined,
+    'data-lone': lone,
     // (a picture, a text box or a drawn shape, not an object that reads as text: see `onDrawn` in edit/input.ts)
     'data-drawn': x.t === 'img' || x.t === 'box' || x.t === 'shape' ? '' : undefined,
     contentEditable: ctx.editable ? false : undefined,
@@ -948,13 +1178,14 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const span = (
         <span
           data-o={o}
+          data-bdr={s.bdr ? '' : undefined}
           lang={x.s.lang}
-          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text)) : runCss(s, ctx.sz, x.text), exact, s), s, box)}
+          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text), inSmallCaps(s)) : runCss(s, ctx.sz, x.text), exact, s), s, box, exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {letters(s, pieces ?? text, exact)}
+          {letters(s, pieces ?? text, ctx.sz, exact, tc?.k === 'del')}
         </span>
       )
       // a note's own mark leads back to where the note is called
@@ -972,8 +1203,8 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const s = wholeLook(x.s)
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
-          {letters(s, String(v), exact)}
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box, exact)}>
+          {letters(s, String(v), ctx.sz, exact)}
         </span>
       )
     }
@@ -991,17 +1222,17 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
         x.note,
         named,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : runCss(s, ctx.sz, x.text), exact, s), s, box)}>
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : runCss(s, ctx.sz, x.text), exact, s), s, box, exact)}>
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
-                {letters(s, text)}
+                {letters(s, text, ctx.sz)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
-                <rt style={runCss(guideLook(x.ruby.text, x.ruby.s), ctx.sz, x.ruby.text)} data-guide={x.ruby.text} />
+                <rt style={{ ...runCss({ ...guideLook(x.ruby.text, x.ruby.s), smallCaps: undefined }, ctx.sz, x.ruby.text), ...(x.ruby.s.smallCaps ? { fontVariant: 'small-caps' } : {}) }} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (
-            letters(s, text, exact)
+            letters(s, x.clears ? belowFloats(text, [...x.clears], !!(ctx.flow || ctx.cell)) : text, ctx.sz, exact)
           )}
         </span>,
       )
@@ -1019,33 +1250,34 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           <Picture ctx={ctx} x={x} />
         )
       return (
-        <span {...obj} style={exact ? EXACT : undefined}>
+        // (the picture has it, not the text it is in)
+        <span {...obj} data-room={room ? '' : undefined} style={exact ? EXACT : room && ({ ...room, marginBlock: undefined, verticalAlign: undefined, '--docx-room': room.marginBlock } as CSSProperties)}>
           {linked(ctx, x.href, img)}
         </span>
       )
     }
     case 'box':
-      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} />
+      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
     case 'shape': {
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={ctx.flow ? pictureCss(x.w, x.h) : { width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ ...(ctx.flow ? pictureCss(x.w, x.h) : { width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }), ...room }} draggable={false} />
       if (ctx.flow && (x.diagram || (x.wm && x.w && x.h)))
         return (
-          <Fit w={x.w * PX} h={x.h * PX} className="de-ddgm" attrs={{ ...obj, ...(x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }}>
+          <Fit w={x.w * PX} h={x.h * PX} className="de-ddgm" attrs={{ ...obj, ...(x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }} style={room}>
             <ShapeView x={x} ctx={ctx} />
           </Fit>
         )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram || (x.wm && x.w && x.h))
         return (
-          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
+          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ ...room, width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
             {!ctx.measuring && <ShapeView x={x} ctx={ctx} />}
           </span>
         )
       return x.label ? (
-        <span {...obj} className="de-ph" style={{ width: ctx.flow ? `min(${x.w}pt, 100%)` : `${x.w}pt`, height: `${x.h}pt` }}>
+        <span {...obj} className="de-ph" style={{ ...room, width: ctx.flow ? `min(${x.w}pt, 100%)` : `${x.w}pt`, height: `${x.h}pt` }}>
           {x.label}
         </span>
       ) : (
@@ -1081,7 +1313,8 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
-  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const [look, own] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const text = m.s.caps || m.s.smallCaps ? struck(m.s, inCapitals(own, m.s, usual ?? 10)) : own
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span
@@ -1110,7 +1343,7 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
 function endsInBreak(p: Paragraph): boolean {
   for (let i = p.runs.length - 1; i >= 0; i--) {
     const x = p.runs[i]
-    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram || x.wm) return x.t === 'text' && x.text.endsWith('\n')
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram || x.wm) return (x.t === 'text' || x.t === 'ref') && x.text.endsWith('\n')
   }
   return false
 }
@@ -1197,22 +1430,24 @@ interface ParaProps {
 function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: ParaProps) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
   const floats = p.runs.filter((x) => lifted(x, ctx))
-  const onlyFloats = floats.length > 0 && floats.length === p.runs.length
+  const onlyFloats = p.runs.length > 0 && p.runs.every((x) => drawsNothing(x) || lifted(x, ctx))
   const visible = p.runs.length > 0 && !onlyFloats
-  const style = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
+  let style: CSSProperties = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) Object.assign(style, { fontFamily: p.markFont, '--docx-ratio': lineRatio(p.markFont) })
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   // (nor is a float kept inside it: it goes over and under what its own place says)
+  const none = markOnly(p) || space.flat
   // (and beside a floating table or a drop cap the box is under that)
   const held = floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind)
   const near = strips !== undefined && ctx.float === 'body' && !ctx.cell
-  const boxed = frame && !markOnly(p) ? (near || (p.ps.shd && held) ? 'under' : p.ps.shd ? 'shd' : '') : undefined
+  const boxed = frame && !none ? (near || (p.ps.shd && held) ? 'under' : p.ps.shd ? 'shd' : '') : undefined
   if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined, !!ctx.flow))
-  // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
-  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
+  // the mark left behind a page break, or a paragraph that only ends its section, takes no line of its page, as in the PDF
+  // (the caret still goes there)
+  if (none) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
   const first = from === 0
   const last = to === undefined
   if (!first) style.paddingTop = style.textIndent = undefined
@@ -1224,6 +1459,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const strut = visible ? exactFont(p) : undefined
   const exact = !!strut
   const low = visible && !exact ? strutFont(p, ctx) : undefined
+  const rooms = visible && !exact ? objectRooms(p, ctx) : undefined
   Object.assign(style, strut ?? low)
   // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
   // one in the margin takes none anywhere; elsewhere it floats
@@ -1249,8 +1485,12 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // (a tab that hangs past the end of a line, see `.de-flow-tabbed`: not where the paragraph draws out of its box itself,
   // as with borders or a first line further out than the others)
   const tabbed = !!ctx.flow && boxed === undefined && -(p.ps.indFirst ?? 0) <= ((p.ps.bidi ? p.ps.indR : p.ps.indL) ?? 0) && p.runs.some((x) => x.t === 'text' && x.text.includes('\t'))
-  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
+  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first, !!(ctx.flow || ctx.cell) && clearsIn(p).length > 0) : undefined
   if (round?.textIndent) style.textIndent = round.textIndent
+  // (its lines are broken beside its own strips alone, as where they are measured: Chrome breaks one too early where the
+  // strips of the paragraph before it are in the same block. There it is not as high as its strips, which are cut to it)
+  if (round?.floats.length && !ctx.measuring && !ctx.cell) style.display = 'flow-root'
+  if (ctx.turned && boxed === undefined && !cap) style = byLines(style, p.ps.bidi)
   // (nor does the caret go into one that is hidden whole)
   const editable = ctx.editable && pa !== undefined && !gone
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
@@ -1294,7 +1534,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
-      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} later={!first} />)
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} later={!first} />)
       else {
         // (one link around them, not one each)
         const href = shown.t === 'text' ? shown.href : undefined
@@ -1344,7 +1584,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
     >
       {round?.floats}
       {ahead}
-      {first && p.marker && (
+      {first && p.marker && !space.flat && (
         <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
       )}
       {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
@@ -1408,36 +1648,73 @@ function crossed(c: TableCell): string | undefined {
   return bands.length ? bands.join(', ') : undefined
 }
 
+const sized = new WeakMap<RenderCtx, Map<number, RenderCtx>>()
+/** `ctx` where the text is `width` pt wide (the same one each time: what is drawn with it is not drawn again) */
+export function ctxIn(ctx: RenderCtx, width: number): RenderCtx {
+  let all = sized.get(ctx)
+  if (!all) sized.set(ctx, (all = new Map()))
+  let own = all.get(width)
+  if (!own) all.set(width, (own = { ...ctx, textWidth: width * PX }))
+  return own
+}
+
+/** how far `t` reaches past the text around it, where its document has that (in a page that reflows a table stays within the text) */
+const reachOf = (t: Table, ctx: RenderCtx) => (ctx.oldTables && !ctx.cell && !ctx.flow ? tableReach(t) : undefined)
+/** how wide the text is where `ctx` draws (px), where that is known */
+const widthIn = (ctx: RenderCtx) => ctx.textWidth ?? ctx.cellWidth ?? ctx.flow?.width
+/** the widths a table goes by instead of its grid, where it stands (not known how wide that is: its grid) */
+const fitHere = (t: Table, ctx: RenderCtx) => {
+  const width = widthIn(ctx)
+  return width === undefined && t.fit?.grid ? undefined : fitIn(t, (width ?? 0) / PX, reachOf(t, ctx))
+}
+
 /**
  * A table, or the rows [from, to) of one split across pages. A part after the first starts with copies of the header
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
-function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
+function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated, prior }: { t: Table; ctx: RenderCtx; prior?: string; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
-  const { fit } = t
+  const fit = fitHere(t, ctx)
+  const reach = reachOf(t, ctx)
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
-  /** a width of the columns in CSS: those of `fit` are shares of the table's */
-  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
-  const shown = fit?.cols ?? t.cols
-  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   const gap = t.look?.gap ?? 0
+  // (shares hold no room between the cells: in points, where it is known how wide the text is)
+  const sizes = gap && fit && !ctx.flow && (fit.pt || widthIn(ctx)) ? columnWidths({ cols: t.cols, fit }, (widthIn(ctx) ?? 0) / PX, reach) : undefined
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit && !sizes ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = sizes ?? fit?.cols ?? t.cols
+  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   // (in a page that reflows the columns are shares of the table, which is as wide as there is room)
   const colW = (w: number, i: number) => {
-    const own = fit || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
+    const own = (fit && !sizes) || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
     return ctx.flow && !fit && total ? `${+((own / total) * 100).toFixed(3)}%` : css(own)
   }
   const frame = tableFrame(t)
+  const share = fit?.pct && `${+(fit.pct * 100).toFixed(3)}%`
   const style: CSSProperties = {
     ...(gap ? { borderCollapse: 'separate', borderSpacing: `${gap}pt`, borderTop: frame?.t, borderRight: frame?.r, borderBottom: frame?.b, borderLeft: frame?.l } : {}),
-     width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
+     width: fit?.pt ? `${fit.pt}pt` : share ? (reach ? `calc(${share} + ${+(fit!.pct! * shareOf(0, reach)).toFixed(2)}pt)` : share) : total ? `${total}pt` : '100%' }
   const side = tableSide(t)
-  if (side === 'center') style.margin = '0 auto'
+  const first = reach && t.rows[0].cells[0]
+  const start = t.bidi ? 'r' : 'l'
+  // (half of its line is outside too. CSS has the line all inside of the table's edge; from the right the table is put by
+  // a width that has no lines in it, and the lines of cells that stand apart are all inside in Word too)
+  const line = first ? lineW(shownCell(t, first).borders[start]) : 0
+  const shift = tableShift(t, reach, ctx.boxed)
+  // (one of such cells that begins at the text has its lines inside of it)
+  // (at the right of a text box all of the line is inside)
+  const lined = gap ? line + lineW(frame?.[start]) : ctx.boxed && t.align === 'right' && side === 'right' ? line : line / 2
+  const outside = !first ? 0 : side === 'right' ? shift - lined : gap && !shift ? 0 : shift + lined
+  const begins = +((t.align ? 0 : (t.indL ?? 0)) - outside).toFixed(2)
+  // (one as wide as its margins and the text goes out on both sides: `auto` would leave its left edge at that of the text)
+  if (side === 'center' && reach) style.marginLeft = `calc((100% - ${style.width}) / 2)`
+  else if (side === 'center') style.margin = '0 auto'
   // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
-  else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
+  else if (side === 'right' && (t.bidi || reach)) style.marginLeft = `calc(100% - ${style.width} - ${begins}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
-  else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
+  else if (begins) style.marginLeft = `${begins}pt`
   if (ctx.flow) {
     const indent = side !== 'center' && side !== 'right' && t.indL && !t.align ? t.indL : 0
     // (one to the left of the text is moved there with its box, see `FlowTable`: the box would cut it)
@@ -1462,17 +1739,18 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
    * What a cell of a row cut by a page shows here: its blocks from the break the row goes on from (`start`) down to the
    * one it ends at here (`end`), the paragraph cut as one of the body is
    */
-  /** how wide the text of a cell is (px), where a float of the cell asks: as its columns say */
+  /** how wide the text of a cell is (px), where a float or a table in the cell asks: as its columns say */
   const textWidthOf = (c: TableCell) => {
-    if (!c.blocks.some((b) => b.t === 'p' && b.runs.some(wrapsText))) return undefined
+    if (!c.blocks.some((b) => (b.t === 'p' ? b.runs.some(wrapsText) : b.t === 'tbl' && (b.fit?.grid || b.fit?.wide)))) return undefined
     const g = gridCached(t).cells.find((x) => x.cell === c)?.g
-    return g === undefined ? undefined : (t.cols.slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
+    return g === undefined ? undefined : (columnWidths({ cols: t.cols, fit: widthIn(ctx) === undefined && !fit?.pt ? undefined : fit }, (widthIn(ctx) ?? 0) / PX, reach).slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
   }
   const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
     const blocks = shownIn(t.rows, ri, c)
     const textWidth = textWidthOf(c)
     const found = units?.[ri]?.cells[ci]
     const places = listPlaces(blocks)
+    const edge = cellEdges(t, ri, ci, prior)
     const out: ReactNode[] = []
     for (let i = start?.b ?? 0; i < blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
       const b = blocks[i]
@@ -1498,9 +1776,9 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
           // (turned text: its floats stay in the line)
-          ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
+          ctx={{ ...ctx, cell: true, cellWidth: textWidth, textWidth: undefined, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined, turned: true } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
+          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, edge)}
           frame={frameOf(blocks, i)}
           gone={gone(blocks, i)}
           place={placeOf(places, b)}
@@ -1562,7 +1840,10 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
         padding: `${goesOn ? 0 : look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
-      {!rest && (c.turn || exact !== undefined) ? (
+      {/* (in a table that is turned itself the height of a row is no height on the page: as in a row without one) */}
+      {!rest && c.turn && exact === undefined && !ctx.flow && !ctx.turned && wrapsTurned(under.filter((r) => !isHidden(r))) ? (
+        <TurnedText turn={c.turn} va={c.vAlign} cut={!!under.filter((r) => !isHidden(r)).at(-1)?.exact} measuring={ctx.measuring}>{shown}</TurnedText>
+      ) : !rest && (c.turn || exact !== undefined) ? (
         <div className={c.turn ? `de-turn de-turn-${c.turn}` : 'de-cut'} data-va={c.turn && c.vAlign} style={exact === undefined ? undefined : { [c.turn ? 'height' : 'maxHeight']: `${Math.max(0, exact)}pt` }}>
           {shown}
         </div>
@@ -1598,7 +1879,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     return (
       // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
       // header without it, and the page the rows stand on may not be drawn)
-      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined, ...(ctx.flow && row.cantSplit ? { breakInside: 'avoid' } : {}) }}>
+      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${+(rowHeight(t, ri) * 0.75).toFixed(3)}pt` : undefined, ...(ctx.flow && row.cantSplit ? { breakInside: 'avoid' } : {}) }}>
         {cells}
       </tr>
     )
@@ -1611,7 +1892,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     e.stopPropagation()
     // (the widths of `fit`, in points of the page: its width there is not that on the screen, which is zoomed)
     const wide = fit ? parseFloat(getComputedStyle(tbl).width) * 0.75 : total
-    const from = fit ? columnWidths(t, wide / (fit.pct ?? 1)) : t.cols
+    const from = fit ? columnWidths({ cols: t.cols, fit }, wide / (fit.pct ?? 1)) : t.cols
     const ptPerPx = wide / tbl.getBoundingClientRect().width
     const x0 = e.clientX
     const handle = e.currentTarget
@@ -1629,7 +1910,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     }
     const move = (ev: PointerEvent) => {
       const cols = widths(ev.clientX - x0)
-      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && !fit ? colW(cols[k], k) : `${cols[k]}pt`))
+      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && (!fit || sizes) ? colW(cols[k], k) : `${cols[k]}pt`))
       tbl.style.width = `${cols.reduce((a, b) => a + b, 0)}pt`
     }
     const up = (ev: PointerEvent) => {
@@ -1670,7 +1951,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side !== 'left' && !off ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
       {table}
       {handles}
     </div>
@@ -1685,9 +1966,9 @@ interface RowParts {
 }
 
 /** a table in a page that reflows: in a box that scrolls where it cannot be narrower; a floating one as a float */
-function FlowTable({ t, ctx }: { t: Table; ctx: RenderCtx }) {
+function FlowTable({ t, ctx, prior }: { t: Table; ctx: RenderCtx; prior?: string }) {
   const flow = ctx.flow!
-  const table = <TableView t={t} ctx={ctx} floated={!!t.fl} />
+  const table = <TableView t={t} ctx={ctx} prior={prior} floated={!!t.fl} />
   const out = !t.align && (t.indL ?? 0) < 0 ? t.indL! : 0
   if (!t.fl)
     return (
@@ -1695,7 +1976,7 @@ function FlowTable({ t, ctx }: { t: Table; ctx: RenderCtx }) {
         {table}
       </div>
     )
-  const width = (ctx.cellWidth ?? flow.width) * (t.fit?.pct ?? 0) || t.cols.reduce((a, b) => a + b, 0) * PX
+  const width = (ctx.cellWidth ?? flow.width) * (fitHere(t, ctx)?.pct ?? 0) || t.cols.reduce((a, b) => a + b, 0) * PX
   return (
     <FlowFloat fl={t.fl} w={width} h={0} f={{ ...flow, width: ctx.cellWidth ?? flow.width, cell: ctx.cell }} sz={ctx.sz}>
       <span className="de-flow-scroll">{table}</span>
@@ -1710,6 +1991,9 @@ export interface BlockViewProps extends RowParts {
   pa?: string
   above?: number
   below?: number
+  prior?: string
+  /** see `Space` */
+  flat?: boolean
   /** how it stands in the box of its borders (see `frameOf`) */
   frame?: string
   nested?: boolean
@@ -1744,24 +2028,24 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
 const holdsFloats = (t: Table): boolean =>
   t.rows.some((r) => r.cells.some((c) => c.blocks.some((b) => (b.t === 'tbl' ? holdsFloats(b) : b.t === 'p' && b.runs.some(takesNoRoom)))))
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, prior, flat, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
     case 'p': {
-      const props = { p: block, ctx, pa, space: { above, below }, frame, from, to, height, gone, place, strips }
+      const props = { p: block, ctx, pa, space: { above, below, flat }, frame, from, to, height, gone, place, strips }
       const boxes = from || (gone ?? goneParagraph(block)) ? [] : boxesBeside(block, ctx)
       return boxes.length ? <ParaByBoxes {...props} boxes={boxes} /> : <ParaView {...props} />
     }
     case 'tbl': {
-      if (ctx.flow) return <FlowTable t={block} ctx={ctx} />
+      if (ctx.flow) return <FlowTable t={block} ctx={ctx} prior={prior} />
       // a floating one takes no height, and stands where its page puts it
       const at = stand?.split(',').map(Number)
       // (over the text beside it; not one that holds floats, which are over and under those of the page: see `levelOf`)
       const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: holdsFloats(block) ? undefined : 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
       return (
         <div className={goneBlock(block) ? 'de-gone' : at ? 'de-float-tbl' : undefined} style={style} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
-          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
+          <TableView t={block} ctx={ctx} prior={prior} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
         </div>
       )
     }

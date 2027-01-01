@@ -64,14 +64,18 @@ function plainTable(nodes: RChild[]): string {
   return serialize(nodes)
 }
 
+/** the order of what a `queryTableRefresh` holds */
+const REFRESH_ORDER = ['queryTableFields', 'queryTableDeletedFields', 'sortState', 'extLst']
+
 /** whether a field of a query table gets its data from the query: that of a column added beside the data does not */
 const bound = (field: RNode | undefined) => !!field && !/^(?:0|false)$/.test(getAttr(field, 'dataBound') ?? '1')
 
 /**
  * A query table has a field for each column of its table, named by it (`queryTableFieldId`): a column made here gets
- * one bound to no data, as Excel gives it, and the field of a column that is gone goes with it. The columns before the
- * first that has data and after the last are counted, and the name of the query's cells (`ExternalData_1`) is that of
- * the rest, without a totals row. Excel opens no file where one of these is not so.
+ * one bound to no data, as Excel gives it, and the field of a column that is gone goes with it, into the list of the
+ * deleted ones where the query fills it. The columns before the first that has data and after the last are counted, and
+ * the name of the query's cells (`ExternalData_1`) is that of the rest, without a totals row. Excel opens no file where
+ * one of these is not so.
  *
  * Done as the file is opened and by every operation that changes a table or what its cells are called, never as it is
  * written: a copy that opens the file (one that joins a room from its snapshot) has then the tables and the names the
@@ -141,6 +145,14 @@ async function fitTable(pkg: OpcPackage, path: string, put: (path: string, next:
   // (a field that shows in no column, as one filled down by the query, has no `tableColumnId`)
   const gone = fields.filter((f) => getAttr(f, 'tableColumnId') !== undefined && !named.has(getAttr(f, 'id')!))
   for (const f of gone) drop(list, f)
+  // (Excel keeps the names of the query's columns that were deleted, to tell them from new ones when it refreshes)
+  const names = gone.filter(bound).flatMap((f) => getAttr(f, 'name') ?? [])
+  if (names.length) {
+    const p = prefixOf(list.q)
+    const had = kidsOf(kidOf(refresh, 'queryTableDeletedFields'), 'deletedField')
+    const all = [...had, ...names.filter((n) => !had.some((d) => getAttr(d, 'name') === n)).map((name) => el(p + 'deletedField', { name }))]
+    setOrdered(refresh, el(p + 'queryTableDeletedFields', { count: String(all.length) }, all), 'queryTableDeletedFields', REFRESH_ORDER)
+  }
   let next = Math.max(Number(getAttr(refresh, 'nextId') ?? 1) || 1, ...fields.map((f) => (Number(getAttr(f, 'id')) || 0) + 1))
   for (const c of lacking) {
     const id = String(next++)

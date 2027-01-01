@@ -33,8 +33,8 @@ function finite(x: number): number {
   return x
 }
 
-/** multiple of `sig` via ceil/floor of the (noise-free) quotient */
-const multiple = (x: number, sig: number, up: boolean) => clean((up ? Math.ceil : Math.floor)(clean(x / sig)) * sig)
+/** multiple of `sig` via ceil/floor of the (noise-free) quotient; as in Excel the product is left as it is, so that a lookup finds it */
+const multiple = (x: number, sig: number, up: boolean) => (up ? Math.ceil : Math.floor)(clean(x / sig)) * sig
 
 function gcd2(a: number, b: number): number {
   while (b) [a, b] = [b, a % b]
@@ -226,7 +226,7 @@ export const MATH: Record<string, FnDef> = {
     const k = num(m)
     if (k === 0 || n === 0) return 0
     if (n < 0 !== k < 0) throw ERR.NUM
-    return clean(roundHalf(clean(n / k), 0) * k)
+    return roundHalf(clean(n / k), 0) * k
   }),
   QUOTIENT: S(2, 2, ([x, y]) => {
     const n = num(x)

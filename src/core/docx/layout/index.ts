@@ -18,7 +18,7 @@ import type { DocxDocument } from '../parser'
 import { fitToText, framesOf, groupElement, pictureElement, turnedSize } from '../shapes'
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
-import { over, type Env, type FieldValues } from './env'
+import { inBox, over, type Env, type FieldValues } from './env'
 import { ART_COLOR, artLines } from '../wordart'
 import { flow, type FlowInput } from './flow'
 import { PX } from './para'
@@ -81,6 +81,8 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     opts.onWarning?.(text)
   }
   const authors = new Map<string, number>()
+  /** the characters no font has, said in one warning */
+  const lost = new Set<string>()
   const image = imageLoader((name) => opts.part(name), warn)
   const env: Env = {
     fonts: opts.fonts,
@@ -90,10 +92,14 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     addSpace: input.meta.addSpace,
     breakShort: input.meta.breakShort,
     ulTrail: input.meta.ulTrail,
-    tighten: input.meta.tighten,
+    modern: input.meta.modern,
+    oldTables: input.meta.oldTables,
     behind: input.meta.back,
     tall: Math.min(...[input.meta.page, ...input.blocks.flatMap((b) => (b.t === 'sect' ? [b.page] : []))].map((s) => (s.h - s.mt - s.mb) * PX)),
-    missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
+    missing: (font, chars) => {
+      if (!chars) return warn(`No font file serves the text set in ${font}: it is set in Helvetica`)
+      for (const c of chars) lost.add(c)
+    },
     warn,
     authorColor: (author) => {
       const k = author ?? ''
@@ -112,7 +118,9 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
   // (a date read in a time zone: the fields format it by its parts, which are those of the zone)
   const zone = opts.timeZone !== undefined ? checkTimeZone(opts.timeZone) : undefined
   const now = zone ? inTimeZone(opts.now ?? new Date(), zone) : opts.now
-  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
+  const pages = await flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
+  if (lost.size) warn(`No font file has the characters ${[...lost].slice(0, 20).join(' ')}${lost.size > 20 ? ` and ${lost.size - 20} more` : ''}: a question mark stands for each`)
+  return pages
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
@@ -239,7 +247,7 @@ async function textBox(env: Env, x: Extract<Inline, { t: 'box' }>, w: number, h:
     const [l, t, r, b] = frame.margins
     const [il, it, ir, ib] = frame.ins
     const across = frame.vert ? frame.box.h - t - b - it - ib : frame.box.w - l - r - il - ir
-    const content = await stack(over(env, frame.fill, frame.color), blocks, Math.max(1, across), f)
+    const content = await stack(over(inBox(env), frame.fill, frame.color), blocks, Math.max(1, across), f)
     if (frame.grow) ({ drawing, frame, height } = fitToText(drawing, frame, content.h + it + ib, height))
     texts.push({ frame, content })
   }

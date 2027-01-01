@@ -4,7 +4,7 @@
  * box of a shape that grows to its text on the rectangle, so the size is solved for, not worked out in one step.
  */
 import { textMargins, type Adj, type GeomDef } from './geometry'
-import type { Bullet, TPara, TRun } from './types'
+import type { Bullet, TextBody, TPara, TRun } from './types'
 
 /** how far in from the box's left, top, right and bottom the text stands, before its own insets (px) */
 export type Margins = [number, number, number, number]
@@ -71,6 +71,26 @@ export const FIT_STEPS: readonly (readonly [number, number])[] = [
   [0.625, 0.2], [0.55, 0.2], [0.475, 0.2], [0.4, 0.2], [0.325, 0.2], [0.25, 0.2],
 ]
 
+/**
+ * Whether a line from `top` to `bottom` has its place in a room that is `room` high. A quarter of it may be below: the
+ * lines here are not of the very height PowerPoint gives them, and the last one of a box made to its text has to stay.
+ * `own`: how much of it is a line of single spacing, the rest being room above the text: a quarter of that then.
+ */
+export const lineFits = (top: number, bottom: number, room: number, own = bottom - top): boolean => bottom - Math.min(own, bottom - top) / 4 <= room
+
+/** a word: letters up to a space, or one character of a writing that has no spaces (Chinese, Japanese, Korean) */
+const WORD = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]+/gu
+
+/** where a text too long for its shape can end before a …, the longest part first: after each word of `line`, or (one word) each letter */
+export function wordEnds(line: string): number[] {
+  const words = [...line.matchAll(WORD)].map((m) => m.index + m[0].length)
+  const first = [...(/^\s*\S+/.exec(line)?.[0] ?? '')]
+  const letters: number[] = []
+  let at = 0
+  for (const c of first) if ((at += c.length) && c.trim()) letters.push(at)
+  return [...new Set([...letters, ...words])].sort((a, b) => b - a)
+}
+
 /** the index of the first of `n` candidates that `fits`, each smaller than the one before; `n` when none does */
 export function firstFit(n: number, fits: (i: number) => boolean): number {
   if (!n || fits(0)) return 0
@@ -85,10 +105,23 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
 }
 
 /**
- * The space above paragraph `i` of a text (px): none above the first one, whatever it says. PowerPoint leaves that out
- * (a box it made as high as its text is saved without it), in a shape and in a table cell.
+ * The space above paragraph `i` of the text `t` (px): none above the first one, whatever it says, unless the text says
+ * it counts (`edgeSpace`). PowerPoint leaves it out otherwise (a box it made as high as its text is saved without it),
+ * in a shape and in a table cell.
  */
-export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number, t: Pick<TextBody, 'edgeSpace'>): number => (i || t.edgeSpace ? p.spcBef : 0)
+
+/** the same below paragraph `i` of `t`, the last one */
+export const spaceBelow = (p: Pick<TPara, 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>): number => (i < t.paras.length - 1 || t.edgeSpace ? p.spcAft : 0)
+
+/**
+ * Both, as a browser is told them. In columns (`cols`) all the space between two paragraphs is above the second, as a
+ * margin, which is left out at the top of a column: what is below the last paragraph of a column would have to fit in it.
+ */
+export function paraSpace(p: Pick<TPara, 'spcBef' | 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>, cols: boolean): [above: number, below: number] {
+  const [above, below] = [spaceAbove(p, i, t), spaceBelow(p, i, t)]
+  return cols ? [above + (i ? t.paras[i - 1].spcAft : 0), i < t.paras.length - 1 ? 0 : below] : [above, below]
+}
 
 /**
  * How far the first line of a paragraph starts from its margin (px). One that hangs starts at the text area's side at the
@@ -138,11 +171,12 @@ export function lineShift(p: Pick<TPara, 'runs' | 'endSz' | 'lnPct' | 'lnPx'>, i
  * mark through with its text, and draws a number bold, slanted and spaced as the text is. Not underlined, not in capitals,
  * not raised, not highlighted.
  */
-export const markLook = (r: Partial<Pick<TRun, 'b' | 'i' | 'strike' | 'spc'>> | undefined, number: boolean): Pick<Bullet, 'b' | 'i' | 'strike' | 'spc'> => ({
+export const markLook = (r: Partial<Pick<TRun, 'b' | 'i' | 'strike' | 'dstrike' | 'spc'>> | undefined, number: boolean): Pick<Bullet, 'b' | 'i' | 'strike' | 'dstrike' | 'spc'> => ({
   ...(number && r?.b ? { b: true } : {}),
   ...(number && r?.i ? { i: true } : {}),
   ...(number && r?.spc ? { spc: r.spc } : {}),
   ...(r?.strike ? { strike: true } : {}),
+  ...(r?.dstrike ? { dstrike: true } : {}),
 })
 
 /**

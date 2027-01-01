@@ -135,12 +135,20 @@ const sayer = (c: RNode) => `${local(c.q)}\n${getAttr(c, 'author', true) ?? ''}`
 /**
  * How many tracked changes `n` holds, as they are told to the user: what one author did to neighbouring text is one, so
  * is a format given to runs side by side. A tracked move is one change however many places it has: `moves` names the
- * halves (see `moveGroups`), which are not counted here; the names met are put in `seen`.
+ * halves (see `moveGroups`), which are not counted here; the names met are put in `seen`. The look a paragraph got from
+ * the one a deleted mark joins it to (`ParaDirty.was`) is one change with that mark.
  */
 export function countChanges(n: RNode, moves?: Record<string, string>, seen?: Set<string>): number {
   let count = 0
+  const by = (c: RNode | undefined) => c && `${getAttr(c, 'author', true) ?? ''}\n${getAttr(c, 'date', true) ?? ''}`
+  /** whose the deletion of the paragraph mark before is */
+  let joined: string | undefined
   const rec = (x: RNode) => {
     const l = local(x.q)
+    if (l === 'p') {
+      const look = by(kidOf(kidOf(x, 'pPr'), 'pPrChange'))
+      if (look !== undefined && look === joined) count--
+    }
     const props = l in FORMATS
     /** the change the element before was in, and the format change of the run before */
     let [last, format] = ['', '']
@@ -164,6 +172,7 @@ export function countChanges(n: RNode, moves?: Record<string, string>, seen?: Se
       last = change ? sayer(c) : ''
       rec(c)
     }
+    if (l === 'p') joined = by(kidOf(markPr(x), 'del'))
   }
   rec(n)
   return count
@@ -373,9 +382,9 @@ export class ChangeSettler {
   }
 
   /**
-   * The changes of the marks of the paragraphs in `n`. One that goes joins its paragraph to the next: the first keeps its
-   * look, unless nothing of it is left. With no paragraph after it the mark stays, and loses the change: a cell, a note or
-   * a box ends with one. (Before a table, one with nothing left in it goes, where that joins no two tables.)
+   * The changes of the marks of the paragraphs in `n`. One that goes joins its paragraph to the next, which keeps its look:
+   * that of the mark which stays. With no paragraph after it the mark stays, and loses the change: a cell, a note or a box
+   * ends with one. (Before a table, one with nothing left in it goes, where that joins no two tables.)
    */
   private marks(n: RNode): void {
     const list = n.c
@@ -418,18 +427,25 @@ export class ChangeSettler {
     return changes.some((c) => this.goes(c))
   }
 
-  /** `a` and `b`, one after the other, as one paragraph: the one of the two that is it now; undefined: they stay two */
+  /**
+   * `a` and `b`, one after the other, as one paragraph that looks as `b` does: the one of the two that is it now;
+   * undefined: they stay two
+   */
   join(a: RNode, b: RNode): RNode | undefined {
     const sect = (p: RNode) => kidOf(kidOf(p, 'pPr'), 'sectPr')
-    const empty = !inPara(a).some(shows)
-    // (a section ends in one: its break stays with it. And a box in one that moves would change its number)
-    if (sect(a) || (sect(b) && !empty)) return undefined
-    const [from, to] = empty ? [a, b] : [b, a]
+    // (a section ends in one: its break stays with it)
+    if (sect(a)) return undefined
+    const holds = (p: RNode) => !!this.o.places && inPara(p).some((c) => isNode(c) && parasIn(c) > 0)
+    // (a box in one that moves would change its number: what is in the other moves then, and the look with it)
+    const [from, to] = holds(a) ? [b, a] : [a, b]
+    if (holds(from) || (to === a && sect(b))) return undefined
     const what = inPara(from)
-    if (this.o.places && what.some((c) => isNode(c) && parasIn(c))) return undefined
     from.c = from.c.filter((c) => !what.includes(c))
-    if (empty) to.c.splice(to.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1, 0, ...what)
-    else to.c.push(...what)
+    if (to === b) to.c.splice(to.c.findIndex((c) => isNode(c) && local(c.q) === 'pPr') + 1, 0, ...what)
+    else {
+      const look = kidOf(b, 'pPr')
+      to.c = [...(look ? [clone(look)] : []), ...inPara(a), ...what]
+    }
     to.self = false
     return to
   }

@@ -1,5 +1,6 @@
 import type { MNode } from '../math/tex'
 import type { ChartModel } from '../xlsx/chart'
+import type { TextSize } from './fit'
 import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
@@ -150,6 +151,8 @@ export interface TRun {
   i?: boolean
   u?: boolean
   strike?: boolean
+  /** struck through by two lines (`strike` is true too) */
+  dstrike?: boolean
   color?: string
   /** the outline of the characters: its width in px and its color (of a gradient the first) */
   line?: { w: number; c: string; grad?: Gradient }
@@ -205,6 +208,7 @@ export interface Bullet {
   b?: boolean
   i?: boolean
   strike?: boolean
+  dstrike?: boolean
   spc?: number
   /** a picture bullet: the picture's part. It is drawn in the text's place, which shows where it cannot be */
   img?: string
@@ -216,7 +220,8 @@ export type RunLook = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'jump'
 export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
-  algn: 'left' | 'center' | 'right' | 'justify'
+  /** `dist` (Distributed): every line fills the width, the last one too, with the same space between all its letters */
+  algn: 'left' | 'center' | 'right' | 'justify' | 'dist'
   /** the paragraph says how it is aligned itself, not its style or layout (editor state) */
   algnOwn?: true
   /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
@@ -274,6 +279,8 @@ export interface TextBody {
   /** the text is turned by this many degrees about the box's centre, on top of what the shape is turned by */
   rot?: number
   paras: TPara[]
+  /** the space before its first paragraph and after its last one takes room (`spcFirstLastPara`) */
+  edgeSpace?: boolean
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean
   /** a placeholder of the slide's layout, and what it asks for while it is empty; absent on a shape drawn by hand */
@@ -282,6 +289,9 @@ export interface TextBody {
   cols?: { n: number; spc: number }
   /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
   autofit?: 'norm' | 'shape'
+  /** what becomes of the lines there is no room for in the shape: left out (`clip`), with a … at the end of the last one
+   *  shown (`ellipsis`); absent: they run out of it */
+  over?: 'clip' | 'ellipsis'
   /** what the file shrinks the text by to fit: the runs' sizes here are already multiplied by it (editor state) */
   fontScale?: number
   /** the share by which the file brings the lines closer to fit (`lnSpcReduction`): in the paragraphs' `lnPct` already */
@@ -386,8 +396,11 @@ export interface LayoutInfo {
 }
 
 export type ShapeOp =
-  /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
-  | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
+  /**
+   * `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized. `size`: of
+   * a shape that grows to its text and got another width, what the text takes in it
+   */
+  | { op: 'xfrm'; top: number; box: Box; rows?: number[]; size?: TextSize }
   /** of a placeholder that holds something an empty one stays, which the next deletion takes */
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
@@ -406,16 +419,22 @@ export type ShapeOp =
   | { op: 'layout'; layout: string }
   /**
    * Formats all the text of a shape: of a group each it holds, of a table every cell. `set`: what every run and every
-   * paragraph mark gets; `step`: one size larger or smaller, each from its own; `para`: what every paragraph gets
+   * paragraph mark gets; `step`: one size larger or smaller, each from its own; `para`: what every paragraph gets.
    */
   | { op: 'format'; top: number; set?: PRunSet; step?: 1 | -1; para?: ParaSet }
+  /**
+   * What texts of a shape take, by the ids of their shapes, after they got another look or their font came: those that
+   * grow to their text get that size (laid out where the command was given: every copy of a room gives the same). A call
+   * of these alone is no step of its own: it belongs to the last one made on the slide, and does nothing when that is undone
+   */
+  | { op: 'fit'; top: number; sizes: [sid: number, size: TextSize][] }
   /** slide background color (null = follow layout) */
   | { op: 'bg'; color: string | null }
   | { op: 'insert'; kind: ShapeKind; box: Box; text?: string; rid?: string }
 
 /** a paragraph command on all the text of a shape; `lvlBy`: a level deeper or back */
 export interface ParaSet {
-  algn?: 'left' | 'center' | 'right' | 'justify'
+  algn?: TPara['algn']
   bullet?: 'none' | 'bullet' | 'number'
   lnPct?: number
   lvlBy?: 1 | -1
@@ -518,7 +537,7 @@ export interface PRunSpec {
 
 export interface PParaSpec {
   k?: number
-  algn?: 'left' | 'center' | 'right' | 'justify'
+  algn?: TPara['algn']
   /** outline level 0-8 */
   lvl?: number
   bullet?: 'none' | 'bullet' | 'number'
