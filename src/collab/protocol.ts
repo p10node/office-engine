@@ -489,7 +489,9 @@
  * - 165: cells pasted over rows or columns that somebody deletes at the same moment lose what was to go into those, and
  *   no more (of cells cut, `from.lost` says what). A copy of before drops the whole paste where the first row or column
  *   of it is deleted, and else pastes the cells of a deleted one over the next. The formulas of cells copied read the
- *   cells beside where they go: a copy of before moves what they read by rows put in or deleted beside the cells copied
+ *   cells beside where they go: a copy of before moves what they read by rows put in or deleted beside the cells copied.
+ *   A fill down or right whose first row or column is deleted at the same moment fills nothing: a copy of before fills
+ *   from the next one
  */
 export const OPS_REV = 165
 

@@ -241,10 +241,10 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'fill': {
       const range = shiftRange(op.range, axis, at, n)
       if (!range) return null
-      if (!op.src) return { ...op, range }
-      // a series is extrapolated from its source: with every source row gone there is nothing left to continue
-      const src = shiftRange(op.src, axis, at, n)
-      return src ? { ...op, range, src } : null
+      // it goes on from its source, or repeats its first row (column): with all of that gone there is nothing left to fill from
+      const first = op.dir === 'down' ? rowsFrom(op.range.r0, 1, isRuns(op.skip, MAX_TEXT_ROWS) ? op.skip : [])[0] : op.range.c0
+      const src = shiftRange(op.src ?? (op.dir === 'down' ? { ...op.range, r0: first, r1: first } : { ...op.range, c1: first }), axis, at, n)
+      return src && { ...op, range, ...(op.src ? { src } : {}) }
     }
     case 'paste':
       return shiftPaste(op, axis, at, n)

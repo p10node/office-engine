@@ -260,6 +260,29 @@ describe('a cut whose lines went nowhere (`from.lost`)', () => {
   })
 })
 
+describe('cells filled from a row or column deleted at the same moment', () => {
+  const file = () => book({ sheets: [{ name: 'One', rows: rows([['x', 'p', 'q'], ['b', 2, 3], ['c', 4, 5], ['d', 6, 7]]) }] })
+  const fill = (range: string, dir: 'down' | 'right', skip?: [number, number][]) => ({ op: 'fill', range: R(range), dir, ...(skip ? { skip } : {}) }) as SheetOp
+  test('keep what they hold, where the room takes the deletion first', async () => {
+    const book1 = await file()
+    for (const [act, del, want] of [
+      [fill('A1:A4', 'down'), gone('deleteRows', 0), [['x', 'x', 'x'], ['b', 'c', 'd']]],
+      [fill('A1:A4', 'down'), gone('deleteRows', 1), [['x', 'x', 'x'], ['x', 'x', 'x']]],
+      [fill('A1:B3', 'right'), gone('deleteCols', 0), [['x', 'b', 'c'], ['p', '2', '4']]],
+      [fill('B1:C3', 'right'), gone('deleteCols', 0), [['p', '2', '4'], ['p', '2', '4']]],
+    ] as [SheetOp, Act, string[][]][]) {
+      for (const first of [0, 1]) {
+        const s = await room(book1, [op(act), del], first ? [1, 0] : [0, 1], undefined, 1)
+        expect([1, 2, 3].map((r) => s[`1!A${r}`])).toEqual(want[first]!)
+      }
+    }
+  })
+  test('the first row filled from is the first one that is shown', () => {
+    const rest = (at: number, ...skip: [number, number][]) => transformX({ t: 'sheet', id: 'b.1', sheet: 's', op: fill('A2:A9', 'down', skip) }, { t: 'sheet', id: 'a.1', sheet: 's', op: { op: 'deleteRows', at, n: 1 } }) as { op: { range: unknown } } | null
+    expect([rest(1)?.op.range, rest(2)?.op.range, rest(1, [1, 2])?.op.range, rest(3, [1, 2])?.op.range]).toEqual([undefined, R('A2:A8'), R('A2:A8'), undefined])
+  })
+})
+
 test('random rooms: cells pasted, rows and columns deleted at the same moment', async () => {
   const first = Number(process.env.LINE_FIRST ?? 1)
   const perms = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
