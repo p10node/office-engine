@@ -101,7 +101,11 @@ function cellPart(c: CellUnits, from: Cur, room: number, force: boolean): { to: 
  */
 export function cutRow(row: RowUnits, at: RowBreak | undefined, room: number, force: boolean): { h: number; to?: RowBreak } | undefined {
   const used = at?.used ?? 0
-  if (!at && row.min > room + EPS && !force) return undefined
+  if (!at && row.min > room + EPS) {
+    if (!force) return undefined
+    // (as high as the text of a merged cell makes it: the others fill that)
+    room = row.min
+  }
   const cur: Cur[] = []
   let h = at ? 0 : row.min
   let some = false
@@ -125,7 +129,7 @@ export function cutRow(row: RowUnits, at: RowBreak | undefined, room: number, fo
   // (a height the file asks for is there, over as many parts as it takes)
   const rest = row.want - used
   if (all && h < rest && rest <= room + EPS) h = rest
-  else if (all && force && rest > room) h = room
+  else if (all && force && rest > room) h = Math.max(h, room)
   if (all && h >= rest - EPS) return { h }
   if (!force && (!some || !each || h > room + EPS || h <= EPS)) return undefined
   // (nothing left to show, and nowhere to go on: the row ends here)

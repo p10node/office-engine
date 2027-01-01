@@ -2831,6 +2831,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     for (let i = c.start; i < c.end; i++) {
       const b = blocks[i]
       const piece = pieceOf(c, i)
+      // (only the rest of a footnote is here: the block goes on below it, on a later page)
+      if (piece.to === piece.from) continue
       let { from, to }: { from?: number; to?: number } = piece
       const { fromRow, toRow } = piece
       let head: number | undefined
@@ -2839,7 +2841,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
       // (what of its strips is beside the lines shown here, before `from` and `to` are told as characters)
       const linesAt = slice.wraps?.[i] === undefined ? undefined : lines.get(b)
       const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : 0, linesAt.ys[to ?? linesAt.ys.length - 1] - 0.5)
-      if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail) : undefined
+      if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail, from) : undefined
       else if (b.t === 'p' && (from || to !== undefined)) {
         // lines [from, to): the characters they hold, the height they take
         const l = lines.get(b)

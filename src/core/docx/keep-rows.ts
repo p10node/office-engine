@@ -54,8 +54,9 @@ export const startsPage = (t: Table): boolean => !t.fl && breakRows(t)[0] === 0
 /**
  * Of each row, whether it keeps with what comes after it. Rows that keep together, with the row after them, and are
  * higher than `limit` (a page) are let go. `tied`: rows that are not cut from the next one anyway (a merged cell).
+ * `least`: what the last of them needs there, where it may be cut itself (one that is only tied to those above).
  */
-export function keptRows(t: Table, h: (r: number) => number, limit: number, tied?: (r: number) => boolean): boolean[] {
+export function keptRows(t: Table, h: (r: number) => number, limit: number, tied?: (r: number) => boolean, least = h): boolean[] {
   const keeps: boolean[] = []
   // (a row that is not there goes with the one before it)
   for (let r = 0; r < t.rows.length; r++) keeps.push(goneRow(t, r) || isHidden(t.rows[r]) ? !!keeps[r - 1] : rowKeepsNext(t, r) || !!tied?.(r))
@@ -70,6 +71,7 @@ export function keptRows(t: Table, h: (r: number) => number, limit: number, tied
     let need = s >= head ? headH : 0
     need += h(s)
     while (keeps[e] && e + 1 < keeps.length) need += h(++e)
+    if (e > s && !keeps[e]) need += least(e) - h(e)
     if (need > limit + 0.01) keeps.fill(false, s, e + 1)
   }
   return keeps
@@ -79,14 +81,14 @@ export function keptRows(t: Table, h: (r: number) => number, limit: number, tied
  * The row a part of a table that starts with row `from` has to end before, so that rows kept together are on one page:
  * the first such run that does not fit `room`. Undefined: the part ends where the room does. The run at `from` itself
  * is not asked to move at the top of a page. `h`: what is left of a row; `after`: what follows the table needs beside
- * rows kept with it.
+ * rows kept with it; `least` as for `keptRows`.
  */
-export function keepBreak(keeps: boolean[], h: (r: number) => number, from: number, room: number, atTop: boolean, after = 0): number | undefined {
+export function keepBreak(keeps: boolean[], h: (r: number) => number, from: number, room: number, atTop: boolean, after = 0, least = h): number | undefined {
   for (let s = from, y = 0; s < keeps.length && y <= room + 0.01; ) {
     let e = s
     let run = h(s)
     while (keeps[e] && e + 1 < keeps.length) run += h(++e)
-    const need = run + (keeps[e] ? after : 0)
+    const need = run + (keeps[e] ? after : e > s ? least(e) - h(e) : 0)
     if ((e > s || keeps[e]) && y + need > room + 0.01 && (s > from || !atTop)) return s
     y += run
     s = e + 1

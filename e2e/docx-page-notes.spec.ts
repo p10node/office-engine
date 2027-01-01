@@ -194,6 +194,23 @@ test('one row higher than a page, several marks in it and in one line: cut where
   expect(v.errors).toEqual([])
 })
 
+test('what is cut above a note longer than a page goes on behind it, once, and a note there has the number of its own page', async () => {
+  const sectPr = '<w:footnotePr><w:numRestart w:val="eachPage"/></w:footnotePr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
+  const of = parts([Array.from({ length: 70 }, (_, i) => `Note ${i + 1}`), ['Short']], [], { sectPr })
+  const at = (i: number) => (i === 2 ? mark(1) : i === 38 ? mark(2) : '')
+  const row = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${Array.from({ length: 40 }, (_, i) => p(`P${i + 1}`, at(i + 1))).join('')}</w:tc></w:tr></w:tbl>`
+  const para = `<w:p><w:pPr>${EXACT}</w:pPr>${Array.from({ length: 40 }, (_, i) => `${i ? '<w:r><w:br/></w:r>' : ''}${t(`P${i + 1}`)}${at(i + 1)}`).join('')}</w:p>`
+  for (const body of [row + p('After'), para + p('After')]) {
+    const v = await open(body, of)
+    const screen = await pages(v)
+    expect(flat(screen)).toEqual(await pdf(body, of))
+    // (pages with nothing but the rest of the note, and the other note on the page of its mark)
+    expect(screen.filter((x) => !x.body.length).length).toBeGreaterThan(0)
+    expect(screen.at(-1)!.notes).toContain('1 Short')
+    expect(v.errors).toEqual([])
+  }
+}, 60_000)
+
 test('a paragraph kept with the next, a mark in a text box, a hidden paragraph', async () => {
   const box = `<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:200pt;height:40pt"><v:textbox><w:txbxContent>${p('Boxed', mark(2))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
   const hidden = `<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>gone</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:footnoteReference w:id="3"/></w:r></w:p>`
