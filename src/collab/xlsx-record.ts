@@ -44,9 +44,10 @@ export function shiftSpan(a: number, b: number, at: number, n: number): [number,
   return nb < na ? null : [na, nb]
 }
 
-export function shiftRange(r: Range, axis: 'row' | 'col', at: number, n: number): Range | null {
-  // (whole columns stay whole ones, whatever rows come or go in them)
-  if (axis === 'row' && wholeColumns(r)) return r
+/** `rows`: whole rows stay whole ones (see below) */
+export function shiftRange(r: Range, axis: 'row' | 'col', at: number, n: number, rows = true): Range | null {
+  // (whole columns stay whole ones, whatever rows come or go in them, and whole rows likewise. The whole sheet is its columns)
+  if (axis === 'row' ? wholeColumns(r) : rows && r.c0 === 0 && r.c1 >= MAX_COL - 1 && !wholeColumns(r)) return r
   const s = axis === 'row' ? shiftSpan(r.r0, r.r1, at, n) : shiftSpan(r.c0, r.c1, at, n)
   if (!s) return null
   return axis === 'row' ? { ...r, r0: s[0], r1: s[1] } : { ...r, c0: s[0], c1: s[1] }

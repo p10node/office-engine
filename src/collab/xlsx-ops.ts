@@ -1,10 +1,11 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
-import { columnRenamer, growRanges, renameSheetInFormula, shiftFormula, sortedFormula, type GrowOp } from '../core/xlsx/formula'
+import { columnRenamer, growRanges, landed, renameSheetInFormula, shiftFormula, sortedFormula, type GrowOp, type Lost } from '../core/xlsx/formula'
 import { outerEdges } from '../core/xlsx/borders'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
-import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
+import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS } from '../core/xlsx/limits'
+import { joinRuns } from '../core/xlsx/areas'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
-import { blockSize, carryCut, cutBlock, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
+import { blockSize, carryCut, cutBlock, cutFrom, lineRow, lostLines, mappedClip, pasteCut, pendingCut, shiftedClip } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import { findLinks } from '../core/url'
@@ -152,6 +153,66 @@ function shiftSkip(skip: SkipRows, at: number, n: number): SkipRows {
   return out.length === skip.length && out.every((s, i) => s[0] === skip[i][0] && s[1] === skip[i][1]) ? skip : out
 }
 
+type Paste = Extract<SheetOp, { op: 'paste' }>
+
+/**
+ * A paste after rows or columns were put in or deleted where it goes. Its block goes where its first line went, and
+ * keeps its shape; the lines of it whose row or column was deleted go nowhere, as they would be gone had they been
+ * there before. Null: that is all of them, and none were cut (then what read them is still to be told, see `Lost`).
+ */
+function shiftPaste(op: Paste, axis: 'row' | 'col', at: number, n: number): Paste | null {
+  const row = axis === 'row'
+  const first = row ? op.range.r0 : op.range.c0
+  const { h, w } = blockSize(op.cells, op.size, op.range.r0, op.range.c0, MAX_TEXT_ROWS)
+  const lines = row ? h : w
+  // the line for row (column) `x`, or for the next one that is not left out
+  const skip = row && !op.moved && !op.kept && isRuns(op.skip, MAX_TEXT_ROWS) ? op.skip : []
+  const line = (x: number) => Math.min(lines, Math.max(0, x - first - skip.reduce((k, [a, b]) => k + Math.max(0, Math.min(b + 1, x) - Math.max(a, first)), 0)))
+  const [a, b] = n < 0 ? [line(at), line(at - n)] : [0, 0]
+  const gone = b - a
+  const to = shiftInsert(first, at, n)
+  if (gone && gone === lines) {
+    if (!op.moved) return null
+    const [g, { size: _, ...rest }] = [cutFrom(op), op]
+    const range = row ? { ...op.range, r0: to, r1: to } : { ...op.range, c0: to, c1: to }
+    // (all its rows and columns are said to be lost: that it did not go straight on is said apart, see `straight`)
+    const was = lostLines(op.from)
+    const bent = was?.bent || (row ? op.range.c0 !== op.from.c0 || !!was?.cols.length : op.range.r0 !== op.from.r0 || !!was?.rows.length)
+    return { ...rest, range, cells: [], from: { ...op.from, lost: { rows: [[0, g.r1 - g.r0]], cols: [[0, g.c1 - g.c0]], ...(bent ? { bent } : {}) } } }
+  }
+  if (to === first && !gone) return op
+  const end = (row ? op.range.r1 : op.range.c1) + to - first - gone
+  const range = row ? { ...op.range, r0: to, r1: Math.max(to, end) } : { ...op.range, c0: to, c1: Math.max(to, end) }
+  if (!gone) return { ...op, range }
+  const left = <T>(list: T[]) => [...list.slice(0, a), ...list.slice(b)]
+  // (an array formula is one over those of its cells that are left)
+  const less = (cell: ClipCell, k: number): ClipCell => {
+    const over = cell?.[5]?.array
+    if (!Array.isArray(over)) return cell
+    const size = over[row ? 0 : 1] - Math.max(0, Math.min(b, k + over[row ? 0 : 1]) - Math.max(a, k))
+    const out: NonNullable<ClipCell> = [...cell!]
+    out[5] = { ...cell![5], array: row ? [size, over[1]] : [over[0], size] }
+    return out
+  }
+  const arrays = op.cells.some((line) => line.some((cell) => Array.isArray(cell?.[5]?.array)))
+  const all = arrays ? op.cells.map((line, r) => line.map((cell, c) => less(cell, row ? r : c))) : op.cells
+  const cells = row ? left(all) : all.map(left)
+  // (what is left may be empty cells only, which the size says: a block has a cell)
+  if (!cells.length) cells.push([null])
+  else if (!cells.some((line) => line.length)) cells[0] = [null]
+  const { lost, ...from } = op.from
+  if (op.moved) {
+    const was = lostLines(op.from) ?? { rows: [], cols: [] }
+    const key = row ? 'rows' : 'cols'
+    // (which line of the cells cut the `k`th one left is)
+    const cut = (k: number) => was[key].reduce((i, [x, y]) => (x <= i ? i + y - x + 1 : i), k)
+    Object.assign(from, { lost: { ...was, [key]: joinRuns([...was[key], [cut(a), cut(b - 1)]]) } })
+  } else if (row && Array.isArray(from.rows)) from.rows = left(from.rows)
+  // (whole columns stay whole ones: as many rows come in at the end of the sheet)
+  const off = first === 0 && lines >= (row ? MAX_ROWS : MAX_COL) ? 0 : gone
+  return { ...op, range, cells, ...(op.size ? { size: (row ? [h - off, w] : [h, w - off]) as [number, number] } : {}), from }
+}
+
 function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): SheetOp | null {
   const span = (a: number, b: number, ax: 'row' | 'col') => (ax === axis ? shiftSpan(a, b, at, n) : ([a, b] as [number, number]))
   switch (op.op) {
@@ -173,26 +234,21 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
     case 'unmerge':
     case 'link':
     case 'validate': {
-      const range = shiftRange(op.range, axis, at, n)
+      // (a merged cell and a rule of whole rows go as those the sheet has: a column less for each one deleted)
+      const range = shiftRange(op.range, axis, at, n, op.op === 'clear' || op.op === 'link')
       if (!range) return null
       return op.op === 'clear' && op.cut ? { ...op, range, cut: shiftRange(op.cut, axis, at, n) ?? range } : { ...op, range }
     }
     case 'fill': {
       const range = shiftRange(op.range, axis, at, n)
       if (!range) return null
-      if (!op.src) return { ...op, range }
-      // a series is extrapolated from its source: with every source row gone there is nothing left to continue
-      const src = shiftRange(op.src, axis, at, n)
-      return src ? { ...op, range, src } : null
+      // it goes on from its source, or repeats its first row (column): with all of that gone there is nothing left to fill from
+      const first = op.dir === 'down' ? rowsFrom(op.range.r0, 1, isRuns(op.skip, MAX_TEXT_ROWS) ? op.skip : [])[0] : op.range.c0
+      const src = shiftRange(op.src ?? (op.dir === 'down' ? { ...op.range, r0: first, r1: first } : { ...op.range, c1: first }), axis, at, n)
+      return src && { ...op, range, ...(op.src ? { src } : {}) }
     }
-    case 'paste': {
-      // the cells go where their top left cell went (they keep their shape)
-      const r = axis === 'row' ? shiftIdx(op.range.r0, at, n) : op.range.r0
-      const c = axis === 'col' ? shiftIdx(op.range.c0, at, n) : op.range.c0
-      if (r === null || c === null) return null
-      if (r === op.range.r0 && c === op.range.c0) return op
-      return { ...op, range: { r0: r, c0: c, r1: r + (op.range.r1 - op.range.r0), c1: c + (op.range.c1 - op.range.c0) } }
-    }
+    case 'paste':
+      return shiftPaste(op, axis, at, n)
     case 'sort': {
       const range = shiftRange(op.range, axis, at, n)
       if (!range) return null
@@ -268,7 +324,7 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
  * The formulas an operation carries (typed ones, pasted ones), each rewritten by `fn`: what was typed while rows
  * moved or a sheet was renamed elsewhere reads the cells meant, where they are and as they are called now.
  */
-function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string): XOp {
+function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number, array?: [rows: number, cols: number]) => string): XOp {
   if (op.t === 'set') {
     let changed = false
     const cells = op.cells.map((c) => {
@@ -287,7 +343,8 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     const to = isRuns(op.op.skip, MAX_TEXT_ROWS) && !op.op.moved && !op.op.kept ? rowsFrom(r0, op.op.cells.length, op.op.skip) : undefined
     const cells = op.op.cells.map((row, i) =>
       row.map((cell, j): ClipCell => {
-        const out = mappedClip(cell, (f) => fn(f, to?.[i] ?? r0 + i, c0 + j))
+        const array = cell?.[5]?.array
+        const out = mappedClip(cell, (f) => fn(f, to?.[i] ?? r0 + i, c0 + j, Array.isArray(array) ? array : undefined))
         if (out !== cell) changed = true
         return out
       }),
@@ -310,6 +367,18 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     return at === op.op.link.at ? op : { ...op, op: { ...op.op, link: { ...op.op.link, at } } }
   }
   return op
+}
+
+/**
+ * A paste of cells copied with its formulas as they read where they go (`from` says they are written for there): as
+ * they were copied they name cells at a distance, which what moves cells does not know. The same one where there is none.
+ */
+function written(op: Paste): Paste {
+  if (op.moved || op.kept || !op.cells.some((line) => line.some((cell) => typeof cell?.[3] === 'string'))) return op
+  const { r0, c0 } = op.range
+  const rows = rowsFrom(r0, op.cells.length, isRuns(op.skip, MAX_TEXT_ROWS) ? op.skip : [])
+  const cells = op.cells.map((line, i) => line.map((cell) => shiftedClip(cell, rows[i] - (op.from.rows?.[i] ?? op.from.r0 + i), c0 - op.from.c0)))
+  return { ...op, cells, from: { ...op.from, r0, c0, rows } }
 }
 
 /** where row `r` goes when the rows of `range` are sorted as `order` says (a cell outside the range, or `c0..c1` not inside its columns, stays) */
@@ -373,7 +442,28 @@ function relocationOf(o: XOp): Relocation | undefined {
   }
   if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
   const cut = cutRange(o)
-  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc, over: true } : undefined
+  if (!cut || (!cut.dr && !cut.dc && !cut.lost && cut.sheet === o.sheet)) return undefined
+  return { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc, over: true, ...(cut.lost ? { lost: cut.lost } : {}) }
+}
+
+/**
+ * The paste of a cut (`block`, on the sheet `name`) after lines of it were deleted where they were cut that go nowhere
+ * in any case, as those of cells pasted beside themselves do: it is of one block still, without them. Undefined where
+ * that is not what `change` did.
+ */
+function closedUp(op: Paste, block: Range, name: string, change: Relocation): Paste | undefined {
+  const { lost: _, ...from } = op.from
+  const lost = lostLines(op.from)
+  if (!lost || change.kind !== 'shift' || change.n >= 0 || change.sheet !== from.sheet) return undefined
+  const { axis, at, n } = change
+  const row = axis === 'row'
+  const key = row ? 'rows' : 'cols'
+  const [first, last] = row ? [block.r0, block.r1] : [block.c0, block.c1]
+  const [a, b] = [Math.max(first, at) - first, Math.min(last, at - n - 1) - first]
+  if (a > b || !lost[key].some(([x, y]) => x <= a && y >= b)) return undefined
+  const left = { ...lost, [key]: shiftSkip(lost[key], a, a - b - 1) }
+  const cells = op.cells.map((line) => line.map((cell) => mappedClip(cell, (f) => shiftFormula(f, { sheet: name, formulaSheet: name, axis, at, delta: n }))))
+  return { ...op, cells, from: { ...from, [row ? 'r0' : 'c0']: shiftInsert(first, at, n), ...(left.rows.length || left.cols.length ? { lost: left } : {}) } }
 }
 
 /**
@@ -383,28 +473,29 @@ function relocationOf(o: XOp): Relocation | undefined {
 function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op: 'paste' }>, prior: XOp, change: Relocation): XOp | null {
   const cut = cutRange(o)
   if (!cut) return o
-  let range = op.range
-  if (change.kind === 'shift' && change.sheet === o.sheet) {
-    const moved = shiftSheetOp(op, change.axis, change.at, change.n)
-    if (!moved) return null
-    range = (moved as typeof op).range
-  }
+  const now = change.kind === 'shift' && change.sheet === o.sheet ? shiftPaste(op, change.axis, change.at, change.n) : op
+  if (!now) return null
+  const { range, from } = now
   // (an op that does not say its sheet's name: a stand-in, which only references without a sheet go by)
   const said = prior.t === 'sheet' ? prior.name : undefined
   const name = op.from.name ?? (prior.t === 'sheet' && prior.sheet === cut.sheet ? said : undefined) ?? '?'
   const nameOf = (path: string) => (prior.t === 'sheet' && path === prior.sheet ? said : undefined)
-  const at = carryCut({ ...pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), ...(op.from.names !== undefined ? { names: op.from.names } : {}) }, change, nameOf)
+  const closed = closedUp(now, cutBlock(now), name, change)
+  if (closed) return cutRange({ ...o, op: closed }) ? { ...o, op: closed } : null
+  const at = carryCut({ ...pendingCut(now.cells, cut.sheet, name, from.r0, from.c0, from.lost), ...(from.names !== undefined ? { names: from.names } : {}) }, change, nameOf)
   if (at.at) {
     const cells = pasteCut(at, at.at, at.name)
     const { sheet, r0, c0 } = at.at
     // (the same op where nothing of it changed: nothing to apply again then)
-    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
-    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}), ...(at.names !== undefined ? { names: at.names } : {}) } } }
+    if (now === op && sheet === cut.sheet && r0 === from.r0 && c0 === from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
+    return { ...o, op: { ...now, cells, from: { ...from, sheet, r0, c0, ...(from.name !== undefined ? { name: at.name } : {}), ...(at.names !== undefined ? { names: at.names } : {}) } } }
   }
-  const { moved: _, ...plain } = op
-  const names = at.names ?? (at.sheet === op.from.sheet ? undefined : at.sheet)
+  if (!now.cells.length) return null
+  const { moved: _, ...plain } = now
+  const { lost, ...place } = from
+  const names = at.names ?? (at.sheet === from.sheet ? undefined : at.sheet)
   // (a name no sheet has stands for the sheet pasted on, where that is not the one cut from)
-  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), ...(names !== undefined ? { from: { ...op.from, names } } : {}), kept: true } }
+  return { ...o, op: { ...plain, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?', lost), from: { ...place, ...(names !== undefined ? { names } : {}) }, kept: true } }
 }
 
 /** the columns `op` renamed; none where a peer sent something else in their place */
@@ -513,18 +604,26 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   const p = { op: prior.op.op, ...shiftOf(prior) }
   const axis = p.op.endsWith('Rows') ? 'row' : 'col'
   const n = p.op.startsWith('insert') ? p.n : -p.n
+  const asked = op
+  const copy = op.t === 'sheet' && op.op.op === 'paste' ? written(op.op) : undefined
+  if (copy) op = { ...op, op: copy } as typeof op
   // (the ranges over a table that took the rows in, see `Did.grows`)
   const grown = (f: string, home: string, r?: number, c?: number) => (prior.did?.grows ?? []).reduce((g, x) => growRanges(g, x, home, r === undefined || c === undefined ? undefined : { r, c }), f)
   if (op.sheet !== prior.sheet) {
     // on another sheet: its formulas that read the sheet by name follow the rows / columns that moved there
     const name = prior.name
-    return name === undefined ? op : mapFormulas(op, (f) => grown(shiftFormula(f, { sheet: name, formulaSheet: '\u0000', axis, at: p.at, delta: n }), '\u0000'))
+    const next = name === undefined ? op : mapFormulas(op, (f) => grown(shiftFormula(f, { sheet: name, formulaSheet: '\u0000', axis, at: p.at, delta: n }), '\u0000'))
+    return next === op ? asked : next
   }
   // on the sheet itself: the tables whose columns it renames are where the rows / columns left them
   if (op.renamed) op = { ...op, renamed: renamesOf(op).map((x) => ({ ...x, area: shiftRange(x.area, axis, p.at, n) ?? x.area })) }
+  // (a line of cells copied that stays where it is, as its block keeps its shape while rows are put in among them: its
+  // formulas go on reading the cells beside it, and so does an array formula over such a line)
+  const first = copy && (axis === 'row' ? copy.range.r0 : copy.range.c0)
+  const stays = (r = 0, c = 0, [h, w] = [1, 1]) => copy !== undefined && !copy.kept && n > 0 && first! < p.at && (axis === 'row' ? r + h : c + w) > p.at
   // the references without a sheet too
-  op = mapFormulas(op, (f, r, c) =>
-    grown(shiftFormula(f, prior.name === undefined ? { axis, at: p.at, delta: n } : { sheet: prior.name, formulaSheet: prior.name, axis, at: p.at, delta: n }), prior.did?.name ?? '', r === undefined ? r : (shiftIdx(r, p.at, n) ?? r), c),
+  op = mapFormulas(op, (f, r, c, array) =>
+    grown(shiftFormula(f, { ...(prior.name === undefined ? {} : { sheet: prior.name, formulaSheet: prior.name }), axis, at: p.at, delta: n, fixed: stays(r, c, array) }), prior.did?.name ?? '', r === undefined ? r : (shiftIdx(r, p.at, n) ?? r), c),
   )
   switch (op.t) {
     case 'set': {
@@ -548,7 +647,13 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
         const skip = shiftSkip(next.skip, p.at, n)
         if (skip !== next.skip) next = { ...next, skip }
       }
-      return next === op.op ? op : next ? { ...op, op: next } : null
+      if (!next || next === op.op) return next && (op.op === copy ? asked : op)
+      // (the formulas of cells copied are written for where the lines are now)
+      if (next.op === 'paste' && copy !== undefined && copy !== (asked as typeof op).op) {
+        const rows = next.from.rows!.map((r) => (axis === 'row' && !stays(r) ? (shiftIdx(r, p.at, n) ?? r) : r))
+        next = { ...next, from: { ...next.from, r0: next.range.r0, c0: next.range.c0, rows } }
+      }
+      return { ...op, op: next }
     }
     case 'replace': {
       if (op.skip && axis === 'row') op = { ...op, skip: shiftSkip(op.skip, p.at, n) }
@@ -560,23 +665,24 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   return op
 }
 
-/** the cells a cut and paste took, and where it put their top left one */
-function cutRange(o: Extract<XOp, { t: 'sheet' }>): { sheet: string; range: Range; dr: number; dc: number } | undefined {
+/** the cells a cut and paste took, where it put their top left one, and the lines of them that went nowhere */
+function cutRange(o: Extract<XOp, { t: 'sheet' }>): { sheet: string; range: Range; dr: number; dc: number; lost?: Lost } | undefined {
   const op = o.op
   if (op.op !== 'paste' || !op.moved || !op.from) return undefined
   // (the cells carried: what is past them, `size` or not, was not taken)
   const range = cutFrom(op)
   if (range.r1 < range.r0 || range.c1 < range.c0) return undefined
-  return { sheet: op.from.sheet, range, dr: op.range.r0 - range.r0, dc: op.range.c0 - range.c0 }
+  return { sheet: op.from.sheet, range, dr: op.range.r0 - range.r0, dc: op.range.c0 - range.c0, lost: lostLines(op.from) }
 }
 
-/** where cell `at` went with the cells of the cut and paste `o` (undefined: it was not among them) */
+/** where cell `at` went with the cells of the cut and paste `o` (undefined: it was not among them; null: its line went nowhere) */
 function movedTo(o: Extract<XOp, { t: 'sheet' }>, at: { sheet: string; r: number; c: number }) {
   const cut = cutRange(o)
   if (!cut || cut.sheet !== at.sheet) return undefined
   const g = cut.range
   if (at.r < g.r0 || at.r > g.r1 || at.c < g.c0 || at.c > g.c1) return undefined
-  return { ...at, sheet: o.sheet, r: at.r + cut.dr, c: at.c + cut.dc }
+  const to = landed({ ...g, ...cut }, { r0: at.r, c0: at.c, r1: at.r, c1: at.c })
+  return to && { ...at, sheet: o.sheet, r: to.r0, c: to.c0 }
 }
 
 /** a comment op after `prior`: its cell moved by inserted / deleted rows and columns; dropped with its cell or sheet */
@@ -587,7 +693,7 @@ function transformComment(op: Extract<XOp, { t: 'comment' }>, prior: XOp): XOp |
   // cells cut and pasted take their threads with them: a comment set meanwhile was meant for the thread
   if (prior.t === 'sheet' && prior.op.op === 'paste' && prior.op.moved) {
     const to = movedTo(prior, at)
-    return to ? { ...op, c: { ...op.c!, at: to } } : op
+    return to ? { ...op, c: { ...op.c!, at: to } } : to === null ? null : op
   }
   // a sort moves the threads of its cells with their rows (the editor does): a comment set meanwhile was meant for the thread
   if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && prior.sheet === at.sheet) {
@@ -732,7 +838,7 @@ const commentMoved = (o: XOp, p: XOp) => {
   if (o.t !== 'comment' || p.t !== 'sheet') return false
   const at = o.c?.at
   if (!at || !('sheet' in at)) return false
-  if (p.op.op === 'paste') return !!movedTo(p, at)
+  if (p.op.op === 'paste') return movedTo(p, at) !== undefined
   if (p.op.op !== 'sort') return false
   const g = p.op.range
   return at.sheet === p.sheet && at.r >= g.r0 && at.r <= g.r1 && at.c >= g.c0 && at.c <= g.c1

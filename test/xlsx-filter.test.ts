@@ -386,10 +386,8 @@ describe('xlsx filter: a command on a selection leaves the rows it hides as they
     const o = await open('', {}, grid)
     await op(o, { op: 'filter', range: { r0: 0, c0: 0, r1: 6000, c1: 2 } })
     await op(o, { op: 'filterBy', col: 1, shown: ['Red'] })
-    const res = await op(o, { op: 'paste', range: { r0: 1, c0: 2, r1: 1, c1: 2 }, cells: [[[0, 7, 0]]], from: { sheet: '', r0: 1, c0: 2 } })
-    // (as far as the block reaches, and a thousand rows shown past it: others may delete rows under it meanwhile)
-    expect(res.skipped.length).toBeGreaterThanOrEqual(1000)
-    expect(res.skipped.length).toBeLessThanOrEqual(1001)
+    const res = await op(o, { op: 'paste', range: { r0: 1, c0: 2, r1: 1, c1: 2 }, cells: [[[0, 7, 0]], [[0, 8, 0]], [[0, 9, 0]]], from: { sheet: '', r0: 1, c0: 2 } })
+    expect(res.skipped).toEqual([[2, 2], [4, 4]])
   })
 
   test('a block that goes around the hidden rows is refused where it would reach what is below the list', async () => {

@@ -834,13 +834,13 @@ describe('a cut of whole columns or rows ends by what meets its cells, not the e
   /** 1..100 in column A, and B1 reading A1 */
   const column = () => book({ sheets: [{ name: 'S', rows: rows(Array.from({ length: 100 }, (_, i) => (i ? [i + 1] : [1, { f: 'A1*2', v: 2 }]))) }] })
   const A: Range = { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: 0 }
-  /** edits of others (or of this copy), and whether the cut of column A is still a move after them */
-  const cases: [string, SheetOp, boolean][] = [
+  /** edits of others (or of this copy), and whether the cut of column A is still a move after them (`less`: pasted on column C before they were known, it is one all the same, less the row) */
+  const cases: [what: string, op: SheetOp, moves: boolean, less?: true][] = [
     ['a row inserted below the data', { op: 'insertRows', at: 499, n: 1 }, true],
     ['a row deleted below the data', { op: 'deleteRows', at: 499, n: 1 }, true],
     ['a sort below the data', { op: 'sort', range: range('A200', 'A300'), col: 0 }, true],
     ['a row inserted among the data', { op: 'insertRows', at: 49, n: 1 }, false],
-    ['a row deleted among the data', { op: 'deleteRows', at: 49, n: 1 }, false],
+    ['a row deleted among the data', { op: 'deleteRows', at: 49, n: 1 }, false, true],
   ]
 
   test('alone: the cut waiting in the view is carried, and the paste moves the cells', async () => {
@@ -899,10 +899,11 @@ describe('a cut of whole columns or rows ends by what meets its cells, not the e
   }
   const moved = (out: string) => [value(out, 'A1'), value(out, 'A100'), value(out, 'C1'), value(out, 'C100'), /<f>([^<]*)<\/f>/.exec(cellOf(out, 'B1'))?.[1]]
 
-  for (const [what, op, moves] of cases)
-    test(`in a room, ${what} before the paste: ${moves ? 'the cells are moved' : 'they are put in as they were cut'}`, async () => {
+  for (const [what, op, moves, less] of cases)
+    test(`in a room, ${what} before the paste: ${moves ? 'the cells are moved' : less ? 'those that are left are moved' : 'they are put in as they were cut'}`, async () => {
       const out = await meanwhile((b) => b.client.call('xlsx.sheetOp', 0, op))
       if (moves) expect(moved(out)).toEqual(['', '', '1', '100', 'C1*2'])
+      else if (less) expect([...moved(out), value(out, 'C49'), value(out, 'C50'), value(out, 'C99')]).toEqual(['', '', '1', '', 'C1*2', '49', '51', '100'])
       else expect(moved(out)[4]).not.toBe('C1*2')
     }, 30_000)
 
