@@ -10,14 +10,15 @@ import { crc32 } from '../zipwrite'
 import { ALIGN } from './picfill'
 import { patternMix } from './paint'
 import { parseColor } from '../draw/path'
-import type { Box, Shadow, TCell } from './types'
+import type { Box, Fill, Shadow, TCell } from './types'
 
 /** whether a shadow is its shape scaled or slanted, not only moved */
 export const slanted = (sh: Shadow): boolean => (sh.sx ?? 1) !== 1 || (sh.sy ?? 1) !== 1 || !!sh.kx || !!sh.ky
 
-/** whether nothing is seen through any cell of a table: as a whole it casts the shadow, not each cell, line and letter */
-export const solidTable = (rows: { cells: TCell[] }[]): boolean =>
-  rows.length > 0 && rows.every((r) => r.cells.every(({ hidden, fill }) => hidden || (fill?.t === 'solid' && parseColor(fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c)?.a === 1)))
+const covers = (fill: Fill | undefined) => fill?.t === 'solid' && parseColor(fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c)?.a === 1
+
+/** whether nothing is seen through a table, or through any cell of it: as a whole it casts the shadow, not each cell, line and letter */
+export const solidTable = ({ rows, fill }: { rows: { cells: TCell[] }[]; fill?: Fill }): boolean => rows.length > 0 && (covers(fill) || rows.every((r) => r.cells.every((c) => c.hidden || covers(c.fill))))
 
 /**
  * Where an outer shadow is, for a point of its shape, both in the box's own space (before the box's turn): scaled and

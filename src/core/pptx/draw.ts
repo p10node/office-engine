@@ -539,12 +539,12 @@ class SlideDrawer {
     })
     const ys = [0]
     for (const h of heights) ys.push(ys[ys.length - 1] + h)
-    const fills: DrawItem[] = []
+    const [wide, high] = [xs[xs.length - 1], ys[ys.length - 1]]
+    const fills: DrawItem[] = el.fill ? await this.fill(el.fill, rectPath(0, 0, wide, high), { x: 0, y: 0, w: wide, h: high }) : []
     const texts: DrawItem[] = []
     const borders: DrawItem[] = []
     // (what is seen of the borders outside of the table: the rest lies on its cells)
     const around: DrawItem[] = []
-    const [wide, high] = [xs[xs.length - 1], ys[ys.length - 1]]
     const edge = (s: Stroke | undefined, x0: number, y0: number, x1: number, y1: number) => {
       const color = s && parseColor(s.c)
       if (!s || !color) return
@@ -588,7 +588,7 @@ class SlideDrawer {
       }
     }
     const items = [...fills, ...texts, ...borders]
-    const cast = el.shadow && solidTable(rows) ? [{ t: 'path' as const, d: rectPath(0, 0, wide, high), fill: { t: 'color' as const, color: BLACK } }, ...around] : items
+    const cast = el.shadow && solidTable(el) ? [{ t: 'path' as const, d: rectPath(0, 0, wide, high), fill: { t: 'color' as const, color: BLACK } }, ...around] : items
     const box = { ...el.box, w: wide, h: high }
     const shadow = el.shadow ? shadowItem(el.shadow, cast, box, { clear: [], glow: false, most: cast.length > MAX_CAST ? 2 : 8 }) : null
     const out: DrawItem = { t: 'group', transform: boxMatrix(el.box), items: [...(shadow ? [shadow] : []), ...items] }

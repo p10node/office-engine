@@ -1156,6 +1156,11 @@ function GridLines({ lines, rows, cols, rtl }: { lines: GridLine[]; rows: { cell
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   const { rows, lines } = useMemo(() => loosened(el.rows, el.rtl), [el.rows, el.rtl])
   const ref = useRef<HTMLTableElement>(null)
+  // (of the table, which is as high as its rows come to be. Under cells that let nothing through it is left out: a slide
+  // is scaled, and the browser would mix it into the edges of their fills and lines)
+  const under = solidTable({ rows: el.rows }) ? undefined : el.fill
+  const { url, painting, tile } = useFillUrl(client, under, live)
+  const ground = fillCss(under, url, tile, [el.box.w, el.rows.reduce((h, r) => h + r.h, 0)], true)
   // The text of a merged cell is out of the way of the rows, as a browser would share its height among them all: they
   // are given what it needs, and again when any of them, or that text, gets another size (typed in, a font loaded).
   // After every drawing, which may have put another text there
@@ -1185,7 +1190,7 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto', ...shadowCss(el.shadow) }} data-top={el.top}>
       {el.shadow && slanted(el.shadow) && (
         <CastShadow shadow={el.shadow} box={el.box} pad={8}>
-          {solidTable(el.rows) ? (
+          {solidTable(el) ? (
             <div style={{ position: 'absolute', inset: 0, background: '#000' }} />
           ) : (
             <Copied.Provider value={true}>
@@ -1196,7 +1201,7 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
           )}
         </CastShadow>
       )}
-      <table ref={ref} style={el.shadow && slanted(el.shadow) ? { position: 'relative' /* (over that) */ } : undefined} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
+      <table ref={ref} data-de-painting={painting} style={{ ...ground, ...(el.shadow && slanted(el.shadow) ? { position: 'relative' /* (over that) */ } : {}) }} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />
