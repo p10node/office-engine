@@ -179,6 +179,8 @@ export interface ChartSeries {
   /** the categories as numbers where they are (dates: their serials), for a date axis that places them by value */
   catValues?: (number | null)[]
   values: (number | null)[]
+  /** those of its values that are no empty cell but #N/A, by index: a line passes over one where an empty cell is zero */
+  missing?: Record<number, true>
   /** bubble sizes */
   sizes?: (number | null)[]
   /** 3D bars: the series' own shape, over its group's */
@@ -925,6 +927,8 @@ interface Read {
   /** of a reference read from the cells: its columns (one area only) and its cells' formats */
   cols?: number
   formats?: (string | undefined)[]
+  /** what its cells say that hold neither a number nor a text */
+  words?: Record<number, string>
   /** stored as a multi-level reference, and the points its cache says it has */
   multi?: boolean
   points?: number
@@ -983,7 +987,7 @@ async function source(el: XEl | undefined, src: Sources, levels?: boolean, saved
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
     const points = multi ? num(val(kid(kid(ref, 'multiLvlStrCache'), 'ptCount'))) : undefined
-    if (got) return { values: got.values, format: formatOf(got.formats), formats: got.formats, hidden: got.hidden, cols: got.cols, multi, points }
+    if (got) return { values: got.values, format: formatOf(got.formats), formats: got.formats, hidden: got.hidden, cols: got.cols, words: got.words, multi, points }
   }
   const cache = cacheOf(kid(ref, 'numCache') ?? kid(ref, 'strCache') ?? lit, src)
   return cache ? { values: cache.values, format: cache.format } : multiLevel(kid(ref, 'multiLvlStrCache'), src)
@@ -1106,6 +1110,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
   let values = (valSrc?.values ?? []).map(toNum)
+  // (a saved value is a text; of a cell's the word, not a text that reads so)
+  let missing = (valSrc?.values ?? []).map((v, k) => (valSrc!.formats ? valSrc!.words?.[k] : v) === '#N/A')
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
   // categories that are numbers or dates are shown in their format, text as it is
   const catText = (v: number | string | null, format: string | undefined) => {
@@ -1131,6 +1137,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     for (let k = 0, j = 0; k < hidden.length; k++) if (!hidden[k]) map.set(k, j++)
     shownAt = (k) => (k < hidden.length ? map.get(k) : k - hidden.length + map.size)
     values = values.filter(keep)
+    missing = missing.filter(keep)
     catValues = catValues?.filter(keep)
     // a group whose first row is hidden is named at its first row shown
     catLevels = catLevels?.map((level) => {
@@ -1237,6 +1244,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(scatter && catSrc?.format ? { xFormat: catSrc.format } : {}),
     ...(catValues?.some((v) => v !== null) ? { catValues } : {}),
     values,
+    ...(missing.includes(true) ? { missing: Object.fromEntries(missing.flatMap((no, k) => (no ? [[k, true as const]] : []))) } : {}),
     ...(sizes ? { sizes } : {}),
     format: valSrc?.format,
     fill,

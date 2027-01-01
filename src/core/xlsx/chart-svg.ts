@@ -710,12 +710,12 @@ const onCategories = (g: ChartGroup, groups: ChartGroup[]) =>
 
 /** the extent of a group's values on its value axis: of the ends of all the parts, when stacked (shares, when 100%) */
 export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [number, number] {
-  // an empty cell is zero in surfaces and in stacked columns and areas, and in the others where the chart says so: the
-  // axis takes it in too (not in stacked lines, stock charts and bubbles, where nothing is drawn for one)
-  const filled = isStacked(g) ? g.type !== 'line' : g.type === 'surface' || (blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble')
-  if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v) => v ?? 0) })) }
+  // an empty cell is zero in surfaces and stacks, and in the others where the chart says so: the axis takes it in too
+  const filled = isStacked(g) || g.type === 'surface' || blanks === 'zero'
+  if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v, k) => v ?? (s.missing?.[k] ? null : 0)) })) }
   const all = isStacked(g) && g.type === 'bar' ? barEnds(g) : g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
-  const known = all.filter((v): v is number => v !== null)
+  // (so is #N/A, but the curve of a smooth line passes over it)
+  const known = all.map((v) => v ?? (filled ? 0 : null)).filter((v): v is number => v !== null)
   return known.length ? [lowest(known), highest(known)] : [0, 1]
 }
 
@@ -772,10 +772,29 @@ export function cumulative(g: ChartGroup, s: ChartSeries): (number | null)[] {
   })
 }
 
+/** the values of a series with empty cells drawn as zero, as the cells have them: the data table shows those empty */
+const asInCells = new WeakMap<ChartSeries, (number | null)[]>()
+
+/**
+ * A chart with the empty cells it draws as zero filled in, for its axis, labels, trend lines and error bars as well: all
+ * of one that says so, and those of stacked lines and areas in any, where the others stand on them. #N/A is zero in
+ * those, in areas and the ribbons of a 3D chart (and any cell without a number in surfaces); elsewhere nothing is drawn for it, and a line passes over it.
+ */
+function withZeros(m: ChartModel): ChartModel {
+  const zeroOf = (g: ChartGroup, s: ChartSeries): ChartSeries => {
+    if (!s.values.includes(null)) return s
+    const all = g.type === 'area' || (g.type === 'line' && (isStacked(g) || g.three))
+    const out = { ...s, values: s.values.map((v, k) => v ?? (!all && s.missing?.[k] ? null : 0)) }
+    asInCells.set(out, s.values)
+    return out
+  }
+  return { ...m, groups: m.groups.map((g) => (m.blanks === 'zero' || (isStacked(g) && g.type !== 'bar') ? { ...g, series: g.series.map((s) => zeroOf(g, s)) } : g)) }
+}
+
 /** The chart as an SVG picture of `W` × `H` px, of `max` characters at most (`PictureTooLarge` is thrown past them). */
 export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART_SVG): string {
   // a group without series draws nothing: a pie or radar of it would have no first series to draw
-  m = { ...m, groups: m.groups.filter((g) => g.series.length) }
+  m = withZeros({ ...m, groups: m.groups.filter((g) => g.series.length) })
   let labelled = 0
   let marked = 0
   for (const g of m.groups)
@@ -1740,14 +1759,13 @@ function drawDropLines(svg: Svg, g: ChartGroup, p: AxisPlan, geo: Geo & { base: 
 function drawLines(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { size: number }) {
   const { valPos, catMid } = geo
   for (const s of g.series) {
-    // an empty cell is a gap in the line, zero, or spanned, as the chart says (never zero in stacked lines and stock
-    // charts: `extent` leaves it out too, and the axis may begin far from zero); a value a log axis cannot place is a gap
-    const zero = m.blanks === 'zero' && !isStacked(g) && g.type !== 'stock' && placeable(p.scale, 0)
-    const vals = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => (v === null ? (zero ? 0 : null) : placeable(p.scale, v) ? v : null))
+    // an empty cell is a gap in the line, or spanned, as the chart says; a value a log axis cannot place is a gap
+    const vals = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => (v !== null && placeable(p.scale, v) ? v : null))
     const runs: Pt[][] = [[]]
     for (const [v, k] of joined(vals, geo.seq)) {
       if (v === null) {
-        if (m.blanks !== 'span' || s.values[k] !== null) runs.push([])
+        // (where empty cells are zero, one left is #N/A)
+        if (m.blanks === 'gap' || s.values[k] !== null) runs.push([])
       } else runs[runs.length - 1].push({ x: catMid(k), y: valPos(p, v) })
     }
     if (s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, !!s.smooth), linePaint(s.line))
@@ -1790,12 +1808,11 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
   const lines = g.scatterStyle !== 'marker' && g.scatterStyle !== 'none'
   for (const s of g.series) {
     const pts: (Pt & { k: number })[] = []
-    // the line's runs: an empty Y cell breaks it unless the chart spans blanks (or shows them as zero)
+    // the line's runs: an empty Y cell breaks it unless the chart spans blanks
     const runs: Pt[][] = [[]]
-    s.values.forEach((y, k) => {
+    s.values.forEach((v, k) => {
       // without X values the points are numbered; with them, a point missing its X is not drawn
       const xv = s.xs ? s.xs[k] : k + 1
-      const v = y === null && m.blanks === 'zero' ? 0 : y
       if (v === null || xv === null || xv === undefined) {
         if (v === null && m.blanks === 'gap') runs.push([])
         return
@@ -2051,7 +2068,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
     }
     svg.text(x, y, ellipsis(cased(s.name, spec.text?.cap), Math.max(4, inner.x - x - 2), look.size, look.bold), look)
     cats.forEach((_, k) => {
-      const v = s.values[k]
+      const v = (asInCells.get(s) ?? s.values)[k]
       if (v !== null && v !== undefined) cell(fmt(v, s.format, m.date1904), unitMid(k), y, band)
     })
   })
@@ -2119,11 +2136,22 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
     for (const [k, t] of scale.ticks.entries()) svg.text(cx - 4, at(0, t)[1], tickLabels(scale.ticks, a, f, m.date1904)[k], { size: valT.size, color: valT.color, bold: valT.bold, anchor: 'end' })
   const filled = g.radarStyle === 'filled'
   for (const s of g.series) {
-    const pts = s.values.map((v, k) => (v === null ? null : { ...ptOf(at(k, v)), k })).filter((p): p is Pt & { k: number } => p !== null)
-    if (pts.length < 2) continue
-    const poly = pts.map((p) => [p.x, p.y] as [number, number])
-    if (filled) svg.poly(poly, { fill: fillPaint(svg, s.fill, s.look), ...(s.line ? linePaint(s.line) : {}) })
-    else if (s.line) svg.poly(poly, { fill: 'none', ...linePaint(s.line) })
+    const all = s.values.map((v, k) => (v === null ? null : { ...ptOf(at(k, v)), k }))
+    const pts = all.filter((p): p is Pt & { k: number } => p !== null)
+    if (filled) {
+      // (at an empty cell that is a gap an area goes through the middle)
+      const corners = m.blanks !== 'gap' ? pts : all.map((p) => p ?? { x: cx, y: cy })
+      if (pts.length > 1) svg.poly(corners.map((p): [number, number] => [p.x, p.y]), { fill: fillPaint(svg, s.fill, s.look), ...(s.line ? linePaint(s.line) : {}) })
+    } else if (s.line) {
+      // an empty cell breaks the line, or is passed over, as #N/A always is; it runs on from the last point to the first where both are there
+      const runs: Pt[][] = [[]]
+      for (const [k, p] of all.entries()) p ? runs[runs.length - 1].push(p) : m.blanks === 'gap' && !s.missing?.[k] && runs.push([])
+      const round = !!all[0] && !!all.at(-1)
+      const closed = round && runs.length === 1
+      if (round && !closed) runs[0] = [...runs.pop()!, ...runs[0]]
+      const paint = linePaint(s.line)
+      for (const run of runs.filter((r) => r.length > 1)) closed ? svg.poly(run.map((p): [number, number] => [p.x, p.y]), { fill: 'none', ...paint }) : svg.path(linePath(run, false), paint)
+    }
     for (const p of pts) {
       if (s.marker && !filled && markerShown(p.k)) marker(svg, p.x, p.y, s.marker)
       if (s.labels) pointLabelAt(svg, m, s, p.k, p.x, p.y, 0, 't')

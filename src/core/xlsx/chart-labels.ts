@@ -40,8 +40,8 @@ const MAX_TEXT = 500
 export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: PointFacts = {}, sep = ', '): PointLabel | undefined {
   const l = labelsAt(s, k)
   if (!l) return undefined
-  // (a label is drawn for an empty cell only where the chart shows it as zero)
-  const v = s.values[k] ?? (m.blanks === 'zero' ? 0 : null)
+  // (nothing is written at #N/A, where a stack or an area has it as zero too)
+  const v = s.missing?.[k] ? null : s.values[k]
   const share = facts.share
   const percent = () => (share === undefined ? '' : fmt(share, l.format?.includes('%') ? l.format : '0%', m.date1904))
   // (in the unit of its axis, as the axis' own numbers are)
