@@ -60,6 +60,9 @@ export class SequenceBuilder {
   /** those told to begin at a message that has not come yet, each with what to do when it does not come */
   private coming = new Map<string, () => void>()
 
+  /** `named`: how a participant is called that only messages and notes name */
+  constructor(private named: (id: string) => string = (id) => id) {}
+
   /**
    * `autonumber`: numbering begins (at `start`, counting by `step`, written as `format` has it, whose `0` and `#` are
    * the digits), stops, or goes on where it stopped.
@@ -101,7 +104,7 @@ export class SequenceBuilder {
   participant(id: string, patch: Partial<Participant> = {}): Participant {
     let p = this.ids.get(id)
     if (!p) {
-      p = { id, label: id, kind: 'participant', box: this.open }
+      p = { id, label: this.named(id), kind: 'participant', box: this.open }
       this.ids.set(id, p)
       this.s.participants.push(p)
     }
