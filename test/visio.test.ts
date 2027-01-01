@@ -1,5 +1,6 @@
 import { said } from './_gradient'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { OPS_REV } from '../src/collab/protocol'
 import { convertCfb } from '../src/core/legacy'
 import { mayBePlain, plainFormat } from '../src/core/plain'
 import type { SlideEl, SlideModel } from '../src/core/pptx/types'
@@ -514,6 +515,20 @@ describe('visio: fills, lines and text', () => {
     expect(xml).toContain('<a:prstDash val="sysDot"/>')
   })
 
+  test('text with a double line through it: another document than with one line or none (`OPS_REV` 165)', async () => {
+    const drawing = async (cells: object) => {
+      const { engine, slides } = await open(await onePage(shape({ id: 1, style: STYLE.NORMAL, box: [2, 6, 1, 1], sections: rows('Character', [{ Size: 10 / 72, ...cells }]) + relRect(), text: "<cp IX='0'/>one\n" })))
+      const run = shapes(slides[0]).find((e) => e.text)!.text!.paras[0].runs[0]
+      return { look: [!!run.strike, !!run.dstrike], digest: await engine.call('collab.digest', []) }
+    }
+    const [none, one, two, both, again] = await Promise.all([{}, { Strikethru: 1 }, { DoubleStrikethrough: 1 }, { Strikethru: 1, DoubleStrikethrough: 1 }, { DoubleStrikethrough: 1 }].map(drawing))
+    expect([none, one, two, both].map((d) => d.look)).toEqual([[false, false], [true, false], [true, true], [true, true]])
+    expect(two.digest).toMatch(/^[0-9a-f]{16}$/)
+    expect(again.digest).toBe(two.digest)
+    expect(new Set([none, one, two].map((d) => d.digest)).size).toBe(3)
+    expect(OPS_REV).toBeGreaterThanOrEqual(165)
+  })
+
   test('text: its own block in the shape (place, size, turn), margins, alignment, spacing, cases, positions', async () => {
     const { engine, slides } = await open(
       await onePage(
@@ -521,7 +536,7 @@ describe('visio: fills, lines and text', () => {
         shape({
           id: 1, style: STYLE.NORMAL, box: [2, 6, 1, 1],
           cells: { TxtPinX: 0.5, TxtPinY: -0.5, TxtWidth: 2, TxtHeight: 0.4, TxtLocPinX: 1, TxtLocPinY: 0.2, TxtAngle: Math.PI / 2, LeftMargin: 0.1, TopMargin: 0.02, RightMargin: 0.2, BottomMargin: 0.03, VerticalAlign: 2 },
-          sections: rows('Character', [{ Size: 10 / 72, Case: 1, Pos: 1, Strikethru: 1 }, { Size: 8 / 72, Pos: 2, Style: 8, DblUnderline: 1, ColorTrans: 0.5, Color: '#ff0000', Font: 'Georgia' }]) + rows('Paragraph', [{ HorzAlign: 2, SpLine: -2.4, SpBefore: 6 / 72, SpAfter: 3 / 72, IndLeft: 0.25, IndFirst: 0.125 }, { HorzAlign: 3, SpLine: 0.25 }]) + relRect(),
+          sections: rows('Character', [{ Size: 10 / 72, Case: 1, Pos: 1, Strikethru: 1 }, { Size: 8 / 72, Pos: 2, Style: 8, DblUnderline: 1, DoubleStrikethrough: 1, ColorTrans: 0.5, Color: '#ff0000', Font: 'Georgia' }]) + rows('Paragraph', [{ HorzAlign: 2, SpLine: -2.4, SpBefore: 6 / 72, SpAfter: 3 / 72, IndLeft: 0.25, IndFirst: 0.125 }, { HorzAlign: 3, SpLine: 0.25 }]) + relRect(),
           text: "<cp IX='0'/><pp IX='0'/>one two\n<pp IX='1'/><cp IX='1'/>three\n",
         }) +
           // no text at all: no text box
@@ -551,7 +566,8 @@ describe('visio: fills, lines and text', () => {
     near(p1.indent, px(0.125))
     expect(p2.algn).toBe('justify')
     near(p2.lnPx!, px(0.25))
-    expect(p2.runs[0]).toMatchObject({ text: 'three', sz: 8, u: true, baseline: -25, color: 'rgba(255,0,0,0.5)' })
+    expect(p1.runs[0].dstrike).toBeUndefined()
+    expect(p2.runs[0]).toMatchObject({ text: 'three', sz: 8, u: true, strike: true, dstrike: true, baseline: -25, color: 'rgba(255,0,0,0.5)' })
     expect(p2.runs[0].font).toContain('Georgia')
     const xml = await ((await engine.call('part', ['ppt/slides/slide1.xml'])) as Blob).text()
     expect(xml).toContain('cap="small"')

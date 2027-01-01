@@ -29,6 +29,7 @@ describe('the paragraphs of a paste', () => {
     ['<p>a</p><p></p><p>b</p>', ['a', '', 'b']],
     ['<figure><img src="https://i.example/a.png" alt="A"><figcaption>Under it</figcaption></figure>', ['A<https://i.example/a.png>', 'Under it']],
     ['<details><summary>More</summary>text</details><fieldset><legend>Who</legend>me</fieldset>', ['More', 'text', 'Who', 'me']],
+    ['x<search>a</search>y<menu>b</menu><hgroup><h1>c</h1></hgroup>z<dialog open>d</dialog>e', ['x', 'a', 'y', 'b', 'c', 'z', 'd', 'e']],
     ['<dl><dt>T</dt><dd><p>one</p><p>two</p></dd></dl>', ['T', 'one', 'two']],
   ] as [string, string[]][])
     test(html.replace(/\s+/g, ' '), () => expect(pasted(html)).toEqual(want))

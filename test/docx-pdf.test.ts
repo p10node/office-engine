@@ -130,15 +130,15 @@ describe('rarer character formats (#326)', () => {
     expect(paths(p).map((x) => x.color)).toEqual([[255, 0, 0], [0, 0, 0], [0, 0, 0]])
   })
 
-  test('one box around neighbours that have the same; text stands where it does without it', async () => {
+  test('one box around neighbours that have the same', async () => {
     const p = await page(r('a') + r('bc', BOX) + r('de', `${BOX}<w:b/>`) + r('f') + r('g', BOX))
-    // (four lines each, half a line of 1 pt outside the text)
+    // (four lines each, 1 pt thick: the text before and after stands at their outer edges)
     const ps = paths(p)
     expect(ps.length).toBe(8)
-    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16 - 1, 96 + 5 * 16 + 1])
-    expect(ps[4].x.map((x) => Math.round(x))).toEqual([96 + 6 * 16 - 1, 96 + 7 * 16 + 1])
+    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16, Math.round(96 + 5 * 16 + 8 / 3)])
+    expect(ps[4].x.map((x) => Math.round(x))).toEqual([Math.round(96 + 6 * 16 + 8 / 3), Math.round(96 + 7 * 16 + 16 / 3)])
     expect(ps.every((x) => x.color.join() === '0,255,0')).toBe(true)
-    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 })
+    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 + 4 })
     // (not where a style's is taken off)
     const styles = `<w:style w:type="character" w:styleId="K"><w:name w:val="K"/><w:rPr>${BOX}</w:rPr></w:style>`
     expect(paths(await page(r('a', '<w:rStyle w:val="K"/>'), { styles })).length).toBe(4)
@@ -342,10 +342,10 @@ describe('line breaking', () => {
       expect(many.slice(0, 2)).toEqual(['abאבab-', 'אבabאב-'])
     })
 
-    test('in capitals (ß is two), small capitals, and right-to-left text', async () => {
+    test('in capitals (ß stays one), small capitals, and right-to-left text', async () => {
       const with_ = (t: string, s: object) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, ...s } })
-      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
-      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 3)).toEqual(['Aß-', 'CD'])
+      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 3)).toEqual(['Aß-', 'CD'])
       expect(await cut([run('אבג\u00adדהו')], 200, { bidi: true })).toEqual(['אבגדהו'])
     })
 
@@ -1218,13 +1218,15 @@ describe('column breaks, and columns of different widths (#323)', () => {
     // in a paragraph: it goes on without a first line and without the space above it
     expect(at(await layout(`<w:p><w:pPr><w:spacing w:before="400"/><w:ind w:firstLine="720"/></w:pPr>${r('one')}${COL}${r('two')}${COL}${r('three')}</w:p>`, { sectPr: two })).map((p) => p.slice(-1)[0])).toEqual([`432${y}:two`, `96${y}:three`])
     // before its text, behind it, and alone in a paragraph: the paragraph mark behind it takes no line
-    for (const body of [para('one') + `<w:p>${COL}${r('two')}</w:p>`, `<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
+    expect(at(await layout(para('one') + `<w:p>${COL}${r('two')}</w:p>`, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
+    // (the mark behind the break has the first line of the column)
+    for (const body of [`<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432,${Number(y.slice(1)) + 16}:two`])
     // one column: the next page
     expect(at(await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`))).toEqual([[`96${y}:one`], [`96${y}:two`]])
-    // a break in a table's cell stays a line's
+    // a break in a table's cell does nothing
     const cell = texts((await layout(table([['a']]).replace('</w:p>', `${COL}${r('c')}</w:p>`), { sectPr: two }))[0].items)
     expect(cell.map((t) => t.text)).toEqual(['a', 'c'])
-    expect(cell[0].x).toBe(cell[1].x)
+    expect(cell[0].y).toBe(cell[1].y)
   })
 
   test('columns with a column break in them are not balanced', async () => {
@@ -1327,11 +1329,14 @@ describe('balanced columns', () => {
     const body = many(10) + `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')}</w:sectPr></w:pPr></w:p>` + para('after')
     const [page] = await layout(body, { sectPr: `<w:type w:val="continuous"/>${sect()}` })
     const t = (s: string) => texts(page.items).find((x) => x.text === s)!
-    // ten lines and the empty paragraph holding the break: six in the first column, five in the second
-    expect(t('p7').y).toBeCloseTo(t('p1').y)
-    expect(t('p7').x).toBeCloseTo(96 + 288 + 48)
+    // ten lines, five in each column: the empty paragraph holding the break has none
+    expect(t('p6').y).toBeCloseTo(t('p1').y)
+    expect(t('p6').x).toBeCloseTo(96 + 288 + 48)
     expect(t('after').x).toBe(96)
-    expect(t('after').y).toBeCloseTo(t('p6').y + 16)
+    expect(t('after').y).toBeCloseTo(t('p5').y + 16)
+    // (not where the file says so: they are filled one after the other)
+    const [plain] = await layout(body, { sectPr: `<w:type w:val="continuous"/>${sect()}`, settings: '<w:compat><w:noColumnBalance/></w:compat>' })
+    expect(texts(plain.items).filter((x) => /^p\d/.test(x.text)).every((x) => x.x === 96)).toBe(true)
   })
 
   /** a paragraph of `n` lines, "A1" to "An" */
@@ -1363,9 +1368,9 @@ describe('balanced columns', () => {
     // a paragraph of three lines is not cut at all
     expect(await columns(lines('A', 3) + lines('B', 3) + lines('C', 3))).toEqual(['A1-3 B1-3', 'C1-3'])
     // neither its first line alone at the bottom, nor its last at the top
-    expect(await columns(lines('A', 3) + lines('B', 4))).toEqual(['A1-3 B1-2', 'B3-4'])
+    expect(await columns(lines('A', 3) + lines('B', 6))).toEqual(['A1-3 B1-2', 'B3-6'])
     expect(await columns(lines('A', 1) + lines('B', 4) + lines('C', 1))).toEqual(['A1 B1-2', 'B3-4 C1'])
-    expect(await columns(lines('A', 9), 3)).toEqual(['A1-4', 'A5-7', 'A8-9'])
+    expect(await columns(lines('A', 9), 3)).toEqual(['A1-3', 'A4-6', 'A7-9'])
     // without the rule every line goes where the columns are shortest
     const off = '<w:widowControl w:val="0"/>'
     expect(await columns(lines('A', 3) + lines('B', 3, off) + lines('C', 3))).toEqual(['A1-3 B1-2', 'B3 C1-3'])
@@ -1374,10 +1379,10 @@ describe('balanced columns', () => {
   test('a balanced column keeps lines together, and a heading with what comes after it (#862)', async () => {
     expect(await columns(lines('A', 2) + lines('B', 6, '<w:keepLines/>'))).toEqual(['A1-2', 'B1-6'])
     expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + lines('B', 3))).toEqual(['A1-3', 'H1 B1-3'])
-    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3']]))).toEqual(['A1-3 H1 r1', 'r2-3'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3'], ['r4'], ['r5']]))).toEqual(['A1-3 H1 r1', 'r2-5'])
     expect(await columns(lines('A', 4) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2']]))).toEqual(['A1-4', 'H1 r1-2'])
     // (a page has room for 54 lines: what is longer than a column is cut, as between pages)
-    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-36', 'A37-70'])
+    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-35', 'A36-70'])
     expect(await columns(Array.from({ length: 70 }, (_, i) => lines(`K${String.fromCharCode(65 + (i % 26))}`, 1, '<w:keepNext/>')).join('')).then((c) => c.length)).toBe(2)
   })
 })
@@ -1481,6 +1486,19 @@ describe('tables', () => {
     expect(pageText(pages[0])).not.toContain('L1')
     expect(pageText(pages[1])).toContain('L1')
   })
+
+  test('a row is not begun where its least height does not go in, though its text would', async () => {
+    const tall = (n: number) => Array.from({ length: n }, (_, i) => `L${i + 1}`).join('\n')
+    const least = (h: number) => ({ trPr: () => `<w:trHeight w:val="${h}"/>` })
+    const first = async (n: number, h: number) => (await layout(many(40) + table([[tall(n)]], least(h)))).findIndex((p) => texts(p.items).some((t) => t.text === 'L1'))
+    // (the page has room for a few lines more)
+    expect(await first(1, 200)).toBe(0)
+    expect(await first(1, 7200)).toBe(1)
+    expect(await first(30, 200)).toBe(0)
+    expect(await first(30, 7200)).toBe(1)
+    // (one higher than a page is begun)
+    expect(await first(1, 30000)).toBe(0)
+  })
 })
 
 const HDR = (kind: 'header' | 'footer', body: string) => wordPart(kind === 'header' ? 'hdr' : 'ftr', body)
@@ -1559,6 +1577,28 @@ const noteParts = (notes: string[]): DocxParts => ({
 const noteRef = (id: number) => `<w:r><w:footnoteReference w:id="${id}"/></w:r>`
 /** the words of a page, footnote numbers left out */
 const words = (p: Page) => texts(p.items).map((t) => t.text).filter((t) => /^[A-Za-z]+\d*$/.test(t))
+
+test('a row of a least height goes to a page that has room for it, whatever stands on this one: sections, footnotes, header rows', async () => {
+  // (a page holds 54 lines of 240)
+  const row = (text: string, lines: number, trPr = '') => tr(tc(para(text)), `<w:trHeight w:val="${lines * 240}"/>${trPr}`)
+  const on = async (body: string, parts?: DocxParts) => (await layout(body, parts)).map((p) => words(p).filter((t) => /^(?:head|small|tall)$/.test(t)).join(' '))
+  const notes = noteParts([Array.from({ length: 9 }, (_, i) => para(`n${i}`)).join('')])
+  const noted = `<w:p><w:r><w:t>a</w:t></w:r>${noteRef(1)}</w:p>`
+  const section = `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect()}</w:sectPr></w:pPr></w:p>`
+  const next = { sectPr: `<w:type w:val="continuous"/>${sect()}` }
+  expect(await on(many(9) + section + tbl(row('tall', 46), [4000]), next)).toEqual(['', 'tall'])
+  expect(await on(noted + many(9) + tbl(row('tall', 46), [4000]), notes)).toEqual(['', 'tall'])
+  // (the note of a row above it on the page too)
+  const small = tr(tc(`<w:p><w:r><w:t>small</w:t></w:r>${noteRef(1)}</w:p>`))
+  expect(await on(many(9) + tbl(small + row('tall', 40), [4000]), notes)).toEqual(['small', 'tall'])
+  expect(await on(many(9) + tbl(small + row('tall', 30), [4000]), notes)).toEqual(['small tall'])
+  const head = (text: string) => tr(tc(text), '<w:trHeight w:val="960"/><w:tblHeader/>')
+  // (below the header rows of its page too; one with no room there is cut in any case)
+  expect(await on(many(9) + tbl(head(para('head')) + row('small', 1) + row('tall', 49), [4000]))).toEqual(['head small', 'head tall'])
+  expect(await on(many(9) + tbl(head(para('head')) + row('small', 1) + row('tall', 52), [4000]))).toEqual(['head small tall', 'head'])
+  // (at the top of a page the header rows do not stand alone for it)
+  expect(await on(tbl(head(`<w:p><w:r><w:t>head</w:t></w:r>${noteRef(1)}</w:p>`) + row('tall', 49), [4000]), notes)).toEqual(['head tall', 'head'])
+})
 
 describe('what is higher than what is left of a page', () => {
   test('a cell merged over several rows goes on on the next page with the rows (#662)', async () => {
@@ -2648,6 +2688,14 @@ describe('what a layout holds is bounded', () => {
     await expect(layoutLimited(body, parts, Math.floor(total * 0.8))).rejects.toThrow('drawing units')
   })
 
+  test('a page that a section takes back is not counted, nor the one before it twice', async () => {
+    const parts: DocxParts = { sectPr: sect(WIDE) }
+    const body = `${leaderLine().repeat(10)}${breaks(1)}<w:p><w:pPr><w:sectPr>${parts.sectPr}</w:sectPr></w:pPr></w:p>`.repeat(15)
+    const all = await layoutLimited(body, parts, 1e9)
+    expect(all.length).toBe(16)
+    expect((await layoutLimited(body, parts, Math.ceil(unitsOf(all) * 1.3))).length).toBe(16)
+  })
+
   test('the glyphs of tab leaders are counted', async () => {
     const [page] = await layoutLimited(leaderLine(), {}, 1e9)
     const leader = texts(page.items).find((t) => /^\.+$/.test(t.text))!
@@ -2888,14 +2936,14 @@ test('a long paragraph with page fields in a cell cut over pages: every word onc
   expect(seen).toEqual(words)
 })
 
-test('the mark behind a page break takes no line in the body, and keeps it in a table cell (#671)', async () => {
+test('the mark behind a page break takes no line in the body; in a table cell the break does nothing (#671, #1735)', async () => {
   const br = '<w:r><w:br w:type="page"/></w:r>'
   const y = (pages: Page[], word: string) => pages.flatMap((p) => texts(p.items)).find((t) => t.text === word)!.y
   const body = await layout(`${para('one')}<w:p>${br}</w:p>${para('two')}`)
   expect(y(body, 'two')).toBeCloseTo(y(body, 'one'), 1)
   const cell = await layout(tbl(tr(tc(`<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}`))))
   const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
-  expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
+  expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(y(plain, 'two') - y(plain, 'one'), 1)
 })
 
 describe('a picture wider than its table cell (#777)', () => {

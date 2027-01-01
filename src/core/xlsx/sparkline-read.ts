@@ -36,7 +36,7 @@ export async function readSparklines(wb: XlsxWorkbook, sheet: number): Promise<S
   const root = parseXml(`<t>${xml}</t>`, new Set())
   const groups = kids(kid(root, 'extLst'), 'ext').flatMap((ext) => kids(kid(ext, 'sparklineGroups'), 'sparklineGroup'))
   const { col } = await differential(wb, wb.theme)
-  const read = workbookReader(wb, sheet)
+  const read = workbookReader(wb, sheet, false)
   let left = MAX_ALL
   /** what a defined name stands for, where that is one range: the sheet's own name before the workbook's */
   const named = (ref: string) => {

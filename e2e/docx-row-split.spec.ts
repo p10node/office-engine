@@ -207,8 +207,19 @@ test('a merged cell over a cut row, a nested table, a middle-aligned cell', asyn
 })
 
 test('rows with a height, rows of exact height, text columns, several cuts of one row', async () => {
-  // 40 lines asked for, one line of text, after 30: over two pages
-  await asPdf(paras(30) + tbl(2, row([p('tall'), p('x')], '<w:trHeight w:val="9600"/>'), row([p('a'), p('b')])) + p('After'))
+  // 40 lines asked for, one line of text, after 30: the row goes to the next page, though its text would go in
+  const least = await asPdf(paras(30) + tbl(2, row([p('tall'), p('x')], '<w:trHeight w:val="9600"/>'), row([p('a'), p('b')])) + p('After'))
+  expect((await shown(least)).map((w) => w.includes('tall'))).toEqual([false, true])
+  // 20 lines asked for, 30 of text: cut, as the 20 go in
+  const cut = await asPdf(paras(30) + tbl(1, row([lines(30)], '<w:trHeight w:val="4800"/>')) + p('After'))
+  expect((await shown(cut)).map((w) => w.filter((x) => x === 'l1' || x === 'l30'))).toEqual([['l1'], ['l30']])
+  // the footnote of a row above takes room too; below the header rows at the top of a page the row is begun in any case
+  const notes = { files: { 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${paras(9, 'n')}</w:footnote>`) }, rels: `<Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>` }
+  const noted = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`
+  /** the pages `tall` is on: in the view, and in the PDF (which gives the words of the notes too) */
+  const tall = async (body: string) => [await shown(await serve(body, notes)), await pdf(body, notes)].map((pages) => pages.flatMap((w, i) => (w.includes('tall') ? [i] : [])))
+  expect(await tall(paras(9) + tbl(1, row([noted('small')]), row([p('tall')], '<w:trHeight w:val="9600"/>')) + p('After'))).toEqual([[1], [1]])
+  expect(await tall(tbl(1, row([noted('head')], '<w:trHeight w:val="960"/><w:tblHeader/>'), row([p('tall')], '<w:trHeight w:val="11760"/>')) + p('After'))).toEqual([[0], [0]])
   // an exact height is not cut: the row moves whole
   await asPdf(paras(40) + tbl(1, row([lines(20)], '<w:trHeight w:val="4800" w:hRule="exact"/>')) + p('After'))
   const two = '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:cols w:num="2" w:space="720"/></w:sectPr></w:pPr></w:p>'

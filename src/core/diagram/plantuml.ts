@@ -95,7 +95,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
   const left = new Undrawn('PlantUML', (line) => raw[line - at])
   const expanded = preprocess({ lines: checked(raw), nums: raw.map((_, k) => at + k) }, left)
   checked(expanded.lines)
-  const { lines, nums, title, dir, separator, elements, footer } = clean(expanded, left)
+  const { lines, nums, indents, title, dir, separator, elements, footer } = clean(expanded, left)
   const read = { lines, nums, left }
   // kinds PlantUML writes inside @startuml: they would otherwise be read as a description diagram and come out empty or bogus
   const inner =
@@ -107,7 +107,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
       break
     case 'mindmap':
     case 'wbs':
-      return { t: 'tree', root: tree(read, kind === 'wbs'), title, left }
+      return { t: 'tree', root: tree(read, indents, kind === 'wbs'), title, left }
     default:
       throw new DiagramError(`PlantUML “${kind}” diagrams are not supported yet`)
   }
@@ -350,10 +350,12 @@ const ELEMENTS_ONLY = /^(?:(?:left\s+to\s+right|top\s+to\s+bottom)\s+direction$|
  * `<style>` (looks), `hide` / `show` / `remove` / `restore` (filters), `scale`, `page`, `newpage` (paper), `header`,
  * `footer`, `caption`, `legend`, `mainframe` (words around the diagram), `sprite` (icons), `set`, `allowmixing`,
  * `autoactivate` (switches), every other `!` line of the preprocessor, and what `NO_PICTURE` and `unaddressed` take.
+ * `indents`: how many spaces and tabs stood before each line that is left.
  */
-function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
+function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { indents: number[]; title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
   const lines: string[] = []
   const at: number[] = []
+  const indents: number[] = []
   let title: string | undefined
   /** a line that is left out is one that only diagrams of elements have, not those of messages */
   let elements = false
@@ -482,6 +484,7 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     // (the other two ways round are not drawn)
     if (/^(?:right\s+to\s+left|bottom\s+to\s+top)\s+direction$/i.test(t)) continue
     at.push(nums[k])
+    indents.push(l.search(/\S/))
     const whole = joined(raw, k)
     if (whole) k = whole.last
     const styled = whole?.line ?? t
@@ -490,7 +493,7 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     if (line !== styled && message(line)) elements = true
     lines.push(unaddressed(line))
   }
-  return { lines, nums: at, title, dir, separator, elements, footer }
+  return { lines, nums: at, indents, title, dir, separator, elements, footer }
 }
 
 /** the first line of a note, or of a `ref`, whose text is on the lines after it */
@@ -1669,14 +1672,16 @@ function activity({ lines: raw, nums, left }: Read) {
 /** the sign of a side, before or after the `_` of a text without a box (`**<b>Bold</b>` and `** <&flag> Goal` have none) */
 const WBS_SIDE = /^([*+\-#]+)(?:(_)?[<>]|[<>](_))(?=[\s:]|\[#|\(\w+\)|$)/
 
-function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
+function tree({ lines, nums, left: unread }: Read, indents: number[], wbs: boolean): TreeNode {
   unread.what = wbs ? 'PlantUML work breakdown' : 'PlantUML mind map'
   const stack: { depth: number; n: TreeNode }[] = []
   let root: TreeNode | undefined
+  let margin = 0
   /** after `left side` */
   let left = false
   for (let k = 0; k < lines.length; k++) {
     const l = lines[k]
+    const indent = indents[k]
     // (in a work breakdown a `<` or `>` right after the stars says on which side a box hangs under the one above it. Here
     // the boxes stand beside the one above them, not under it: the sign is read, and changes nothing)
     const m = /^([*+\-#]+)(_)?\s*(?:\[#[\w]+\])?\s*(.*)$/.exec(wbs ? l.replace(WBS_SIDE, '$1$2$3') : l)
@@ -1705,7 +1710,10 @@ function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
       else unread.unclosed(nums[k], l)
       text = text.slice(1)
     }
-    const depth = m[1].length
+    // (one sign alone is the item of a Markdown list: how far it is indented says how deep it is, a tab as much as a
+    // space. Several say it themselves, wherever they stand)
+    if (!root) margin = indent
+    const depth = m[1].length > 1 ? m[1].length - 1 : indent - margin
     const side = m[1][0] === '-' || left ? 'left' : 'right'
     // `"Name" as alias`, `(alias) Name`: the alias is for links, which are not drawn
     if (wbs) text = text.replace(/^"([^"]*)"\s+as\s+\S+$/, '$1').replace(/^\(\w+\)\s+/, '')

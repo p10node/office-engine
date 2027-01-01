@@ -24,15 +24,15 @@ const row = (cells: number[], o: Partial<RowUnits> = {}): RowUnits => ({
   ...o,
 })
 
-/** the pages of a table of these rows after `before` px, on pages 100 px high */
-function pages(rows: RowUnits[], before = 0, head = 0) {
-  const ys = [0]
+/** the pages of a table of these rows after `before` px, on pages 100 px high; `gap`: between its cells */
+function pages(rows: RowUnits[], before = 0, head = 0, gap = 0) {
+  const ys = [gap]
   for (const r of rows) ys.push(ys[ys.length - 1] + r.h)
   const lead: Block = { t: 'p', ps: {}, runs: [] }
-  const table: Block = { t: 'tbl', cols: [100], rows: rows.map((r, i) => ({ cells: [], cantSplit: r.cantSplit, exact: r.exact, header: i < head })) }
+  const table = { t: 'tbl', cols: [100], look: { gap: (gap * 3) / 4 }, rows: rows.map((r, i) => ({ cells: [], cantSplit: r.cantSplit, exact: r.exact, header: i < head })) } as unknown as Block
   const heights = new WeakMap<Block, number>([
     [lead, before],
-    [table, ys[ys.length - 1]],
+    [table, ys[ys.length - 1] + gap],
   ])
   const lines = new WeakMap<Block, Lines>([[table, { ys, head, rows }]])
   return paginate([lead, table], heights, 2, 100, 1, undefined, lines).map((p) => {
@@ -68,6 +68,26 @@ describe('a row cut by a page end', () => {
     expect(pages([row([8], { cantSplit: true })], 30)).toEqual(['', '0-1'])
     expect(pages([row([15], { cantSplit: true })], 30)).toEqual(['', '0-1:10', '0+100-1'])
     expect(pages([row([15], { exact: true })], 30)).toEqual(['', '0-1'])
+  })
+
+  test('not where its least height does not go in, though its text would', () => {
+    const least = (lines: number, want: number) => row([lines], { want, h: Math.max(lines * 10, want) })
+    // 40 px are left
+    expect(pages([least(1, 50)], 60)).toEqual(['', '0-1'])
+    expect(pages([least(4, 50)], 60)).toEqual(['', '0-1'])
+    expect(pages([least(8, 50)], 60)).toEqual(['', '0-1'])
+    expect(pages([least(8, 40)], 60)).toEqual(['0-1:4', '0+40-1'])
+    expect(pages([least(8, 0)], 60)).toEqual(['0-1:4', '0+40-1'])
+    expect(pages([least(1, 30), least(1, 30), least(1, 30), least(1, 30)])).toEqual(['0-3', '3-4'])
+    // (one higher than a page is begun)
+    expect(pages([least(1, 120)], 60)[0]).toBe('0-1:0')
+    // (nor is one that would not go in below the header rows of the next page either)
+    expect(pages([row([2]), row([1]), least(1, 80)], 0, 1)).toEqual(['0-2', '2-3'])
+    expect(pages([row([2]), row([1]), least(1, 85)], 0, 1)[0]).toBe('0-3:0')
+    // (below a header row at the top of a page it is begun, or that one would stand alone)
+    expect(pages([row([2]), least(12, 90)], 0, 1)).toEqual(['0-2:8', '1+80-2'])
+    // (nor does the gap of cells that stand apart, which leaves less of a page, keep one whole at the top of it)
+    expect(pages([least(12, 95)], 0, 0, 10)).toEqual(['0-1:9', '0+90-1'])
   })
 
   test('not a header row, which is repeated above what goes on', () => {

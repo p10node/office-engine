@@ -16,8 +16,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const enc = (s: string) => new TextEncoder().encode(s)
 
 const DAY = 86400000
-/** the serial number of a day, and of a time on it */
-const serial = (y: number, m: number, d: number, h = 0, mi = 0, s = 0) => (Date.UTC(y, m - 1, d, h, mi, s) - Date.UTC(1899, 11, 30)) / DAY
+/** the serial number of a day, and of a time on it: the day and the part of it, as Excel adds them up */
+const serial = (y: number, m: number, d: number, h = 0, mi = 0, s = 0) => (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / DAY + (h * 3600 + mi * 60 + s) / 86400
 
 type Order = 'dmy' | 'mdy'
 

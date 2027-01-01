@@ -1,4 +1,4 @@
-/** The space before the first paragraph of a text box or a table cell is left out, on the slide and in the PDF (#1353) */
+/** The space before the first paragraph of a text box or a table cell and after the last one is left out, on the slide and in the PDF (#1353, #1648), unless the box says it counts (#1782) */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -14,8 +14,8 @@ import { SlideView } from '../src/react/pptx/Slide'
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
 const e = (px: number) => Math.round(px * 9525)
 /** paragraphs of 15 pt (lines of 24 px), each with its space before (points, or a share of its line) */
-const paras = (...ps: [text: string, before: number | string][]) =>
-  ps.map(([text, before]) => `<a:p><a:pPr><a:spcBef>${typeof before === 'string' ? `<a:spcPct val="${before}"/>` : `<a:spcPts val="${before * 100}"/>`}</a:spcBef></a:pPr>${text && `<a:r><a:rPr lang="en-US" sz="1500"/><a:t>${text}</a:t></a:r>`}<a:endParaRPr lang="en-US" sz="1500"/></a:p>`).join('')
+const paras = (...ps: [text: string, before: number | string, after?: number][]) =>
+  ps.map(([text, before, after]) => `<a:p><a:pPr><a:spcBef>${typeof before === 'string' ? `<a:spcPct val="${before}"/>` : `<a:spcPts val="${before * 100}"/>`}</a:spcBef>${after ? `<a:spcAft><a:spcPts val="${after * 100}"/></a:spcAft>` : ''}</a:pPr>${text && `<a:r><a:rPr lang="en-US" sz="1500"/><a:t>${text}</a:t></a:r>`}<a:endParaRPr lang="en-US" sz="1500"/></a:p>`).join('')
 const shape = (id: number, body: string, text: string, fit = '', h = 200) =>
   `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${e(200)}" cy="${e(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0"${body}>${fit}</a:bodyPr><a:lstStyle/>${text}</p:txBody></p:sp>`
 const table = (text: string) =>
@@ -84,4 +84,38 @@ test('a shape as high as its text in the PDF, and text that shrinks to fit, are 
   const fits = await open(shape(10, '', paras(['one', 30], ['two', 0]), '<a:normAutofit/>', 50))
   const plain = await open(shape(10, '', paras(['one', 0], ['two', 0]), '<a:normAutofit/>', 50))
   expect(fits.pdf).toEqual(plain.pdf)
+})
+
+const ALL = ' spcFirstLastPara="1"'
+
+test('the space after the last paragraph is left out: at the bottom, in the middle, in a box as high as its text', async () => {
+  for (const anchor of ['ctr', 'b']) {
+    const at = async (after: number) => (await open(shape(10, ` anchor="${anchor}"`, paras(['one', 0, 0], ['two', 0, after])))).pdf
+    expect(await at(30)).toEqual(await at(0))
+  }
+  // (between two it stays, before an empty last one too)
+  const x = await open(shape(10, '', paras(['one', 0, 30], ['two', 0, 30], ['', 0, 30])))
+  const plain = await open(shape(10, '', paras(['one', 0], ['two', 0], ['', 0])))
+  expect(x.pdf.two - plain.pdf.two).toBeCloseTo(40)
+  expect((await open(shape(10, '', paras(['one', 0, 30], ['', 0, 30]), '<a:spAutoFit/>', 20))).high).toBeCloseTo(88)
+  // (one line of 24 px has room in 30 px: it is not made smaller)
+  expect((await open(shape(10, '', paras(['one', 0, 30]), '<a:normAutofit/>', 30))).pdf).toEqual((await open(shape(10, '', paras(['one', 0]), '<a:normAutofit/>', 30))).pdf)
+})
+
+test('spcFirstLastPara: both spaces count, whoever says it; not in a cell', async () => {
+  const text = paras(['one', 30, 15], ['two', 30, 15])
+  const [on, off, plain] = [await open(shape(10, ALL, text)), await open(shape(10, ' spcFirstLastPara="0"', text)), await open(shape(10, '', text))]
+  expect(on.screen).toEqual([40, 40])
+  expect(off).toEqual(plain)
+  expect(on.pdf.one - off.pdf.one).toBeCloseTo(40)
+  expect(on.pdf.two - off.pdf.two).toBeCloseTo(40)
+  // at the bottom: the space after it is below, in the middle: half of both
+  const at = async (body: string) => (await open(shape(10, body, text))).pdf.two
+  expect((await at(` anchor="b"${ALL}`)) - (await at(' anchor="b"'))).toBeCloseTo(-20)
+  expect((await at(` anchor="ctr"${ALL}`)) - (await at(' anchor="ctr"'))).toBeCloseTo(10)
+  expect((await open(shape(10, ALL, text, '<a:spAutoFit/>', 20))).high).toBeCloseTo(40 + 24 + 20 + 40 + 24 + 20)
+  // columns: above the first one alone
+  const [cols, no] = [await open(shape(10, ` numCol="2"${ALL}`, text, '', 100)), await open(shape(10, ' numCol="2"', text, '', 100))]
+  expect(cols.pdf.one - no.pdf.one).toBeCloseTo(40)
+  expect(await open(table(text).replace('<a:bodyPr/>', `<a:bodyPr${ALL}/>`))).toEqual(await open(table(text)))
 })
