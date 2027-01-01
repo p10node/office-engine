@@ -368,6 +368,10 @@ export function packXlsx(opts: {
   externalLinks?: string[]
   definedNames?: string
   fullCalcOnLoad?: boolean
+  /** formulas in a circle are computed in rounds: at most how many, and the change of a value that ends them */
+  iterate?: { count: number; delta: number }
+  /** cells hold what their number formats show */
+  precisionAsShown?: boolean
   /** made from a file of another format, not every macro and name of which is kept */
   converted?: boolean
 }): Promise<Blob> {
@@ -388,9 +392,17 @@ export function packXlsx(opts: {
   const links = (opts.externalLinks ?? []).map((target) => `<externalReference r:id="${wb.rel('externalLink', target)}"/>`).join('')
   const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
   const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
+  let calc = ''
+  if (opts.iterate) {
+    const { count, delta } = opts.iterate
+    // (from 1 to 32767 in Excel, and 100 and 0.001 where nothing else is said)
+    calc += ` iterate="1" iterateCount="${count >= 1 ? Math.min(Math.floor(count), 32767) : 100}" iterateDelta="${delta >= 0 && delta < Infinity ? delta : 0.001}"`
+  }
+  if (opts.precisionAsShown) calc += ' fullPrecision="0"'
+  if (opts.fullCalcOnLoad) calc += ' fullCalcOnLoad="1"'
   const wbXml =
     `${XML_HEAD}<workbook ${SML_NS_R}>${opts.converted ? `<fileVersion appName="${CONVERTED}"/>` : ''}${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
-    `<sheets>${sheetTags}</sheets>${links && `<externalReferences>${links}</externalReferences>`}${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
+    `<sheets>${sheetTags}</sheets>${links && `<externalReferences>${links}</externalReferences>`}${opts.definedNames ?? ''}${calc && `<calcPr${calc}/>`}</workbook>`
   return pack.addMain(wb, wbXml).pack()
 }
 

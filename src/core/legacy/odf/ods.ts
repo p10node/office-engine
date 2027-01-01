@@ -864,6 +864,8 @@ class OdsConverter {
     })
 
     addDocProps(pack, odfProps(this.pkg.meta))
+    const calc = child(this.body, 'table:calculation-settings')
+    const rounds = child(calc, 'table:iteration')?.attrs
     return packXlsx({
       converted: true,
       pack,
@@ -875,6 +877,9 @@ class OdsConverter {
       workbookPr: true,
       externalLinks: this.linked.write(pack),
       definedNames: this.defined.size ? `<definedNames>${[...this.defined.values()].join('')}</definedNames>` : '',
+      // (without a number, ODF means those of Excel: 100 rounds, a change of 0.001)
+      iterate: rounds?.['table:status'] === 'enable' ? { count: Number(rounds['table:steps']), delta: Number(rounds['table:maximum-difference']) } : undefined,
+      precisionAsShown: calc?.attrs['table:precision-as-shown'] === 'true',
     })
   }
 }

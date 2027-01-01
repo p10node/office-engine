@@ -670,6 +670,38 @@ describe('names that Excel does not take (.ods)', () => {
   })
 })
 
+describe('how formulas are computed (.ods)', () => {
+  const line = (formula: string, v: number, style = '') => `<table:table-row>${cellXml(`${style && `table:style-name="${style}"`} ${formula && `table:formula="of:=${formula}"`} office:value-type="float" office:value="${v}"`, String(v))}</table:table-row>`
+  const book = (settings: string, ...lines: string[]) => ods(`${settings}<table:table table:name="S">${lines.join('')}</table:table>`, { auto: '<number:number-style style:name="N1"><number:number number:decimal-places="0" number:min-integer-digits="1"/></number:number-style><style:style style:name="whole" style:family="table-cell" style:data-style-name="N1"/>' })
+  const calcPr = async (bytes: Uint8Array) => /<calcPr[^>]*>/.exec(await (await converted(bytes))('xl/workbook.xml'))?.[0]
+  const afterwards = async (bytes: Uint8Array) => {
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '200' }]])
+    const after = await sheet(0)
+    return [1, 2].map((r) => Math.round(Number(after.text(r, 0)) * 100) / 100)
+  }
+
+  test('in rounds, where they are in a circle and the file says so', async () => {
+    const rounds = (attrs: string) => `<table:calculation-settings table:case-sensitive="false"><table:null-date table:date-value="1904-01-01"/><table:iteration ${attrs}/></table:calculation-settings>`
+    // the interest is 10% of what is left once it is paid
+    const interest = (attrs: string) => book(rounds(attrs), line('', 100), line('[.A3]*0.1', 9), line('[.A1]-[.A2]', 91))
+    expect(await afterwards(await interest('table:status="enable"'))).toEqual([18.18, 181.82])
+    expect(await calcPr(await interest('table:status="enable"'))).toBe('<calcPr iterate="1" iterateCount="100" iterateDelta="0.001"/>')
+    expect(await calcPr(await interest('table:status="enable" table:steps="7" table:maximum-difference="0.05"'))).toBe('<calcPr iterate="1" iterateCount="7" iterateDelta="0.05"/>')
+    expect(await calcPr(await interest('table:status="enable" table:steps="1000000" table:maximum-difference="-1"'))).toBe('<calcPr iterate="1" iterateCount="32767" iterateDelta="0.001"/>')
+    expect(await calcPr(await interest('table:steps="7"'))).toBeUndefined()
+  })
+
+  test('with what the cells show, where the file says so', async () => {
+    const third = (attrs: string) => book(`<table:calculation-settings ${attrs}/>`, line('', 100), line('[.A1]/3', 33, 'whole'), line('[.A2]+[.A2]', 66, 'whole'))
+    expect(await afterwards(await third('table:precision-as-shown="true"'))).toEqual([67, 134])
+    expect(await calcPr(await third('table:precision-as-shown="true"'))).toBe('<calcPr fullPrecision="0"/>')
+    expect(await afterwards(await third('table:precision-as-shown="false"'))).toEqual([67, 133])
+    expect(await calcPr(await third(''))).toBeUndefined()
+  })
+})
+
 describe('protected sheets (.ods)', () => {
   const auto =
     '<style:style style:name="open" style:family="table-cell"><style:table-cell-properties style:cell-protect="none"/></style:style>' +

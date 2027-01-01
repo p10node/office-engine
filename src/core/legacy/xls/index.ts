@@ -20,7 +20,7 @@ import { codepageDecoder, Parts, R, str8At } from './biff'
 import { chartSheetSize, chartXml, emptyChartXml, type ChartEnv } from './chart'
 import { chartSheetDrawingXml, drawingXml, type Anchor } from './drawing'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
-import { readSheet, type Note, type SheetEnv } from './sheet'
+import { readSheet, type Note, type SheetEnv, type SheetModel } from './sheet'
 import { sheetXml, xstr, type SheetOut } from './sheet-xml'
 import { BlobSource } from '../../source'
 import { ZipArchive } from '../../zip'
@@ -82,6 +82,8 @@ class XlsBook {
   readonly zeros = new Map<string, Set<number>>()
   /** the calculation engine that last computed the file (RECALCID): none in a file of Excel 97 or before */
   private recalcId?: number
+  /** cells hold what their number formats show (CALCPRECISION) */
+  private precisionAsShown = false
   fonts: Font[] = []
   xfs: Xf[] = []
   formats = new Map<number, string>()
@@ -166,6 +168,9 @@ class XlsBook {
           break
         case R.RECALCID:
           if (n >= 8) this.recalcId = dv.getUint32(o + 4, true)
+          break
+        case R.CALCPRECISION:
+          this.precisionAsShown = n >= 2 && dv.getUint16(o, true) === 0
           break
         case R.DATEMODE:
           this.date1904 = n >= 2 && dv.getUint16(o, true) === 1
@@ -404,6 +409,7 @@ class XlsBook {
     // (the widths count digits of the first font, which is the one the styles are written with first)
     const digit = digitPx(this.fonts[0]?.name || 'Arial', (this.fonts[0]?.height ?? 0) / 20 || 10)
     const drawings = new Map<number, { xml: string; charts: string[] }>()
+    let iterate: SheetModel['iterate'] | undefined
     const outs: SheetOut[] = this.sheets.map((s, k) => {
       const at = starts[k]
       // a chart sheet: a sheet with its chart alone, at its size
@@ -413,6 +419,7 @@ class XlsBook {
       }
       if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
       const model = readSheet(env, this.data, at)
+      if (model.iterate.on !== undefined) iterate ??= model.iterate
       for (const l of model.links) {
         // (a place in this workbook, which may be a name: `TAX2024`, `Costs!TAX2024`)
         if (l.target || !l.location) continue
@@ -499,6 +506,8 @@ class XlsBook {
       definedNames: this.definedNames(formulas),
       // formulas the file has no results for: computed on load
       fullCalcOnLoad: outs.some((o) => o.uncached),
+      iterate: iterate?.on ? iterate : undefined,
+      precisionAsShown: this.precisionAsShown,
     })
   }
 
