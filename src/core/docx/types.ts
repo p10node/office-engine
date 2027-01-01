@@ -1116,6 +1116,8 @@ export interface DocxMeta {
   breakShort?: boolean
   /** the PDF makes the spaces of a justified line a little narrower for one more word, as Word does from 2013 on (compatibilityMode 15) */
   tighten?: boolean
+  /** a right tab stop past the right margin stands at it, as Word has it from 2013 on (compatibilityMode 15); absent: where it is */
+  tabsEnd?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */

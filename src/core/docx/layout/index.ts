@@ -91,6 +91,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     breakShort: input.meta.breakShort,
     ulTrail: input.meta.ulTrail,
     tighten: input.meta.tighten,
+    tabsEnd: input.meta.tabsEnd,
     behind: input.meta.back,
     tall: Math.min(...[input.meta.page, ...input.blocks.flatMap((b) => (b.t === 'sect' ? [b.page] : []))].map((s) => (s.h - s.mt - s.mb) * PX)),
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
