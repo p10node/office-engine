@@ -3,6 +3,7 @@
  * only the dependents (transitively) of the changed cells are re-evaluated.
  */
 import {
+  crowded,
   EvalSignal,
   evaluate,
   evaluateArray,
@@ -1794,7 +1795,7 @@ export class Calc {
       this.unread.delete(id)
       return
     }
-    if (this.depth >= MAX_DEPTH) throw new Deep(id)
+    if (this.depth >= MAX_DEPTH || (this.depth && crowded())) throw new Deep(id)
     pending.delete(id)
     this.unread.delete(id)
     // (one given up for being too deep is open already: it goes on)
@@ -3032,7 +3033,7 @@ export class Calc {
     /** computes a formula of the model with the inputs given, and what it reads before it */
     const run = (id: Id) => {
       if (open.has(id)) throw new NoTable()
-      if (depth >= MAX_DEPTH) throw new Deep(id)
+      if (depth >= MAX_DEPTH || (depth && crowded())) throw new Deep(id)
       const { sheet: s, key } = at(id)
       const x = this.wb.sheetsData.get(s)!
       const a = this.ast(s, key)
