@@ -2645,8 +2645,13 @@ class SlideRenderer {
           if (tx) {
             if (tx.a.b === 'on' || tx.a.b === 'off') look.b = tx.a.b === 'on'
             if (tx.a.i === 'on' || tx.a.i === 'off') look.i = tx.a.i === 'on'
-            const c = colorOf(tx, this.cc()) ?? colorOf(kid(tx, 'fontRef'), this.cc())
+            const ref = kid(tx, 'fontRef')
+            const c = colorOf(tx, this.cc()) ?? colorOf(ref, this.cc())
             if (c) look.color = c
+            // a font of the theme, or one by its name
+            const face = ref ? (ref.a.idx === 'major' ? '+mj-lt' : ref.a.idx === 'minor' ? '+mn-lt' : undefined) : kid(kid(tx, 'font'), 'latin')?.a.typeface
+            const f = this.font(face)
+            if (f) (look.font = f), (look.face = face)
           }
         }
         const own = this.fill(tcPr, part.rels)
