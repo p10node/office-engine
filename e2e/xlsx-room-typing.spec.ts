@@ -282,3 +282,20 @@ describe('what is typed before the cell is known, as others move the cell (#1487
       expect(a.errors).toEqual([])
     })
 })
+
+test('the format somebody else gives the cell shows in what is typed, which stays whole (#1929)', async () => {
+  const id = await room()
+  const a = (await join(id, 'Ann')).v
+  const b = (await join(id, 'Bob')).v
+  await a.clickCell('E3')
+  await a.page.keyboard.type('longer than its cell')
+  const size = b.page.locator('input[aria-label="Font size"]').first()
+  await b.clickCell('E3')
+  await size.fill('24')
+  await size.press('Enter')
+  await until(() => editor(a).evaluate((el) => [getComputedStyle(el).fontSize, el.scrollWidth <= el.clientWidth, el.scrollHeight <= el.clientHeight + 1]), ['32px', true, true])
+  expect(await editor(a).inputValue()).toBe('longer than its cell')
+  await a.page.keyboard.press('Enter')
+  for (const v of [a, b]) await v.waitShown('E3', 'longer than its cell')
+  expect(a.errors).toEqual([])
+})
