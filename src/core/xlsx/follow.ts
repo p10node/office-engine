@@ -73,6 +73,14 @@ function shiftSpan(a: number, b: number, s: Shift, max: number): [number, number
 }
 
 const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
+const WHOLE = /^\$?(?:([A-Za-z]{1,3}):\$?([A-Za-z]{1,3})|(\d{1,10}):\$?(\d{1,10}))$/
+
+/**
+ * One range of a list with its corners: whole columns or rows may come without them (`B:C`, `3:3`), which Excel reads
+ * as `B1:C1048576` and `A3:XFD3`, and writes so.
+ */
+export const withCorners = (text: string) =>
+  text.replace(WHOLE, (_, c0?: string, c1?: string, r0?: string, r1?: string) => (c0 ? `${c0}1:${c1}${MAX_ROWS}` : `A${r0}:${colName(MAX_COL - 1)}${r1}`))
 
 /**
  * A rule (validation, conditional format) on cells that end right before rows / columns inserted goes on over them, as
@@ -85,7 +93,7 @@ function grown(span: [number, number], s: Shift, cols: [number, number]): [numbe
 
 /** One range of a list (`A1`, `B2:C9`) after the shift; null when deleted; the text itself when it is not a range. */
 function shiftRange(text: string, s: Shift, rule?: boolean): string | null {
-  const m = RANGE.exec(text)
+  const m = RANGE.exec(withCorners(text))
   if (!m) return text
   const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
   const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
@@ -225,7 +233,7 @@ export function outside(g: Range, cut: Range): Range[] {
 export function areasOf(text: string): Range[] | undefined {
   const out: Range[] = []
   for (const part of text.trim().split(/\s+/)) {
-    const m = RANGE.exec(part)
+    const m = RANGE.exec(withCorners(part))
     if (!m) return undefined
     const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
     const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
