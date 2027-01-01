@@ -950,3 +950,31 @@ describe('rows and columns repeated on each page (.ods)', () => {
     expect(await titles(columns + rows)).toBe("'My plan'!$A:$C,'My plan'!$1:$2")
   })
 })
+
+describe('rows hidden below the table (.ods)', () => {
+  const rows = (n: number, attrs = '') => `<table:table-row table:number-rows-repeated="${n}"${attrs}><table:table-cell table:number-columns-repeated="16384"/></table:table-row>`
+  const hidden = ' table:visibility="collapse"'
+  const text = rowXml(cellXml('office:value-type="string"', 'x'))
+  /** the rows of `list` that are shown, when the file is opened and when what was saved of it is */
+  const shown = async (table: string, ...list: number[]) => {
+    const first = await edited(await ods(`<table:table table:name="S">${table}</table:table>`))
+    await first.set(0, 1, '1')
+    const again = await edited(new Uint8Array(await ((await first.engine.call('save', [])) as Blob).arrayBuffer()), 'book.xlsx')
+    return [first, again].map((b) => list.filter((r) => !(b.engine as any).xlsx.sheetsData.get(0).rowHidden(r - 1)))
+  }
+
+  test('to the end of the sheet stay hidden, and the empty ones among the others shown', async () => {
+    const all = [1, 2, 3, 4, 5]
+    expect(await shown(text + rows(2) + text + rows(1) + rows(1_048_570, hidden) + rows(1, hidden), ...all, 6, 1000, 50_000, 1_048_576)).toEqual([all, all])
+    const far = [1, 2, 20_001]
+    expect(await shown(text + rows(20_000) + rows(1_028_575, hidden), ...far, 20_002, 1_048_576)).toEqual([far, far])
+    const part = await converted(await ods(`<table:table table:name="S">${text + rows(1) + rows(1_048_574, hidden)}</table:table>`))
+    expect(await part('xl/worksheets/sheet1.xml')).toMatch(/<sheetFormatPr [^>]* zeroHeight="1"\/>.*<\/c><\/row><row r="2"><\/row><\/sheetData>/)
+  })
+
+  test('to a row before its end stay hidden too, and what comes after them is shown', async () => {
+    expect(await shown(text + rows(2999, hidden), 1, 2, 3000, 3001, 1_048_576)).toEqual([[1, 3001, 1_048_576], [1, 3001, 1_048_576]])
+    // (rows taken out above a hidden end: as many at the end are shown)
+    expect(await shown(text + rows(1_048_275, hidden), 1, 2, 1_048_276, 1_048_277, 1_048_576)).toEqual([[1, 1_048_277, 1_048_576], [1, 1_048_277, 1_048_576]])
+  })
+})

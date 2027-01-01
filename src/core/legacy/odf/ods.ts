@@ -34,6 +34,8 @@ const MAX_CELLS = 3_000_000
 const MAX_KEPT = 500_000
 /** empty but formatted rows kept below the last row with content */
 const TRAIL_ROWS = 1000
+/** rows in all that are written only to say that they are hidden, or shown in a sheet that hides what is not written */
+const MAX_LISTED = 500_000
 /** a row's last run of empty cells longer than this pads it to the end */
 const PAD = 16
 /** LibreOffice's default row height and column width (pt) */
@@ -169,6 +171,7 @@ class OdsConverter {
   private dateBase = Date.UTC(1899, 11, 30)
   private cells = 0
   private truncated = false
+  private listable = MAX_LISTED
   private view: ReturnType<typeof viewSettings>
   private defined: string[] = []
   private sheetOf = (s: string) => this.names.get(s) ?? this.lowerNames.get(s.toLowerCase()) ?? s
@@ -517,6 +520,12 @@ class OdsConverter {
     for (const col of cols) widths.set(col.width ?? COL_W, (widths.get(col.width ?? COL_W) ?? 0) + col.end - col.start)
     const defW = [...widths].sort((a, b) => b[1] - a[1])[0]?.[0] ?? COL_W
 
+    // (rows hidden to the end of the sheet are a million: the sheet then hides each row that is not written)
+    const isHidden = (rec: RowRec) => !/^(visible)?$/.test(rec.node.attrs['table:visibility'] ?? '')
+    const empty = (hidden: boolean) => recs.reduce((n, r) => n + (!r.content && isHidden(r) === hidden ? r.count : 0), 0)
+    const shown = empty(false) + MAX_ROWS - total
+    const zeroHeight = shown < empty(true) && shown <= this.listable
+
     // rows go into Blobs every few MB: a Blob lives outside the heap
     const rowBlobs: Blob[] = []
     let rowsXml: string[] = []
@@ -535,16 +544,20 @@ class OdsConverter {
       return s
     }
 
+    const list = (start: number, count: number, attrs: string) => {
+      if (count > this.listable) return
+      this.listable -= count
+      for (let r = start; r < start + count; r++) rowsXml.push(`<row r="${r + 1}"${attrs}></row>`)
+    }
+
     for (const rec of recs) {
       if (this.truncated) break
       const row = rec.node
       const rs = this.rowStyle(row.attrs['table:style-name'])
-      const vis = row.attrs['table:visibility']
-      const rowHidden = !!vis && vis !== 'visible'
       let attrs = ''
       const ht = rs.ht ?? ROW_H
       if (Math.abs(ht - defH) > 0.05) attrs += ` ht="${pt2(ht)}"${rs.optimal ? '' : ' customHeight="1"'}`
-      if (rowHidden) attrs += ' hidden="1"'
+      if (isHidden(rec)) attrs += ' hidden="1"'
       if (rec.level) attrs += ` outlineLevel="${Math.min(rec.level, 7)}"`
       const cells: Cell[] = []
       let rowXf = 0
@@ -584,11 +597,17 @@ class OdsConverter {
         }
       })
       if (rowXf) attrs += ` s="${rowXf}" customFormat="1"`
-      if (!rec.content && !cells.length && !attrs && !rs.pageBreak) continue
+      if (!rec.content && !cells.length && !attrs && !rs.pageBreak) {
+        if (zeroHeight) list(rec.start, rec.count, '')
+        continue
+      }
       let count = rec.count
       if (!rec.content && rec.start > lastRow) {
-        // empty rows below the content: formatted ones close to it are kept
-        if (trailing + count > TRAIL_ROWS || rec.start + count - 1 > lastRow + TRAIL_ROWS) continue
+        // empty rows below the content: formatted ones close to it are kept, and of the others which are hidden
+        if (trailing + count > TRAIL_ROWS || rec.start + count - 1 > lastRow + TRAIL_ROWS) {
+          if (zeroHeight !== isHidden(rec)) list(rec.start, count, attrs)
+          continue
+        }
         trailing += count
       }
       if (rs.pageBreak && rec.start > 0) breaks.push(rec.start)
@@ -628,6 +647,8 @@ class OdsConverter {
         }
       }
     }
+
+    if (zeroHeight) list(total, MAX_ROWS - total, '')
 
     // columns: widths, hidden, default formats and groups, as ranges
     const colXml: string[] = []
@@ -711,7 +732,7 @@ class OdsConverter {
     if (rowsXml.length) rowBlobs.push(new Blob(rowsXml))
     const head =
       `${XML_HEAD}<worksheet ${NS}>${sheetPr}${dim}${view}` +
-      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / digit)}"/>` +
+      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / digit)}"${zeroHeight ? ' zeroHeight="1"' : ''}/>` +
       (colXml.length ? `<cols>${colXml.join('')}</cols>` : '') +
       '<sheetData>'
     const tail =

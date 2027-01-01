@@ -486,11 +486,11 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
- * - 165: an `.ods` file (each copy reads the upload itself) keeps what stands under merged cells, its formulas that read
- *   another file are computed from the cells it keeps of that one, the columns repeated on each page are kept, and its
- *   links to other files name them from the folder it is in. A copy of before has the first empty, and leaves them out
- *   of its sums; the second come to #REF! there, and what is kept of the other file is a hidden sheet; the file it
- *   saves repeats no column and looks for the linked files one folder too high
+ * - 165: an `.ods` file (each copy reads the upload itself) keeps what stands under merged cells, the columns repeated
+ *   on each page and the rows hidden below the table; its formulas that read another file are computed from the cells it
+ *   keeps of that one, and its links to other files name them from the folder it is in. A copy of before has nothing
+ *   under merged cells, and leaves it out of its sums, shows the hidden rows, and comes to #REF! for the other file,
+ *   whose cells are a hidden sheet there
 
  */
 export const OPS_REV = 165
