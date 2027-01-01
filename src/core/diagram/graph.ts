@@ -101,7 +101,8 @@ export interface GEdge {
   label?: string
   head?: Head
   tail?: Head
-  line?: 'solid' | 'dashed' | 'dotted' | 'thick' | 'hidden'
+  /** `hidden`: it only puts its ends in their places; `none`: the same, but its label is drawn */
+  line?: 'solid' | 'dashed' | 'dotted' | 'thick' | 'hidden' | 'none'
   minlen?: number
   headLabel?: string
   tailLabel?: string
@@ -821,8 +822,10 @@ export function renderGraph(g: Graph): Rendered {
       const segs: Seg[] = [{ c: 'C', p: [c1, c2, t] }]
       const head = e.head ?? 'arrow'
       const d = trimEnd(s, segs, HEAD_LEN[head] ?? 0)
-      svg.path(pathData([{ c: 'M', p: [s] }, ...segs.map((k) => ({ c: k.c, p: k.p }))]), paint)
-      drawHead(svg, head, t, d, col)
+      if (e.line !== 'none') {
+        svg.path(pathData([{ c: 'M', p: [s] }, ...segs.map((k) => ({ c: k.c, p: k.p }))]), paint)
+        drawHead(svg, head, t, d, col)
+      }
       if (e.label) {
         const l = measure(lines(e.label), SMALL)
         labels.push({ p: across ? { x: lp.x + l.w / 2 + 4, y: lp.y } : { x: lp.x, y: lp.y + l.h / 2 + 4 }, text: lines(e.label) })
@@ -854,7 +857,7 @@ export function renderGraph(g: Graph): Rendered {
       const k = Math.max(0, (first.p[1].x - c1.x) * dTail.x + (first.p[1].y - c1.y) * dTail.y)
       first.p[0] = { x: c1.x + dTail.x * k, y: c1.y + dTail.y * k }
     }
-    svg.path(pathData([{ c: 'M', p: [start] }, ...g2.segs.map((k) => ({ c: k.c, p: k.p }))]), paint)
+    if (e.line !== 'none') svg.path(pathData([{ c: 'M', p: [start] }, ...g2.segs.map((k) => ({ c: k.c, p: k.p }))]), paint)
     if (head !== 'none') drawHead(svg, head, end, dHead, col)
     if (tail !== 'none') drawHead(svg, tail, tailStart, dTail, col)
     if (e.label) {

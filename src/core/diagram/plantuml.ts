@@ -567,7 +567,7 @@ function umlKind(lines: string[], elements = false): 'activity' | 'sequence' | '
   // an entity with attributes, or a relation of crow's feet: entities and relations, not messages
   const crowsFoot = lines.some((l) => {
     const link = /\|[|o{]|[}o]\||\}o|o\{/.test(l) ? LINK.exec(l) : null
-    return !!link && (/^(\}o|\}\||\|o|\|\|)$/.test(link[3]) || /^(o\{|\|\{|o\||\|\|)$/.test(link[9]))
+    return !!link && (/^(\}o|\}\||\|o|\|\|)$/.test(link[3]) || /^(o\{|\|\{|o\||\|\|)$/.test(link[10]))
   })
   if (crowsFoot || has(/^(actor|database|entity|boundary|control|queue|collections)\s.*\{$/)) return 'description'
   if (has(/^(participant|autonumber|activate|deactivate|create|alt|loop|return|ref\s+over)\b/)) return 'sequence'
@@ -581,7 +581,7 @@ function umlKind(lines: string[], elements = false): 'activity' | 'sequence' | '
     for (const line of lines) {
       if (!/[(\[:]/.test(line)) continue
       const link = LINK.exec(line)
-      if (link && (/^[(\[:]/.test(link[1]) || /^[(\[:]/.test(link[11]))) return 'description'
+      if (link && (/^[(\[:]/.test(link[1]) || /^[(\[:]/.test(link[12]))) return 'description'
     }
     if (!has(/^[(\[:]|<\|--|--\|>|\*--|\bo--|\.\.>/)) return 'sequence'
   }
@@ -869,11 +869,20 @@ const MARKS: Record<string, Head> = dict({
 const NAME = String.raw`[\w$À-￿](?:[\w.$À-￿-]*[\w$À-￿])?`
 const END = String.raw`\[\*\]|\[[^\]]+\]|\([^)]*\)|:[^:]+:|"[^"]+"|\(\)\s*"[^"]+"|\(\)\s*\w(?:[\w.]*\w)?|${NAME}`
 const LINK = new RegExp(
-  String.raw`^(${END})(?:\s*"([^"]*)")?\s*((?:<\||<<|\}o|\}\||\|o|\|\||[<*o#x+^}])?)([-.=~]+)(?:\[([^\]]*)\])?((?:up|down|left|right|u|d|l|r|le|ri|do)?)([-.=~]*)(?:\[([^\]]*)\])?((?:\|>|>>|o\{|\|\{|o\||\|\||[>*#+^{]|[ox](?=\s|\[|\(|"|:|$))?)(?:\s*"([^"]*)")?\s*(${END})\s*(?::\s*(.*))?$`,
+  String.raw`^(${END})(?:\s*"([^"]*)")?\s*((?:<\||<<|\}o|\}\||\|o|\|\||[<*o#x+^}])?)([-.=~]+)(?:\[([^\]]*)\])?((?:up|down|left|right|u|d|l|r|le|ri|do)?)(?:\[([^\]]*)\])?([-.=~]*)(?:\[([^\]]*)\])?((?:\|>|>>|o\{|\|\{|o\||\|\||[>*#+^{]|[ox](?=\s|\[|\(|"|:|$))?)(?:\s*"([^"]*)")?\s*(${END})\s*(?::\s*(.*))?$`,
   'u',
 )
 
 const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/]+)\s+(?:"([^"]*)"\s+)?(${END})\s*(?::\s*(.*))?$`, 'u')
+
+/** `"1"/"owner"` and `"1"/owner` at an end of a link: the number and the role are one text there */
+const withRoles = (l: string) => l.replace(/"([^"]*)"\s*\/\s*("[^"]*"|\w+)/g, (_, a: string, role: string) => `"${a} / ${role.replace(/"/g, '')}"`)
+
+/** among the styles of a link, `-[hidden]->`, `-[#red,hidden]->`: it puts its ends in their places and is not drawn. The other styles are left out */
+const HIDDEN = /(?:^|[,;])hidden(?:[,;]|$)/i
+
+/** `(A, B)` at an end of a link: two classes, on whose link an association class hangs */
+const COUPLE = /^\(\s*("[^"]+"|[^\s",()]+)\s*,\s*("[^"]+"|[^\s",()]+)\s*\)$/
 
 interface ClassInfo {
   kind: string
@@ -929,6 +938,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     let t = raw.trim()
     let m: RegExpExecArray | null
     if (t === '(*)') return 'start'
+    elements ||= /^[[:]|^\((?!\))/.test(t)
     if ((m = /^\[(.+)\]$/.exec(t))) return ensure(m[1], 'component')
     if ((m = /^\((.*)\)$/.exec(t))) return ensure(m[1], 'ellipse')
     if ((m = /^:(.+):$/.exec(t))) return ensure(m[1], 'actor')
@@ -942,6 +952,34 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (!b.has(id) && !b.isCluster(id)) b.node(id, { label: pText(id), shape }, cur())
     return id
   }
+  /** something stands here that a diagram of classes does not have: a component, a use case, an actor, a `card` */
+  let elements = false
+  /** the points on links at which association classes hang */
+  const points = new Set<string>()
+  /**
+   * `(A, B)` where both are classes, declared as such or in a diagram of nothing else: a point that parts the last link
+   * between them in two, a plain one where there is none. The half before it keeps the label, the other one the mark and
+   * the text at the end. Any other `(A, B)` is a use case of that name.
+   */
+  const between = (raw: string): string | undefined => {
+    const m = COUPLE.exec(raw)
+    if (!m || b.has(raw.slice(1, -1).trim())) return
+    const [p, q] = [m[1], m[2]].map((name) => b.get(name.replace(/"/g, '')))
+    if (p?.shape !== 'rect' || q?.shape !== 'rect' || (elements && !(info.has(p.id) && info.has(q.id)))) return
+    const id = `__point${points.size}`
+    points.add(id)
+    b.node(id, { label: '', shape: 'point' }, p.cluster === q.cluster ? p.cluster : cur())
+    let e: GEdge | undefined
+    for (let k = b.g.edges.length - 1; k >= 0 && !e; k--) {
+      const { from, to } = b.g.edges[k]
+      if ((from === p.id && to === q.id) || (from === q.id && to === p.id)) e = b.g.edges[k]
+    }
+    e ??= b.edge({ from: p.id, to: q.id })
+    if (e.line === 'hidden') e.line = 'solid'
+    b.edge({ from: id, to: e.to, head: e.head, headLabel: e.headLabel, line: e.line })
+    Object.assign(e, { to: id, head: 'none', headLabel: undefined })
+    return id
+  }
   /** the element declared or linked last, which a note without a name is of */
   let lastElement: string | undefined
   /** the braces open within a body of `json` or `map` */
@@ -950,7 +988,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
   /** `note on link`: written at the link before it */
   const onLink = (text: string) => {
     const e = b.g.edges[b.g.edges.length - 1]
-    if (e) e.label = [e.label, pText(text)].filter(Boolean).join('\n')
+    if (e && e.line !== 'hidden') e.label = [e.label, pText(text)].filter(Boolean).join('\n')
   }
   let linkNote = false
   for (let [k, l] of lines.entries()) {
@@ -1104,9 +1142,10 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       }
       continue
     }
-    // element declaration (`Database --> Server` is a link of what is called so)
-    if (!(/^\w+\s+[-.=~<*o#x+^}|]/.test(l) && LINK.test(l)) && (m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(l))) {
+    // element declaration (`Database --> Server` and `Person "1" --> "*" Car` are links of what is called so)
+    if (!(/^\w+\s+(?:"[^"]*"\s*)?[-.=~<*o#x+^}|\/]/.test(l) && LINK.test(withRoles(l))) && (m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(l))) {
       const kind = m[1].toLowerCase().replace('/', '')
+      elements ||= !/^(?:entity|interface|circle|diamond|\(\)|<>)$/.test(kind)
       let rest = m[2].trim()
       const col = /\s+(#[\w]+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
@@ -1125,6 +1164,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       const [, first, as, stereo] = m
       const { id, label } = nameAlias(as ? `${first} as ${as}` : first)
       const shape: Shape = /^\(/.test(first) || as?.startsWith('(') ? 'ellipse' : first.startsWith(':') ? 'actor' : first.startsWith('[') ? 'component' : 'rect'
+      elements ||= shape !== 'rect'
       const known = b.has(id) ? b.get(id)! : undefined
       const n = b.node(id, { label: pText(label), shape: known?.shape ?? shape }, cur())
       if (stereo) n.label = `${pText(label)}\n«${stereo}»`
@@ -1151,11 +1191,11 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       ends[0] = q
       return name
     })
-    link = link.replace(/"([^"]*)"\s*\/\s*("[^"]*"|\w+)/g, (_, a: string, role: string) => `"${a} / ${role.replace(/"/g, '')}"`)
+    link = withRoles(link)
     if ((m = LINK.exec(link))) {
-      const [, ra, la, lm, l1, , dirWord, l2, , rm, lb, rz, label] = m
-      let a = element(ra)
-      let z = element(rz)
+      const [, ra, la, lm, l1, s1, dirWord, s2, l2, s3, rm, lb, rz, label] = m
+      let a = between(ra) ?? element(ra)
+      let z = between(rz) ?? element(rz)
       const line = l1 + l2
       let tail = lm ? MARKS[lm] ?? 'none' : 'none'
       let head = rm ? MARKS[rm] ?? 'none' : 'none'
@@ -1167,13 +1207,17 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         ;[tail, head] = [head, tail]
         ;[tl, hl] = [hl, tl]
       }
+      lastElement = points.has(a) ? a : z
+      if (HIDDEN.test(s1 ?? s2 ?? s3 ?? '')) {
+        b.edge({ from: a, to: z, line: 'hidden' })
+        continue
+      }
       const e: GEdge = { from: a, to: z, head, tail, line: line.includes('.') ? 'dashed' : line.includes('=') ? 'thick' : line.includes('~') ? 'dotted' : 'solid' }
       // (a lone `<` or `>` at an end of the label says which way it is read: not drawn)
       if (label) e.label = pText(guillemets(label).replace(/(?:^|\s)[<>]\s*$|^\s*[<>](?=\s|$)\s*/g, ''))
       if (tl) e.tailLabel = pText(tl)
       if (hl) e.headLabel = pText(hl)
       b.edge(e)
-      lastElement = z
       continue
     }
     // other arrows (lollipops and sockets `-(0)-`, `0)--`, `->x`): drawn as a line, its end a ring where one is written
@@ -1229,7 +1273,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
 // ---------------------------------------------------------------- state
 
 const STATE_END = String.raw`\[\*\]|(?:[\w$\u00C0-\uFFFF]+)?\[H\*?\]|"[^"]+"|[\w$\u00C0-\uFFFF](?:[\w.$\u00C0-\uFFFF]*[\w$\u00C0-\uFFFF])?`
-const STATE_LINK = new RegExp(String.raw`^(${STATE_END})\s*(<?)(-+|\.+)(?:\[[^\]]*\])?((?:up|down|left|right|u|d|l|r)?)(?:\[[^\]]*\])?(-*|\.*)(?:\[[^\]]*\])?(>?)\s*(${STATE_END})\s*(?::\s*(.*))?$`, 'u')
+const STATE_LINK = new RegExp(String.raw`^(${STATE_END})\s*(<?)(-+|\.+)(?:\[([^\]]*)\])?((?:up|down|left|right|u|d|l|r)?)(?:\[([^\]]*)\])?(-*|\.*)(?:\[([^\]]*)\])?(>?)\s*(${STATE_END})\s*(?::\s*(.*))?$`, 'u')
 
 function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
   left.what = 'PlantUML state diagram'
@@ -1375,8 +1419,8 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
     // (the name before the line does not end with a dot: the dots are the line's, `A..>B` is A and B. Marks at the
     // ends of an arrow, `x->`, `->o`, are not drawn)
     const bare = l.replace(/(?<=\s)[xo](?=<?[-.])|(?<=>)[xo](?=\s)/g, '')
-    if ((m = STATE_LINK.exec(bare)) && !!m[2] !== !!m[6]) {
-      const [, from, left, line, word, , , to, label] = m
+    if ((m = STATE_LINK.exec(bare)) && !!m[2] !== !!m[9]) {
+      const [, from, left, line, s1, word, s2, , s3, , to, label] = m
       // `A <-- B` goes from B to A
       let a = st(left ? to : from, false)
       let z = st(left ? from : to, true)
@@ -1385,7 +1429,8 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
         ;[a, z] = [z, a]
         rev = true
       }
-      b.edge({ from: a, to: z, head: rev ? 'none' : 'arrow', tail: rev ? 'arrow' : 'none', line: line.includes('.') ? 'dashed' : 'solid', label: label ? pText(label) : undefined })
+      if (HIDDEN.test(s1 ?? s2 ?? s3 ?? '')) b.edge({ from: a, to: z, line: 'hidden' })
+      else b.edge({ from: a, to: z, head: rev ? 'none' : 'arrow', tail: rev ? 'arrow' : 'none', line: line.includes('.') ? 'dashed' : 'solid', label: label ? pText(label) : undefined })
       continue
     }
     // a state named alone
@@ -1417,6 +1462,8 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
 interface Exit {
   from: string
   label?: string
+  /** of the arrow that leaves here nothing but its label is drawn, `-[hidden]->` */
+  hidden?: boolean
 }
 
 /**
@@ -1477,7 +1524,7 @@ function activity({ lines: raw, nums, left }: Read) {
     pendingLabel = undefined
   }
   const link = (exits: Exit[], to: string) => {
-    for (const e of exits) b.edge({ from: e.from, to, head: 'arrow', label: e.label })
+    for (const e of exits) b.edge({ from: e.from, to, label: e.label, ...(e.hidden ? { line: 'none' } : { head: 'arrow' }) })
   }
   const cond = (s: string) => pText(s.replace(/^\((.*)\)$/, '$1'))
   /** `note …`, on one line or to `end note`; false when the line is none */
@@ -1523,9 +1570,11 @@ function activity({ lines: raw, nums, left }: Read) {
         const id = node('round', pText(m[1]))
         put(id)
         cur = [{ from: id }]
-      } else if ((m = /^-(?:\[[^\]]*\]-)?(?:>|(?=<))\s*([\s\S]*?);?$/.exec(l))) {
+      } else if ((m = /^-(?:\[([^\]]*)\]-)?(?:>|(?=<))\s*([\s\S]*?);?$/.exec(l))) {
         lost()
-        pendingLabel = pText(m[1]) || undefined
+        // (here `#red;hidden` are two lines side by side, and the red one is drawn)
+        if ((m[1] ?? '').split(';').every((x) => HIDDEN.test(x))) cur = cur.map((e) => ({ ...e, hidden: true }))
+        pendingLabel = pText(m[2]) || undefined
         labelAt = i - 1
       }
       // `if (a?) is (yes) then`, `equals (ok)`: the second brackets name the branch, and are no part of the condition
