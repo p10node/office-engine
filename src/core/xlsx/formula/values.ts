@@ -295,15 +295,58 @@ export const plain = (s: string) => {
  */
 export const latin = (s: string) => /^[ -~\u00c0-\u00d6\u00d8-\u00de\u00e0-\u00f6\u00f8-\u0131\u0134-\u013e\u0141-\u0148\u014a-\u017e\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]*$/.test(s)
 
-/** text order: plain ASCII (letters, digits, spaces) sorts as its lower case does, the rest by collation */
+/** 2 for a hyphen, 1 for an apostrophe, 0 for any other character: both in full width too, the same to the collator */
+const sign = (c: number) => (c === 0x2d || c === 0xff0d || c === 0xfe63 ? 2 : c === 0x27 || c === 0xff07 ? 1 : 0)
+const SIGNS = /[-\uff0d\ufe63'\uff07]/g
+
+const lower = (c: number) => (c >= 65 && c <= 90 ? c + 32 : c)
+/** the end of a text (-1), a space, a digit, a letter of lower case: their codes are in the order of the texts */
+const inOrder = (c: number) => (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 32 || c < 0
+
+/**
+ * Text order: plain ASCII (letters, digits, spaces) sorts as its lower case does, the rest by collation. A hyphen and an
+ * apostrophe count for nothing, as in Excel, where `co-op` is next to `coop`, except between texts that are the same
+ * without them: of these the one with a sign at the first place where the other has none is last (`4`, `4-`, `-4`, `-4-`).
+ */
 export function compareText(a: string, b: string): number {
   if (a === b) return 0
-  if (plain(a) && plain(b)) {
-    const x = a.toLowerCase()
-    const y = b.toLowerCase()
-    return x < y ? -1 : x > y ? 1 : 0
+  let place = 0
+  let which = 0
+  let other = false
+  let i = 0
+  let j = 0
+  for (;;) {
+    const c = i < a.length ? a.charCodeAt(i) : -1
+    const d = j < b.length ? b.charCodeAt(j) : -1
+    if (c === d) {
+      // (beside a character that counts for nothing either, as a soft hyphen or a mark of direction, no place is the first)
+      if (c < 0) return other && (place || which) ? collated(a, b) : place || which
+      other ||= c < 32 || c > 126
+      i++
+      j++
+      continue
+    }
+    const p = sign(c)
+    const q = sign(d)
+    if (p && q) which ||= p - q
+    else if (p || q) place ||= p - q
+    else {
+      const x = lower(c)
+      const y = lower(d)
+      if (x !== y) return inOrder(x) && inOrder(y) ? x - y : collated(a, b)
+    }
+    // (past a sign only one of them has, that one goes on alone)
+    if (p || !q) i++
+    if (q || !p) j++
   }
-  return collator.compare(a, b)
+}
+
+/** the order of `compareText` by collation alone */
+function collated(a: string, b: string): number {
+  if (a.search(SIGNS) < 0 && b.search(SIGNS) < 0) return collator.compare(a, b)
+  const by = (sign: string) => collator.compare(a.replace(SIGNS, sign), b.replace(SIGNS, sign))
+  // (U+FFFF is behind every character; of the two signs the collator has the hyphen first)
+  return by('') || by('\uffff') || collator.compare(b, a)
 }
 
 const rank = (v: number | string | boolean) => (typeof v === 'number' ? 0 : typeof v === 'string' ? 1 : 2)
