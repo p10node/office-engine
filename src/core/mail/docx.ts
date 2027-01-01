@@ -256,16 +256,18 @@ function textBody(text: string): ImportPara[] {
 
 function bodyParas(body: MailBody[], attachments: MailAttachment[], ctx: Ctx): { paras: ImportPara[]; remote: number } {
   const paras: ImportPara[] = []
+  // (one at a time: a message may have more lines than a call takes arguments)
+  const add = (more: ImportPara[]) => more.forEach((p) => paras.push(p))
   let remote = 0
   for (const b of body) {
     if ('html' in b) {
       const h = htmlBody(b.html, attachments, ctx)
-      paras.push(...h.paras)
+      add(h.paras)
       remote += h.remote
     } else if ('rtf' in b) {
       // (an RTF body other than the document's own: its plain text)
-      if (b.text) paras.push(...textBody(b.text))
-    } else paras.push(...textBody(b.text))
+      if (b.text) add(textBody(b.text))
+    } else add(textBody(b.text))
   }
   return { paras, remote }
 }
@@ -303,7 +305,11 @@ function messageParas(msg: MailMessage, ctx: Ctx, depth: number): ImportPara[] {
   // the body first: the pictures it shows are not listed as attachments
   const body = bodyParas(msg.body, msg.attachments, ctx)
   const out = [...headParas(msg, ctx, depth, body.remote), ...body.paras]
-  for (const a of msg.attachments) if (a.message) out.push({ runs: [], after: 12 }, ...messageParas(a.message, ctx, depth + 1))
+  for (const a of msg.attachments) {
+    if (!a.message) continue
+    out.push({ runs: [], after: 12 })
+    for (const p of messageParas(a.message, ctx, depth + 1)) out.push(p)
+  }
   return out
 }
 
