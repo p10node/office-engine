@@ -76,6 +76,25 @@ test('saved values that do not say how many they are (`c:ptCount` is optional) a
   expect((await model(far)).groups[0].series[0].values.length).toBeLessThanOrEqual(100_000)
 })
 
+test("a pie's label with the share: its number format is that of the share, the value has its cell's", async () => {
+  const label = async (inside: string, format = 'General') => {
+    const cells = `<c:numRef><c:f>S!B1:B2</c:f><c:numCache><c:formatCode>${format}</c:formatCode>${pts([10, 29.5])}</c:numCache></c:numRef>`
+    const svg = await draw(chart(`<c:pieChart>${ser(0, 'S', [1, 1], { before: `<c:dLbls>${inside}</c:dLbls>` }).replace(/<c:val>.*<\/c:val>/, `<c:val>${cells}</c:val>`)}</c:pieChart>`))
+    // (a line for each part, of the first slice first)
+    return texts(svg).slice(0, inside.split('<c:show').length - 1).map((t) => t.text).join(' ')
+  }
+  const code = (f: string, linked = 0) => `<c:numFmt formatCode="${f}" sourceLinked="${linked}"/>`
+  const [value, share] = ['<c:showVal val="1"/>', '<c:showPercent val="1"/>']
+  expect(await label(code('0.0%') + value + share)).toBe('10 25.3%')
+  expect(await label(code('0.0%') + value + share, '0.00')).toBe('10.00 25.3%')
+  expect(await label(code('0.0') + share)).toBe('0.3')
+  expect(await label(code('#,##0') + value + share)).toBe('10 0')
+  // one that says nothing, or is the cells' own
+  for (const f of ['', code('General'), code('0.0', 1)]) expect(await label(f + value + share)).toBe('10 25%')
+  // without the share it is the value's
+  expect(await label(code('0.0') + value)).toBe('10.0')
+})
+
 describe('axes and their labels', () => {
   const profit = ser(0, 'Profit', [20, -30, 15])
   const catAx = (pos: string, v = 'nextTo') => axis('catAx', 1, 2, pos, `<c:tickLblPos val="${v}"/>`)

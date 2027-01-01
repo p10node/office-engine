@@ -42,9 +42,10 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
   // (a label is drawn for an empty cell only where the chart shows it as zero)
   const v = s.values[k] ?? (m.blanks === 'zero' ? 0 : null)
   const share = facts.share
-  const percent = () => (share === undefined ? '' : fmt(share, l.format?.includes('%') ? l.format : '0%', m.date1904))
+  // (the format of a label that shows the share is the share's; the value beside it has that of its cell)
+  const percent = () => (share === undefined ? '' : fmt(share, l.format && l.format !== 'General' ? l.format : '0%', m.date1904))
   // (in the unit of its axis, as the axis' own numbers are)
-  const value = () => (v === null || v === undefined ? '' : fmt(s.units ? v / s.units : v, l.format ?? s.format, m.date1904))
+  const value = () => (v === null || v === undefined ? '' : fmt(s.units ? v / s.units : v, (l.percent ? undefined : l.format) ?? s.format, m.date1904))
   const fields: Record<string, () => string | undefined> = dict({
     VALUE: value,
     YVALUE: value,
