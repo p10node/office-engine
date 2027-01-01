@@ -467,7 +467,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     if (!was || queued.has(b)) return
     const at = d < 0 ? st.blocks.lastIndexOf(b, i) : st.blocks.indexOf(b, i)
     const now = spaceIn(at)
-    if (now.above !== was.above || now.below !== was.below) enqueue(b, at, true)
+    if (now.above !== was.above || now.below !== was.below || now.prior !== was.prior) enqueue(b, at, true)
     }
   // (a paragraph with borders, when one beside it has come into its box or left it: its lines above and below are others)
   for (let i = 0; i < Math.min(st.frontier, total); i++) {
@@ -975,7 +975,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const read = b.t === 'tbl' && !st.dirty.has(b) ? unreadRow.get(i) : undefined
     const l = b.t === 'tbl' && w === undefined && (st.dirty.has(b) || read !== undefined) ? st.lines.get(b) : undefined
     const was = l && tables.get(l)
-    if (!was || was.width !== at.width || was.fonts !== fonts.gen) return undefined
+    // (the first cell has another space above it where what is before the table has changed)
+    if (!was || was.width !== at.width || was.fonts !== fonts.gen || was.prior !== spaceIn(i).prior) return undefined
     const now = b as Table
     const rows = changedRows(was.table, read === undefined ? now : { ...now, rows: now.rows.map((r, k) => (k === read ? { ...r } : r)) })
     return rows && { rows, lines: l!, height: was.height }
@@ -1114,7 +1115,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         else st.framed.delete(q.b)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
-        if (res[k].l && q.b.t === 'tbl' && q.w === undefined) tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
+        if (res[k].l && q.b.t === 'tbl' && q.w === undefined) tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h, prior: spaces[k].prior })
         st.dirty.delete(q.b)
       })
       if (tailEnd > st.frontier) st.frontier = tailEnd

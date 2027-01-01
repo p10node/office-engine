@@ -155,6 +155,8 @@ export interface MeasuredTable {
   /** which fonts had arrived */
   fonts: number
   height: number
+  /** the style of the paragraph before it (see `Space`) */
+  prior?: string
 }
 
 /**

@@ -663,6 +663,7 @@ export class StyleSheet {
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
       ...(marks.length ? { marks: marks.join(' ') } : {}),
+      ...(this.defaultPara ? { plain: this.defaultPara } : {}),
     }
   }
 

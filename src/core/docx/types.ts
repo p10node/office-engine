@@ -909,6 +909,8 @@ export interface TableLook {
   gap?: number
   /** the marks (see marks.ts) its style says something of, on or off, for the text of some part of it, when it does */
   marks?: string
+  /** the document's default paragraph style, which its rows end with (see `Edges` of spacing.ts) */
+  plain?: string
 }
 
 /** what a cell says itself (w:tcPr), over its table's look */

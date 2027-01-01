@@ -14,7 +14,7 @@ import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
-import { beside, spaceOf } from '../spacing'
+import { beside, edgeStyle, spaceOf } from '../spacing'
 import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTableFloat, stacked, takenDown, underText } from './place'
 import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
@@ -1363,7 +1363,11 @@ class Flow {
       // (laid out again per page while the work stays bounded: past it, the layout of the page before serves)
       const last = [...byW.values()].pop()
       tb = last && paged && !this.spend(tableChars(t)) ? last : undefined
-      if (!tb) byW.set(key, (tb = await tableBox(this.env, t, w, this.fields(this.page, this.curSec()))))
+      if (!tb) {
+        const at = this.bodyAt.get(t)
+        const prior = at === undefined ? undefined : edgeStyle(beside(this.input.blocks, at, -1), -1)
+        byW.set(key, (tb = await tableBox(this.env, t, w, this.fields(this.page, this.curSec()), 1, prior)))
+      }
     }
     return tb
   }

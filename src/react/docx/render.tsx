@@ -12,7 +12,7 @@ import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
-import { beside, spaceOf } from '../../core/docx/spacing'
+import { beside, cellEdges, edgeStyle, spaceOf, type Edges } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
 import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
 import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
@@ -378,12 +378,15 @@ const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontS
 export interface Space {
   above?: number
   below?: number
+  /** of a table: the style of the paragraph before it (see `Edges`) */
+  prior?: string
 }
 
-/** The space around `b` between its neighbours, as `spaceOf` says it (`cell`: they are those of a table cell). */
-export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, cell?: boolean): Space {
+/** The space around `b` between its neighbours, as `spaceOf` says it (`edge`: they are those of a table cell, with this before and after it). */
+export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, edge?: Edges): Space {
+  if (b?.t === 'tbl') return { prior: prev ? edgeStyle(prev, -1) : edge?.before }
   if (b?.t !== 'p') return {}
-  const { before, after } = spaceOf(b, prev, next, add, cell)
+  const { before, after } = spaceOf(b, prev, next, add, !!edge, edge)
   return { above: before, below: after }
 }
 
@@ -1413,7 +1416,7 @@ function crossed(c: TableCell): string | undefined {
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
-function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
+function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, floated, prior }: { t: Table; ctx: RenderCtx; prior?: string; pa?: string; from?: number; to?: number; head?: number; floated?: boolean } & RowParts) {
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
   const { fit } = t
@@ -1473,6 +1476,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     const textWidth = textWidthOf(c)
     const found = units?.[ri]?.cells[ci]
     const places = listPlaces(blocks)
+    const edge = cellEdges(t, ri, ci, prior)
     const out: ReactNode[] = []
     for (let i = start?.b ?? 0; i < blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
       const b = blocks[i]
@@ -1500,7 +1504,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           // (turned text: its floats stay in the line)
           ctx={{ ...ctx, cell: true, cellWidth: textWidth, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
+          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, edge)}
           frame={frameOf(blocks, i)}
           gone={gone(blocks, i)}
           place={placeOf(places, b)}
@@ -1685,9 +1689,9 @@ interface RowParts {
 }
 
 /** a table in a page that reflows: in a box that scrolls where it cannot be narrower; a floating one as a float */
-function FlowTable({ t, ctx }: { t: Table; ctx: RenderCtx }) {
+function FlowTable({ t, ctx, prior }: { t: Table; ctx: RenderCtx; prior?: string }) {
   const flow = ctx.flow!
-  const table = <TableView t={t} ctx={ctx} floated={!!t.fl} />
+  const table = <TableView t={t} ctx={ctx} prior={prior} floated={!!t.fl} />
   const out = !t.align && (t.indL ?? 0) < 0 ? t.indL! : 0
   if (!t.fl)
     return (
@@ -1710,6 +1714,7 @@ export interface BlockViewProps extends RowParts {
   pa?: string
   above?: number
   below?: number
+  prior?: string
   /** how it stands in the box of its borders (see `frameOf`) */
   frame?: string
   nested?: boolean
@@ -1744,7 +1749,7 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
 const holdsFloats = (t: Table): boolean =>
   t.rows.some((r) => r.cells.some((c) => c.blocks.some((b) => (b.t === 'tbl' ? holdsFloats(b) : b.t === 'p' && b.runs.some(takesNoRoom)))))
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, prior, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
@@ -1754,14 +1759,14 @@ export const BlockView = memo(function BlockView({ block, ctx, pa, above, below,
       return boxes.length ? <ParaByBoxes {...props} boxes={boxes} /> : <ParaView {...props} />
     }
     case 'tbl': {
-      if (ctx.flow) return <FlowTable t={block} ctx={ctx} />
+      if (ctx.flow) return <FlowTable t={block} ctx={ctx} prior={prior} />
       // a floating one takes no height, and stands where its page puts it
       const at = stand?.split(',').map(Number)
       // (over the text beside it; not one that holds floats, which are over and under those of the page: see `levelOf`)
       const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: holdsFloats(block) ? undefined : 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
       return (
         <div className={goneBlock(block) ? 'de-gone' : at ? 'de-float-tbl' : undefined} style={style} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
-          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
+          <TableView t={block} ctx={ctx} prior={prior} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />
         </div>
       )
     }
