@@ -263,6 +263,13 @@ test('header rows higher than half a page are not repeated, on screen as in the 
   for (const n of [20, 40, 52]) await asPdf(tbl(1, row([lines(n, 'h')], '<w:tblHeader/>'), row([lines(100)])) + p('After'))
 })
 
+test('nor do they stand alone at the foot of a page; one higher than a page is cut (#1936)', async () => {
+  const v = await asPdf(paras(20) + tbl(2, row([lines(32, 'h'), p('H2')], '<w:tblHeader/>'), row([lines(4, 'a'), p('b')]), row([lines(4, 'c'), p('d')])) + p('After'))
+  expect((await shown(v)).map((page) => [page.includes('p20'), page.includes('h1'), page.includes('a1')])).toEqual([[true, false, false], [false, true, true]])
+  const long = await asPdf(paras(20) + tbl(1, row([lines(70, 'h')], '<w:tblHeader/>'), row([lines(4, 'a')])) + p('After'))
+  expect((await shown(long)).map((page) => [page.includes('h1'), page.includes('h70'), page.includes('a1')])).toEqual([[false, false, false], [true, false, false], [false, true, true]])
+})
+
 /** the line the caret (the moving end of the selection) is in, its column, and the page */
 const spot = (v: Viewer) =>
   v.page.evaluate(() => {

@@ -77,6 +77,30 @@ describe('a row cut by a page end', () => {
     expect(pages([row([8]), row([2])], 30, 1)).toEqual(['', '0-2'])
   })
 
+  test('header rows too high to be repeated do not stand alone at the foot of a page either, nor part there (#1936)', () => {
+    // (lower than half a page they are repeated, and did not before)
+    expect(pages([row([4]), row([2]), row([2])], 50, 1)).toEqual(['', '0-3'])
+    for (const h of [5, 6]) expect(pages([row([h]), row([2]), row([2])], 40, 1)).toEqual(['', '0-3'])
+    expect(pages([row([5]), row([1]), row([2])], 40, 1)).toEqual(['0-2', '2-3'])
+    // all three fit, and two of three
+    for (const before of [40, 60]) expect(pages([row([2]), row([3]), row([1]), row([2])], before, 3)).toEqual(['', '0-4'])
+    // (rows below them that take no place stand with them)
+    expect(pages([row([6]), row([0]), row([0]), row([2])], 40, 1)).toEqual(['', '0-4'])
+  })
+
+  test('header rows that fill a page stand on it alone, and no line of the next row makes it higher; one higher than a page is cut (#1936)', () => {
+    expect(pages([row([10]), row([2]), row([2])], 30, 1)).toEqual(['', '0-1', '1-3'])
+    expect(pages([row([9]), row([2]), row([2])], 0, 1)).toEqual(['0-2:1', '1+10-3'])
+    expect(pages([row([25]), row([2]), row([2])], 30, 1)).toEqual(['', '0-1:10', '0+100-1:20', '0+200-3'])
+    expect(pages([row([3]), row([25]), row([2])], 30, 2)).toEqual(['', '0-1', '1-2:10', '1+100-2:20', '1+200-3'])
+  })
+
+  test('rows that take no place at the top of a table begin no page of their own (#1936)', () => {
+    // hidden header rows, and a first row they stand above: it begins where the text above ends, or is cut there
+    expect(pages([row([0]), row([25]), row([2])], 30, 2)).toEqual(['', '0-2:10', '1+100-2:20', '1+200-3'])
+    expect(pages([row([0]), row([0]), row([8]), row([2])], 60, 1)).toEqual(['0-3:4', '2+40-4'])
+  })
+
   test('a height asked for that is higher than a page goes on over as many as it takes', () => {
     expect(pages([row([1], { want: 250, h: 250 })])).toEqual(['0-1:0', '0+100-1:0', '0+200-1'])
   })
