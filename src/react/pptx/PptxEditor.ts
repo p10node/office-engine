@@ -1,6 +1,7 @@
 import { cssFont } from '../../core/fonts'
 import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
+import { fontParts, inOneFont } from '../../core/pptx/scripts'
 import type { TextSize } from '../../core/pptx/fit'
 import { acrossOf } from '../../core/pptx/direction'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
@@ -193,7 +194,7 @@ function oneGrad(g: Gradient | undefined): Gradient | undefined {
   return g
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, fontEa: r.fontEa, fontCs: r.fontCs, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -550,7 +551,7 @@ function clipped(paras: EPara[], words: boolean, before: EPara[]): ClipPara[] {
   return paras.map((p) => {
     const list = words ? 'none' : bulletOf(p)
     const numbered = number(p, list)
-    return { runs: p.runs.map((r) => copiedRun(p, r)), lvl: lvlOf(p), algn: p.algn, ...(list !== 'none' ? { list } : {}), ...numbered }
+    return { runs: p.runs.flatMap((r) => copiedRuns(p, r)), lvl: lvlOf(p), algn: p.algn, ...(list !== 'none' ? { list } : {}), ...numbered }
   })
 }
 
@@ -563,11 +564,18 @@ function copiedMark(p: EPara): ClipPara['mark'] {
 
 const fileSize = (size: number) => Math.round(size * 100) / 100
 
+/** a run as it is copied: in parts where its characters are in the fonts of several scripts, as a text has one font there */
+function copiedRuns(p: EPara, r: RRun): ClipRun[] {
+  const parts = r.text && fontParts(r.text, drawnStyle(p, r))
+  return parts ? parts.map(({ from, to }) => copiedRun(p, { ...r, text: r.text!.slice(from, to) })) : [copiedRun(p, r)]
+}
+
 /** a run with what it has of its own: where it looks unlike text of its paragraph that says nothing */
 function copiedRun(p: EPara, r: RRun): ClipRun {
-  const s = drawnStyle(p, r)
+  const s = inOneFont({ ...drawnStyle(p, r), text: r.text ?? '' })
   const own = (r.d ?? {}) as PRunSet
-  const plain = drawn(p).base.plain
+  const look = drawn(p).base.plain
+  const plain = look && inOneFont({ ...look, text: s.text })
   const href = r.lk?.startsWith('url:') ? r.lk.slice(4) : undefined
   const set: PRunSet = {}
   for (const k of ['b', 'i', 'u', 'strike'] as const) if (!!s[k] !== !!plain?.[k]) set[k] = !!s[k]
@@ -577,7 +585,7 @@ function copiedRun(p: EPara, r: RRun): ClipRun {
   if (s.baseline) set.baseline = s.baseline
   // (a link's colour and underline are its deck's)
   if (href) (delete set.color, delete set.u)
-  let text = r.text ?? ''
+  let { text } = s
   // (other programs have not the symbol font's characters: those drawn, with their look)
   if (s.sym) {
     text = symbolShown(s.symText ? symbolTyped(text, s.sym) : text, s.sym)
@@ -600,6 +608,9 @@ export function copyShown(body: TextBody, from: TextPoint, to: TextPoint): { pla
   const words = from.para === to.para && !(!from.o && to.o === plen(all[to.para].runs))
   return { plain: plainOf(paras), paras: clipped(paras, words, all.slice(0, from.para)) }
 }
+
+/** the font `name` for the text of every script, as it is written (`applyPRunSet`) */
+const everyScript = (name: string) => ({ font: cssFont(name), fontEa: undefined, fontCs: undefined })
 
 /** an edit of a text on its way to the presentation */
 interface Write {
@@ -1172,7 +1183,7 @@ export class PptxEditor implements RichHost<EPara> {
       ...(set.u !== undefined || set.link ? { u: !!set.link || set.u, uStyle: undefined } : {}),
       ...(set.sz ? { sz: set.sz } : {}),
       ...(set.color ? { color: set.color, grad: undefined, hollow: undefined } : {}),
-      ...(set.font ? { font: cssFont(set.font) } : {}),
+      ...(set.font ? everyScript(set.font) : {}),
       ...(set.hl ? { hl: set.hl } : {}),
       ...(set.baseline ? { baseline: set.baseline } : {}),
     }
@@ -1541,7 +1552,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.format({ color: c ?? undefined, grad: undefined, hollow: undefined }, { color: c })
   }
   setFont(name: string) {
-    this.format({ font: cssFont(name) }, { font: name })
+    this.format(everyScript(name), { font: name })
   }
 
   /**

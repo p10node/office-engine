@@ -23,6 +23,7 @@ import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
 import { acrossOf, flowOf, spacedAbove, STACKED_GAP, uprightBox } from './direction'
+import { fontParts, inOneFont } from './scripts'
 import { firstIndent, firstLead, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
@@ -665,9 +666,11 @@ class SlideDrawer {
 
   private async para(p: TextBody['paras'][number], i: number): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
-    const style = (r: Omit<TRun, 'text'>): RunStyle => ({
-      // (a symbol font after the text's own: for the pictures that have no Unicode character)
-      font: r.sym ? `${r.font ?? font}, "${r.sym}"` : (r.font ?? font),
+    // (a symbol font after the text's own: for the pictures that have no Unicode character)
+    const family = (own: string | undefined, { sym }: TRun) => (sym ? `${own ?? font}, "${sym}"` : (own ?? font))
+    const style = (r: TRun): RunStyle => ({
+      font: family(r.font, r),
+      ...(r.fontEa || r.fontCs ? { parts: (text: string) => fontParts(text, r)?.map((p) => (p.font ? { ...p, font: family(p.font, r) } : p)) } : {}),
       size: r.sz * PT,
       ...(r.b ? { bold: true } : {}),
       ...(r.i ? { italic: true } : {}),
@@ -688,7 +691,7 @@ class SlideDrawer {
       ...(parseColor(r.hl) ? { highlight: parseColor(r.hl)! } : {}),
     })
     const runs: ParaSpec['runs'] = []
-    for (const r of p.runs) {
+    for (const r of p.runs.map(inOneFont)) {
       const st = style(r)
       const set = (text: string, style: RunStyle) => {
         if (!r.smallCaps) return void runs.push({ text, style, ...(r.br ? { br: true } : {}) })

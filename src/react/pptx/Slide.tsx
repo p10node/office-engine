@@ -6,6 +6,7 @@ import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted, solidTable } from '../../core/pptx/shadow'
 import { flowOf, spacedAbove, STACKED_GAP, uprightBox } from '../../core/pptx/direction'
+import { fontParts, inOneFont } from '../../core/pptx/scripts'
 import { firstIndent, frameOfText, largest, lineShift, markPlace, NO_SHIFT, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
@@ -157,6 +158,12 @@ const struckApart = (r: TRun) => !!(r.strike && r.u && (r.uColor || (r.uStyle &&
  */
 const edged = (r: TRun) => !!r.line?.grad && !!r.text && !r.math && !(r.u && r.uColor) && !(r.hollow && (r.u || r.strike))
 
+/**
+ * The font list of a run, or of a part of it: with a symbol font after the text's own, for the pictures that have no
+ * Unicode character (in the editor and in a picture of the slide alike)
+ */
+const familyOf = (font: string | undefined, sym: string | undefined) => (sym ? `${font ?? 'Calibri'}, "${sym}"` : font)
+
 function runStyle(r: TRun, edge?: boolean): CSSProperties {
   const s: CSSProperties = { fontSize: `${r.baseline ? r.sz * 0.65 : r.sz}pt` }
   if (r.b) s.fontWeight = 700
@@ -173,9 +180,8 @@ function runStyle(r: TRun, edge?: boolean): CSSProperties {
   if (r.color) s.color = cssColor(r.color)
   // (a symbol font's sign is drawn in the color of its text, not as the colored picture of an emoji font)
   if (r.sym) s.fontVariantEmoji = 'text'
-  // (a symbol font after the text's own, for the pictures that have no Unicode character; in the editor and in a
-  // picture of the slide alike)
-  if (r.font || r.sym) s.fontFamily = [r.font ?? (r.sym && 'Calibri'), r.sym && `"${r.sym}"`].filter(Boolean).join(', ')
+  const font = familyOf(r.font, r.sym)
+  if (font) s.fontFamily = font
   if (r.baseline) s.verticalAlign = r.baseline > 0 ? 'super' : 'sub'
   if (r.caps) s.textTransform = 'uppercase'
   const hl = cssColor(r.hl)
@@ -213,8 +219,14 @@ export interface TextEdit {
 /** what a run draws: its equation typeset (`alone` in its paragraph: on a line of its own), else its text */
 function runContent(r: TRun, tabbed: boolean, alone: boolean, edge?: string): ReactNode {
   if (r.math) return mathEl(alone && r.math.a?.displaystyle ? { ...r.math, a: { ...r.math.a, display: 'block' } } : r.math)
-  const text = r.sym ? symbolShown(r.symText ? symbolTyped(r.text, r.sym) : r.text, r.sym) : r.text
-  const out = tabbed ? tabPieces(text) : text
+  const said = r.sym ? symbolShown(r.symText ? symbolTyped(r.text, r.sym) : r.text, r.sym) : r.text
+  const pieces = (t: string) => (tabbed ? tabPieces(t) : t)
+  // (characters of another script in their font. They make no line higher, as in the PDF: it goes by the run's font)
+  const out =
+    fontParts(r.text, r)?.map(({ from, to, font }) => {
+      const part = pieces(said.slice(from, to))
+      return <Fragment key={from}>{font ? <span style={{ fontFamily: familyOf(font, r.sym), lineHeight: 0 }}>{part}</span> : part}</Fragment>
+    }) ?? pieces(said)
   const drawn = struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
   return edge ? <EdgeInk run={r} id={edge}>{drawn}</EdgeInk> : drawn
 }
@@ -492,9 +504,9 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         // of another font than the line's stands on its baseline and makes it higher
         const least = p.runs.reduce<TRun | undefined>((m, x) => ((x.br || x.text || x.fld) && !x.baseline && !(m && m.sz <= x.sz) ? x : m), undefined)
         ps.fontSize = `${least?.sz ?? p.endSz}pt`
-        if (least) ps.fontFamily = runStyle(least).fontFamily
+        if (least) ps.fontFamily = runStyle(inOneFont(least)).fontFamily
         let o = 0
-        const nodes: ReactNode[] = p.runs.map((r, k) => {
+        const nodes: ReactNode[] = p.runs.map(inOneFont).map((r, k) => {
           const at = o
           const edge = !edit && !cast && edged(r) ? `te${id}-${i}-${k}` : undefined
           // (a run with nothing in it makes no line higher, whatever its size)
