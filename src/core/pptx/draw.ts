@@ -681,6 +681,7 @@ class SlideDrawer {
       ...(r.u && r.uStyle ? ((x) => ({ ...(x.style === 'solid' ? {} : { underlineStyle: x.style }), ...(x.heavy ? { underlineHeavy: true } : {}) }))(underlineOf(r.uStyle)) : {}),
       ...(r.spc ? { spacing: r.spc * PT } : {}),
       ...(r.strike ? { strike: true } : {}),
+      ...(r.dstrike ? { strikeDouble: true } : {}),
       ...(r.baseline ? { baseline: r.baseline } : {}),
       ...(r.caps ? { caps: true } : {}),
       ...(openHref(r.href) ? { href: openHref(r.href)! } : {}),
@@ -745,7 +746,7 @@ class SlideDrawer {
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
       after: p.spcAft,
-      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
+      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.dstrike ? { strikeDouble: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
     }
   }

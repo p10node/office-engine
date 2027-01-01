@@ -126,6 +126,32 @@ test('the number of a bold, slanted, struck-through item is drawn so, also as so
   expect(v.errors).toEqual([])
 })
 
+test('the mark of an item struck through by two lines has two, while it is edited too', async () => {
+  const v = await open(box(10, 20, 60, NUM, { r: ' strike="dblStrike"' }) + box(11, 340, 60, NUM, { r: ' strike="sngStrike"' }))
+  /** the second line of each mark, drawn as a shadow: how far below the first it is, and how thick that one is */
+  const second = (marks: string, before?: string) =>
+    v.page.evaluate(
+      ([marks, before]) =>
+        [...document.querySelectorAll(marks!)].map((e) => {
+          const s = getComputedStyle(e, before)
+          const by = / 0px ([\d.]+)px 0px 0px$/.exec(s.boxShadow)
+          return by && Number(by[1]) > parseFloat(s.borderBlockEndWidth) && parseFloat(s.borderBlockEndWidth) >= 1
+        }),
+      [marks, before],
+    )
+  expect(await second('.de-slide-frame [data-top="10"] .de-bul')).toEqual([true, true, true])
+  expect(await second('.de-slide-frame [data-top="11"] .de-bul')).toEqual([null, null, null])
+  for (const [id, want] of [[10, true], [11, null]] as const) {
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('one').click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    expect(await second('.de-txt-edit [data-bul]', '::before')).toEqual([want, want, want])
+    await v.page.keyboard.press('Escape')
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+  }
+  expect(v.errors).toEqual([])
+})
+
 /** on the page: where the mark of each item of shape `id` begins, where its text begins and ends, and its middle and 3/4 of its height */
 const places = (v: Viewer, id: number) =>
   v.page.evaluate((id) => {

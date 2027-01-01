@@ -480,8 +480,10 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: a Visio drawing whose text has a double line through it is converted with both lines, where it had one
+ *   (each copy converts the upload itself)
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

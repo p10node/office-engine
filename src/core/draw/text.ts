@@ -31,6 +31,8 @@ export interface RunStyle {
   /** the size the line's height goes by, when the run is drawn smaller than it (a small capital) */
   lineSize?: number
   strike?: boolean
+  /** `strike` is two lines */
+  strikeDouble?: boolean
   /** raised (positive) or lowered, in percent of the size: drawn smaller, as superscript or subscript */
   baseline?: number
   highlight?: Rgba
@@ -464,7 +466,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         const h = Math.min(pictureH, pictureW / picture.ratio)
         items.push({ t: 'image', image: picture.image, x: markX, y: baseline - (pictureH + h) / 2, w: pictureW, h })
       } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, markX, baseline)
-      if (li === 0 && struck && bullet) items.push({ t: 'path', d: rectPath(rtl ? width - along - bulletW : along, baseline - bullet.size * 0.3, bulletW, Math.max(0.5, bullet.size / 15)), fill: { t: 'color', color: p.bullet!.style.color } })
+      if (li === 0 && struck && bullet) items.push(...strike(p.bullet!.style, rtl ? width - along - bulletW : along, baseline, bulletW, bullet.size))
       let parts: [Measured, number, number][] = []
       forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
       let trail = new Set<[Measured, number, number]>()
@@ -779,10 +781,16 @@ function decorate(items: DrawItem[], mark: number, r: Measured, startX: number, 
     const thick = Math.max(0.5, r.size / 15)
     if (st.gradient || (st.outline && st.outlineGradient)) paintOver(items, mark, st, { x: startX, y: top, w, h })
     if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
-    if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
+    if (st.strike) items.push(...strike(st, startX, y, w, r.size))
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
     else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
+}
+
+/** the line through text of `size` px on the baseline `y`, `w` long from `x`; two lines stand as far above and below its place */
+function strike(st: RunStyle, x: number, y: number, w: number, size: number): DrawItem[] {
+  const thick = Math.max(0.5, size / 15)
+  return (st.strikeDouble ? [-thick, thick] : [0]).map((by) => ({ t: 'path', d: rectPath(x, y - size * 0.3 + by, w, thick), fill: { t: 'color', color: st.color } }))
 }
 
 /** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */

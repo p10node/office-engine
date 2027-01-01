@@ -149,7 +149,7 @@ function useTileSize(client: DocumentClient, fill: Fill | undefined, enabled: bo
 }
 
 /** an underline that CSS cannot put on the same element as a line through: the line through goes inside */
-const struckApart = (r: TRun) => !!(r.strike && r.u && (r.uColor || (r.uStyle && underlineOf(r.uStyle).style !== 'solid')))
+const struckApart = (r: TRun) => !!(r.strike && r.u && (r.dstrike || r.uColor || (r.uStyle && underlineOf(r.uStyle).style !== 'solid')))
 
 /**
  * Text whose outline is a gradient, which no CSS says: a filter draws it (`EdgeInk`), from the letters painted red in it
@@ -168,6 +168,7 @@ function runStyle(r: TRun, edge?: boolean): CSSProperties {
     if (style !== 'solid') s.textDecorationStyle = style
     if (heavy) s.textDecorationThickness = '0.12em'
   }
+  if (r.dstrike && !r.u) s.textDecorationStyle = 'double'
   if (r.spc) s.letterSpacing = `${r.spc}pt`
   if (r.smallCaps) s.fontVariantCaps = 'small-caps'
   if (r.color) s.color = cssColor(r.color)
@@ -215,7 +216,7 @@ function runContent(r: TRun, tabbed: boolean, alone: boolean, edge?: string): Re
   if (r.math) return mathEl(alone && r.math.a?.displaystyle ? { ...r.math, a: { ...r.math.a, display: 'block' } } : r.math)
   const text = r.sym ? symbolShown(r.symText ? symbolTyped(r.text, r.sym) : r.text, r.sym) : r.text
   const out = tabbed ? tabPieces(text) : text
-  const drawn = struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
+  const drawn = struckApart(r) ? <span style={{ textDecoration: r.dstrike ? 'line-through double' : 'line-through' }}>{out}</span> : out
   return edge ? <EdgeInk run={r} id={edge}>{drawn}</EdgeInk> : drawn
 }
 
@@ -369,6 +370,9 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
   return url ? <img src={url} data-oe-mark="" alt={text} style={{ display: 'inline-block', verticalAlign: 'baseline', height: '0.7em', maxWidth: '2.1em', objectFit: 'contain' }} /> : null
 }
 
+/** how thick the line through a list's mark is */
+const EDGE = 'calc(0.07em + 0.5px)'
+
 /** the look of a list's mark: `room` wide at least */
 const bulletStyle = (b: Bullet, room: number): CSSProperties => ({
   minInlineSize: room || undefined,
@@ -379,8 +383,9 @@ const bulletStyle = (b: Bullet, room: number): CSSProperties => ({
   ...(b.i ? { fontStyle: 'italic' } : {}),
   ...(b.spc ? { letterSpacing: `${b.spc}pt` } : {}),
   // (the box of a mark has no height, see `.de-bul`: its edge is where a line through the text goes, and reaches the text.
-  // As thick as that line, whose thickness a browser rounds and an edge's it cuts)
-  ...(b.strike && !b.img ? { borderBlockEnd: 'calc(0.07em + 0.5px) solid' } : {}),
+  // As thick as that line, whose thickness a browser rounds and an edge's it cuts.
+  // The second of two lines is a pixel below the first, as in the text)
+  ...(b.strike && !b.img ? { borderBlockEnd: `${EDGE} solid`, ...(b.dstrike ? { boxShadow: `0 calc(${EDGE} + 1px)` } : {}) } : {}),
   ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}),
 })
 
@@ -396,7 +401,7 @@ function EditPara({ bullet, room = 0, client, live = false, style, ...rest }: { 
   const vars: Record<string, string | number | undefined> = {}
   if (bullet) {
     const look = bulletStyle(bullet, room)
-    Object.assign(vars, { '--bul-w': room ? `${room}px` : undefined, '--bul-b': look.fontWeight, '--bul-i': look.fontStyle, '--bul-spc': look.letterSpacing, '--bul-line': look.borderBlockEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
+    Object.assign(vars, { '--bul-w': room ? `${room}px` : undefined, '--bul-b': look.fontWeight, '--bul-i': look.fontStyle, '--bul-spc': look.letterSpacing, '--bul-line': look.borderBlockEnd, '--bul-line2': look.boxShadow, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)

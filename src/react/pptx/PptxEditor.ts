@@ -193,7 +193,7 @@ function oneGrad(g: Gradient | undefined): Gradient | undefined {
   return g
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, dstrike: r.dstrike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -323,7 +323,7 @@ export function toTPara(p: EPara, num?: string): TPara {
   if (num !== undefined && bullet) bullet = { ...bullet, text: num }
   // (bold, slanted or struck through as its text is now; one before a line break looks as that does, which the slide says)
   const lead = p.runs.find((r) => r.t === 'fld' || r.text)
-  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
+  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, dstrike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
   const shift = (lvl - (base.lvl ?? 0)) * 48
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   // (a list switched off: all lines start at the level's place, see `applyPPr`)
@@ -1168,7 +1168,7 @@ export class PptxEditor implements RichHost<EPara> {
       ...look,
       ...(set.b !== undefined ? { b: set.b } : {}),
       ...(set.i !== undefined ? { i: set.i } : {}),
-      ...(set.strike !== undefined ? { strike: set.strike } : {}),
+      ...(set.strike !== undefined ? { strike: set.strike, dstrike: undefined } : {}),
       ...(set.u !== undefined || set.link ? { u: !!set.link || set.u, uStyle: undefined } : {}),
       ...(set.sz ? { sz: set.sz } : {}),
       ...(set.color ? { color: set.color, grad: undefined, hollow: undefined } : {}),
@@ -1514,8 +1514,9 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   format(s: Partial<RunStyle>, d: PRunSet) {
-    // (underline switched on here is a single line: the kind the file had is not the one written)
+    // (underline and strikethrough switched on here are a single line: the kind the file had is not the one written)
     if (d.u !== undefined) s = { ...s, uStyle: undefined }
+    if (d.strike !== undefined) s = { ...s, dstrike: undefined }
     this.restyle(() => ({ s, d }))
   }
 

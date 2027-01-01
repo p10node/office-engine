@@ -244,6 +244,8 @@ interface RunProps {
   /** the value of `u` */
   u?: string
   strike?: boolean
+  /** `strike` is two lines */
+  dstrike?: boolean
   color?: string
   line?: TRun['line']
   hollow?: true
@@ -367,12 +369,13 @@ function runLook(rp: RunProps, fontScale: number): RunLook {
 }
 
 /** what of a run's properties its model holds */
-function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
+function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'dstrike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
   const u = rp.u !== undefined && rp.u !== 'none'
   const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
   return {
     b: rp.b, i: rp.i, u: rp.u === undefined ? undefined : u, strike: rp.strike, font: rp.font, baseline: rp.baseline, caps: rp.cap === undefined ? undefined : rp.cap === 'all', hl: rp.hl,
     ...(u && rp.u !== 'sng' ? { uStyle: rp.u } : {}),
+    ...(rp.dstrike ? { dstrike: true as const } : {}),
     ...(rp.cap === 'small' ? { smallCaps: true } : {}),
     ...(rp.spc ? { spc: rp.spc } : {}),
     ...(sym ? { sym } : {}),
@@ -1976,7 +1979,10 @@ class SlideRenderer {
     if (a.b !== undefined) out.b = a.b === '1' || a.b === 'true'
     if (a.i !== undefined) out.i = a.i === '1' || a.i === 'true'
     if (a.u !== undefined) out.u = a.u
-    if (a.strike !== undefined) out.strike = a.strike !== 'noStrike'
+    if (a.strike !== undefined) {
+      out.strike = a.strike !== 'noStrike'
+      out.dstrike = a.strike === 'dblStrike'
+    }
     if (a.baseline !== undefined) out.baseline = Number(a.baseline) / 1000
     if (a.cap !== undefined) out.cap = a.cap
     if (a.lang !== undefined) out.lang = a.lang

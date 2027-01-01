@@ -1081,7 +1081,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* (a drag that begins on it, or beside it, begins at the text) */
 .de-bul { -webkit-user-select: none; user-select: none; }
 /* the same mark of a paragraph that is being edited (see EditPara) */
-.de-txt-edit [data-bul]::before { content: attr(data-bul); min-inline-size: var(--bul-w, 0); border-block-end: var(--bul-line, 0); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, normal); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
+.de-txt-edit [data-bul]::before { content: attr(data-bul); min-inline-size: var(--bul-w, 0); border-block-end: var(--bul-line, 0); box-shadow: var(--bul-line2, none); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, normal); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
 /* (a picture as the mark: as large as `BulletPicture` shows it) */
 .de-txt-edit [data-bul-img]::before { height: 0.7em; min-inline-size: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {
