@@ -250,3 +250,40 @@ test('what is selected in the text stays so while a field of the toolbar or a di
   expect(await look(v)).toEqual(['first| line', ...WAS.slice(1, -1), '_last| line'])
   expect(v.errors).toEqual([])
 })
+
+test('Enter in the Find bar goes on from a match that is only shown, and leaves the text alone', async () => {
+  const { v, bytes } = await open()
+  const { keyboard } = v.page
+  const at = () => v.page.evaluate(() => [document.querySelector('.de-find-count')?.textContent, document.activeElement?.getAttribute('aria-label')])
+  await word(v, 'last')
+  await keyboard.press('ControlOrMeta+f')
+  // in "first line", in "inside words", in "last line"
+  await keyboard.type('in')
+  for (const key of ['Enter', 'Shift+Enter'])
+    for (const n of key === 'Enter' ? [1, 2, 3, 1, 2] : [1, 3, 2, 1]) {
+      await keyboard.press(key)
+      await v.page.waitForTimeout(80)
+      expect([key, ...(await at()), await look(v)]).toEqual([key, `${n} / 3`, 'Find', WAS])
+    }
+  expect(await docxBlocks((await v.save()).bytes)).toEqual(await docxBlocks(new Uint8Array(bytes)))
+  expect(v.errors).toEqual([])
+})
+
+test('Replace, pressed by the keyboard, keeps it when the next match is only shown', async () => {
+  const { v } = await open()
+  const { keyboard } = v.page
+  await keyboard.press('ControlOrMeta+f')
+  await keyboard.type('in')
+  await v.btn('Replace').click()
+  await v.page.getByLabel('Replace with').fill('IN')
+  await keyboard.press('Tab')
+  const focused = () => v.page.evaluate(() => document.activeElement?.textContent)
+  expect(await focused()).toBe('Replace')
+  const [first, last] = ['first lINe', 'last lINe']
+  for (const [n, text] of [[2, [first, ...WAS.slice(1)]], [3, [first, ...WAS.slice(1)]], [1, [first, ...WAS.slice(1, -1), last]]] as const) {
+    await keyboard.press('Enter')
+    await v.page.waitForTimeout(150)
+    expect([n, await focused(), await look(v)]).toEqual([n, 'Replace', [...text]])
+  }
+  expect(v.errors).toEqual([])
+})

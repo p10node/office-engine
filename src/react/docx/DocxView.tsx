@@ -1514,7 +1514,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     setFind((f) => ({ ...f, idx, page: on ? pi : undefined }))
     // a match that is only shown: the match selected before it does not stay selected, out of view, to be typed over
     const was = out && isEditing ? editor.input.lastSel : null
-    if (was && !collapsed(was)) editor.input.restore({ a: was.a, f: was.a }, false)
+    if (was && !collapsed(was)) editor.input.target({ a: was.a, f: was.a })
     if (out)
       return afterScroll(() => {
         const scope = on ? pagesRef.current?.querySelector(`.de-page[data-page="${pi + 1}"]`) : pagesRef.current
