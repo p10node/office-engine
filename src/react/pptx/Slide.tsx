@@ -476,14 +476,8 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         // `endsInBreak` in docx/render.tsx)
         const end = [...p.runs].reverse().find((r) => r.fld || r.br || r.text)
         const broken = !!end && !end.fld && (end.br || end.text.endsWith('\n'))
-        const Para = edit ? EditPara : 'div'
-        return (
-          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, room: place.room, client, live } : {})}>
-            {bullet && !edit && (
-              <span className="de-bul" style={bulletStyle(bullet, place.room)}>
-                {bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text}
-              </span>
-            )}
+        const words = (
+          <>
             {nodes}
             {/* the caret and a composition in an empty paragraph have its text's color (not its font: that moves the line) */}
             {empty &&
@@ -499,6 +493,22 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
                 {'\u200B'}
               </span>
             )}
+          </>
+        )
+        const Para = edit ? EditPara : 'div'
+        // A browser may end a line behind a mark (an inline box), and does before a first word longer than the line: the
+        // mark would stand alone. Not where lines do not wrap around both: the text is in a box of its own, in which they
+        // do. (While it is edited also of an item without text yet: what is typed stays in the same box)
+        const marked = text.wrap && !!(bullet ?? (edit && (p.bullet ?? p.emptyBullet)))
+        if (marked) ps.whiteSpace = 'nowrap'
+        return (
+          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, room: place.room, client, live } : {})}>
+            {bullet && !edit && (
+              <span className="de-bul" style={bulletStyle(bullet, place.room)}>
+                {bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text}
+              </span>
+            )}
+            {marked ? <span style={{ whiteSpace: 'pre-wrap' }}>{words}</span> : words}
           </Para>
         )
       })}

@@ -1,7 +1,7 @@
 /**
  * The marks of lists on a slide: the lines keep their distance however large a mark is (#1659), a mark stands at the start
  * of its indent however the text is aligned (#1787), and a number looks as its text (#1783); the same while it is edited.
- * The mouse is on the text a mark reaches over
+ * The mouse is on the text a mark reaches over. A mark stands on the line of its first word, however long that is
  */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -206,5 +206,49 @@ test('lines that do not wrap stay one, and no mark is broken', async () => {
     r.selectNodeContents(e)
     return r.getClientRects().length
   })).toBe(1)
+  expect(v.errors).toEqual([])
+})
+
+test('a first word longer than the line begins beside its mark, while it is edited too', async () => {
+  const long = 'Donaudampfschifffahrtsgesellschaft'
+  const texts = ['one', long, 'https://example.com/a/rather/long/address', `two ${long}`]
+  const v = await open([DOT, NUM].map((mark, i) => box(10 + i, 20 + 320 * i, 60, mark, { w: 240, h: 300, texts })).join('') + box(12, 660, 60, DOT, { w: 240, h: 300, texts, a: 'algn="ctr"' }))
+  /** how many lines each item takes, and how far below its top its first letters are */
+  const lines = (id: number) =>
+    v.page.evaluate((id) => {
+      const el = document.querySelector<HTMLElement>(`.de-slide-frame [data-top="${id}"]`)!
+      const k = el.getBoundingClientRect().width / el.offsetWidth
+      return [...el.querySelectorAll<HTMLElement>('.de-txt > div')].map((p) => {
+        const r = document.createRange()
+        const text = document.createTreeWalker(p, NodeFilter.SHOW_TEXT, (n) => (n.parentElement!.closest('.de-bul') ? 2 : 1)).nextNode()!
+        r.setStart(text, 0)
+        r.setEnd(text, 1)
+        return [Math.round(p.offsetHeight / 28.8), Math.round((r.getBoundingClientRect().top - p.getBoundingClientRect().top) / k / 28.8)]
+      })
+    }, id)
+  for (const id of [10, 11, 12]) {
+    const [one, word, address, two] = await lines(id)
+    expect([one, word[1], address[1], two[1]]).toEqual([[1, 0], 0, 0, 0])
+    expect(Math.min(word[0], address[0])).toBeGreaterThan(1)
+    // (as in PowerPoint: behind "two" the long word begins a line of its own)
+    expect(two[0]).toBe(word[0] + 1)
+  }
+  for (const id of [10, 11]) {
+    const want = await lines(id)
+    const more = [want[0], want[1], ...want.slice(1)]
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('one', { exact: true }).click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    expect([id, await lines(id)]).toEqual([id, want])
+    // typed at the end of the first item, behind Enter: an item of its own, without text at first
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type(long)
+    await v.page.waitForFunction((t) => document.querySelectorAll('.de-txt-edit [data-bul]')[1]?.textContent === t, long)
+    expect([id, await lines(id)]).toEqual([id, more])
+    await v.page.keyboard.press('Escape')
+    await v.page.keyboard.press('Escape')
+    await v.page.waitForFunction((id) => document.querySelectorAll(`.de-slide-frame [data-top="${id}"] .de-bul`).length === 5, id)
+    expect([id, await lines(id)]).toEqual([id, more])
+  }
   expect(v.errors).toEqual([])
 })
