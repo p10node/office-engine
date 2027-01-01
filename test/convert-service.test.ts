@@ -5,7 +5,8 @@ import { gzipSync } from 'node:zlib'
 import { BusyError, convert, ConvertError, Converter, createHandler, findFonts, pageRanges, TimeoutError, withGenerics } from '../packages/convert/src/index'
 import { encryptAgile, encryptStandard } from './encrypt'
 import { bareDocx, para, table, wordPart } from './docx-builder'
-import { EMU_CM, geom, shape, solid, txbx } from './shapes-fixtures'
+import { placesDocx } from './docx-places-builder'
+import { EMU_CM, geom, picture, shape, solid, txbx } from './shapes-fixtures'
 import { testFont } from './font-builder'
 import { book, rows } from './xlsx-builder'
 import { printBook, row } from './xlsx-print-builder'
@@ -54,6 +55,59 @@ describe('convert', () => {
     expect(html.type).toStartWith('text/html')
     expect(text(html.data)).toContain('<title>notes</title>')
     expect(text((await convert(S('sample.pptx'), { name: 'deck.pptx', to: 'txt' })).data)).toStartWith('Slide 1\n')
+  })
+
+  test('text, Markdown and HTML have the headers, footers and notes of a document (#402)', async () => {
+    const doc = new Uint8Array(await (await placesDocx()).arrayBuffer())
+    const as = async (to: 'txt' | 'md' | 'html') => text((await convert(doc, { name: 'a.docx', to })).data)
+    const txt = await as('txt')
+    expect(txt).toStartWith('HEADERWORD top \nHEADERBOXWORD\n\nBODYWORD starts the body. \nA clause with a note[1] and an endnote[i].\n')
+    expect(txt).toEndWith('Body end.\n\nFOOTERWORD bottom\n\n----------\n[1] The FOOTNOTEWORD text.\n[i] The ENDNOTEWORD text.\n')
+    const md = await as('md')
+    expect(md).toStartWith('HEADERWORD top\n\nHEADERBOXWORD\n\nBODYWORD starts the body.\n\nA clause with a note[^1] and an endnote[^e1].\n')
+    expect(md).toEndWith('Body end.\n\nFOOTERWORD bottom\n\n[^1]: The FOOTNOTEWORD text.\n\n[^e1]: The ENDNOTEWORD text.\n')
+    const html = await as('html')
+    expect(html).toContain('<body>\n<header>\n<p>HEADERWORD top</p>\n<p>HEADERBOXWORD</p>\n</header>\n<p>BODYWORD starts the body.</p>\n<p>A clause with a note<a href="#note-foot-1" id="noteref-foot-1"><sup>1</sup></a> and an endnote<a href="#note-end-1" id="noteref-end-1"><sup>i</sup></a>.</p>')
+    expect(html).toContain('<p>Body end.</p>\n<footer>\n<p>FOOTERWORD bottom</p>\n</footer>\n<hr>\n<div class="note" id="note-foot-1"><a href="#noteref-foot-1">1 ↩</a><div>\n<p>The FOOTNOTEWORD text.</p>\n</div></div>\n<div class="note" id="note-end-1"><a href="#noteref-end-1">i ↩</a><div>\n<p>The ENDNOTEWORD text.</p>\n</div></div>\n</body>')
+  })
+
+  test('the footnotes of a Markdown file are in what it is written as', async () => {
+    const md = new TextEncoder().encode('The price[^tax] is fixed[^2].\n\n[^tax]: Without tax.\n\n[^2]: For a year.\n')
+    const as = async (to: 'txt' | 'md' | 'html') => text((await convert(md, { name: 'notes.md', to })).data)
+    expect(await as('txt')).toBe('The price[1] is fixed[2].\n\n----------\n[1] Without tax.\n[2] For a year.\n')
+    expect(await as('md')).toBe('The price[^1] is fixed[^2].\n\n[^1]: Without tax.\n\n[^2]: For a year.\n')
+    expect(await as('html')).toContain('<div class="note" id="note-foot-2"><a href="#noteref-foot-2">2 ↩</a><div>\n<p>For a year.</p>\n</div></div>\n</body>')
+  })
+
+  test('notes have the numbers their sections set; the pictures of headers and notes are there too', async () => {
+    const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const sect = '<w:footnotePr><w:numFmt w:val="lowerLetter"/><w:numRestart w:val="eachSect"/></w:footnotePr>'
+    const body = [1, 2].map((id) => `<w:p>${id > 1 ? '' : `<w:pPr><w:sectPr>${sect}</w:sectPr></w:pPr>`}<w:r><w:t>text</w:t></w:r><w:r><w:footnoteReference w:id="${id}"/></w:r></w:p>`).join('')
+    const shown = (name: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rImg" Type="${REL}/image" Target="media/${name}"/></Relationships>`
+    const parts = {
+      sectPr: `<w:headerReference w:type="default" r:id="rIdH"/>${sect}`,
+      files: {
+        'word/header1.xml': wordPart('hdr', `<w:p>${picture()}</w:p>`),
+        'word/_rels/header1.xml.rels': shown('head.png'),
+        'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${para('first')}</w:footnote><w:footnote w:id="2">${para('second')}<w:p>${picture()}</w:p></w:footnote>`),
+        'word/_rels/footnotes.xml.rels': shown('note.png'),
+        'word/media/head.png': 'HEAD',
+        'word/media/note.png': 'NOTE',
+      },
+      rels: `<Relationship Id="rIdN" Type="${REL}/footnotes" Target="footnotes.xml"/><Relationship Id="rIdH" Type="${REL}/header" Target="header1.xml"/>`,
+      types: '<Default Extension="png" ContentType="image/png"/>',
+    }
+    const doc = new Uint8Array(await (await bareDocx(body, parts)).arrayBuffer())
+    const as = async (to: 'txt' | 'md' | 'html') => text((await convert(doc, { name: 'a.docx', to })).data)
+    expect(await as('txt')).toBe('text[a]\ntext[a#2]\n\n----------\n[a] first\n[a#2] second\n')
+    const [md, html] = [await as('md'), await as('html')]
+    for (const name of ['HEAD', 'NOTE']) for (const out of [md, html]) expect(out).toContain(`data:image/png;base64,${btoa(name)}`)
+    expect(html).toContain('<a href="#noteref-foot-2">a ↩</a><div>\n<p>second</p>\n<p><img')
+    // notes that cannot be read cost the document its notes, and that is said
+    const damaged = await bareDocx(body, { ...parts, files: { ...parts.files, 'word/header1.xml': wordPart('hdr', para('Head')), 'word/footnotes.xml': '<w:footnotes' } })
+    const r = await convert(new Uint8Array(await damaged.arrayBuffer()), { name: 'a.docx', to: 'txt' })
+    expect(text(r.data)).toBe('Head\n\ntexta\ntexta\n')
+    expect(r.warnings).toEqual(['The footnotes and endnotes could not be read: Empty XML document'])
   })
 
   test('a web page says the language of a document, and none for one built from a plain file', async () => {

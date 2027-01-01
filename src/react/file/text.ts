@@ -3,6 +3,7 @@ import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
 import { titleIn } from '../../core/markdown/titles'
 import { isPageRun } from '../../core/docx/page-values'
+import { numbered, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
 import { shownBlocks } from '../../core/docx/hidden'
 import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
@@ -20,7 +21,7 @@ import { slug } from '../docx/anchors'
 import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
-import { headerFooters, type Notes } from '../docx/walk'
+import { eachParagraph, headerFooters, noteStories, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
 
@@ -33,9 +34,19 @@ export interface Around {
   notes: Notes
 }
 
-/** the notes a download comes to a reference of, in that order, each with the label it is listed by */
+/** the blocks `around` has: what else than the body a download writes */
+const blocksAround = (blocks: Block[], { meta, notes }: Around): Block[] => [...headerFooters(blocks, meta, true), ...noteStories(notes)].flatMap((s) => s.blocks)
+
+/** the body and what is around it, the notes by the numbers `n` has for them (undefined: those they were read with) */
+export function withNumbers(blocks: Block[], around: Around, n: NoteNumbers | undefined): [Block[], Around] {
+  if (!n) return [blocks, around]
+  const { foot, end } = around.notes
+  return [numbered(blocks, n), { ...around, notes: { foot: numberedNotes(foot, 'foot', n), end: numberedNotes(end, 'end', n) } }]
+}
+
+/** the notes a download comes to a reference of, in that order, each with the label it is listed by and the mark it is shown by */
 class Cited {
-  readonly list: { label: string; blocks: Block[] }[] = []
+  readonly list: { label: string; mark: string; blocks: Block[] }[] = []
   private labels = new Map<string, string>()
   constructor(
     private notes: Notes,
@@ -53,7 +64,7 @@ class Cited {
     const blocks = this.notes[kind].get(id)
     if (label === undefined && blocks) {
       this.labels.set(noteKey(r.note), (label = this.name(kind, ++this.count[kind], r)))
-      this.list.push({ label, blocks: shownBlocks(blocks) })
+      this.list.push({ label, mark: r.own ?? r.text, blocks: shownBlocks(blocks) })
     }
     return label
   }
@@ -96,21 +107,30 @@ function unpaged(runs: Inline[]): Inline[] {
 
 /**
  * A header or footer as it is written once. What stands with a page's number or their count goes, up to the next tab (its
- * text boxes stay): what the file has for them is true of one page at most.
+ * text boxes stay): what the file has for them is true of one page at most. So do its bookmarks, which tell two parts of
+ * one text apart.
  */
 const unnumbered = (blocks: Block[]): Block[] =>
   blocks.map((b) => {
     if (b.t === 'tbl') return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: unnumbered(c.blocks) })) })) }
     if (b.t !== 'p') return b
     const runs = unpaged(b.runs)
-    return { ...b, ...(runs === b.runs || runs.some((r) => r.t !== 'box') ? {} : { marker: undefined }), runs: runs.map((r) => (r.t === 'box' ? { ...r, blocks: unnumbered(r.blocks) } : r)) }
+    return { ...b, bm: undefined, ...(runs === b.runs || runs.some((r) => r.t !== 'box') ? {} : { marker: undefined }), runs: runs.map((r) => (r.t === 'box' ? { ...r, blocks: unnumbered(r.blocks) } : r)) }
   })
+
+/** whether anything of a part is seen: not in a table that held the page's number alone */
+function shows(blocks: Block[]): boolean {
+  let found = false
+  eachParagraph(blocks, (p) => (found ||= !!p.marker || p.runs.some((r) => (r.t === 'text' ? !!r.text.trim() : r.t !== 'box'))))
+  return found
+}
 
 /** the headers and the footers as `write` spells them, each text once however many parts have it, empty ones left out */
 function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) => string): { header: string[]; footer: string[] } {
   const out = { header: new Set<string>(), footer: new Set<string>() }
   for (const s of headerFooters(blocks, meta, true)) {
-    const text = write(unnumbered(shownBlocks(s.blocks)))
+    const part = unnumbered(shownBlocks(s.blocks))
+    const text = shows(part) ? write(part) : ''
     if (text.trim()) out[s.kind as 'header' | 'footer'].add(text)
   }
   return { header: [...out.header], footer: [...out.footer] }
@@ -863,7 +883,8 @@ const titled = (mk: string | undefined, kind: 'l' | 'p', address: string, clipbo
 /** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
 const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
 
-function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false, looks = false): string {
+/** `notes`: what says which references are links to a note listed in the page */
+function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false, looks = false, notes?: Pick<HtmlCtx, 'cited' | 'ids'>): string {
   let out = ''
   let i = 0
   // (only a web page says the language of a run: nothing else that is written here has it, and runs that differ in it
@@ -915,6 +936,25 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
     if (clipboard && r.t === 'ref' && r.note) continue
     if (r.t !== 'text' && r.t !== 'ref') continue
     if (r.s.vanish) continue
+    const note = notes?.cited?.of(r)
+    if (note !== undefined && r.t === 'ref') {
+      let { text, s } = r
+      // (one with a mark of its own shows nothing itself: the mark is the text after it, or a symbol)
+      const next = runs[i]
+      if (r.own && next?.t === 'text' && !next.tc && next.text.startsWith(r.own)) {
+        text = r.own
+        s = next.s
+        runs[i] = { ...next, text: next.text.slice(text.length) }
+      } else if (r.own === '' && next?.t === 'ref' && !next.tc && next.sym) {
+        ;({ text, s } = next)
+        i++
+      }
+      // (the note leads back to the first of its references)
+      const id = `noteref-${note}`
+      out += `<a href="#note-${note}"${notes!.ids.has(id) ? '' : ` id="${id}"`}>${styled(text, s, heading, file, true, looks)}</a>`
+      notes!.ids.add(id)
+      continue
+    }
     if (r.t === 'text' && safeHref(r.href)) {
       // a link spans the consecutive runs with the same target
       const href = r.href!
@@ -971,18 +1011,51 @@ const HTML_CSS =
   `code{font-family:ui-monospace,Menlo,Consolas,monospace;background:${CODE_BOX};padding:0 .2em}pre{background:${CODE_BOX};padding:.6em .8em;overflow:auto}pre code{padding:0}` +
   'merror{border:0;background:none;color:#a33;font-family:ui-monospace,Menlo,Consolas,monospace}'
 
+/** the notes below the text, each with its mark at its side */
+const NOTE_CSS = '.note{display:flex;gap:.5em}.note>div{flex:1;min-width:0}.note>div>:first-child{margin-top:0}'
+
+/** the body of a page with what is around it, each part as `write` spells it */
+function htmlAround(blocks: Block[], around: Around, write: (part: Block[], cited?: Cited) => string): string {
+  // (the id of a note is no bookmark's: a heading of a Markdown file may be "Note foot 1")
+  const names = new Set<string>()
+  eachParagraph([...blocks, ...blocksAround(blocks, around)], (p) => p.bm?.forEach((name) => names.add(name)))
+  const cited = new Cited(around.notes, (kind, n) => {
+    let id = `${kind}-${n}`
+    while (names.has(`note-${id}`) || names.has(`noteref-${id}`)) id += '_'
+    return id
+  })
+  const body = write(blocks, cited)
+  const { header, footer } = edges(blocks, around.meta, write)
+  const notes = cited.list.map((n) => {
+    // (beside text that runs right to left the mark is at the right)
+    const first = n.blocks.find((b) => b.t === 'p')
+    return `<div class="note" id="note-${n.label}"${first?.ps.bidi ? ' style="flex-direction:row-reverse"' : ''}><a href="#noteref-${n.label}">${hEsc(n.mark)} ↩</a><div>\n${write(n.blocks)}\n</div></div>`
+  })
+  return [
+    ...(header.length ? ['<header>', ...header, '</header>'] : []),
+    ...(body ? [body] : []),
+    ...(footer.length ? ['<footer>', ...footer, '</footer>'] : []),
+    ...(notes.length ? ['<hr>', ...notes] : []),
+  ].join('\n')
+}
+
 /**
  * A web page of the document: headings (outline levels), paragraphs, nested lists, bold / italic / underline / strike,
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
  * tracked changes accepted. `lang`: the language the document says its text is in. `back`: the color of its pages.
+ *
+ * `around`: the headers before and the footers after it, then the footnotes and endnotes, linked with their references
+ * both ways.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean; around?: Around } = {}): string {
   blocks = shownBlocks(blocks)
   const back = cssColor(opts.back)
   // The text of a cell, a paragraph or a run was chosen for the fill it has: white on dark is not read without. So was
   // the page's text for this color, and a text box's for its fill, which is written on a page with a color. Text and
   // links without a color of their own go by what is behind them; code keeps its light box.
-  const body = htmlBlocks(walk(blocks, [], false, !!back), { images: opts.images, as: 'page', ids: new Set(), fills: true })
+  const ids = new Set<string>()
+  const write = (part: Block[], cited?: Cited) => htmlBlocks(walk(part, [], false, !!back), { images: opts.images, as: 'page', ids, fills: true, cited })
+  const body = opts.around ? htmlAround(blocks, opts.around, write) : write(blocks)
   const dark = autoInk(back) === WHITE_INK
   // on a page without a color: over a fill that hides a link's blue it has the color of the text there, and code is dark
   // in its light box
@@ -991,7 +1064,7 @@ export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pic
   const page = back ? `html{background:${back}}${dark ? `body{color:${WHITE_INK}}a{color:inherit}` : '[style*="background:"] a{color:inherit}'}code,pre{color:#222}.box{padding:.1px .6em}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${over}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${body.includes('<div class="note"') ? NOTE_CSS : ''}${page}${over}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
   )
 }
 
@@ -1008,6 +1081,8 @@ interface HtmlCtx {
   as: HtmlForm
   /** bookmarks written so far: an id is once in a page */
   ids: Set<string>
+  /** the notes listed in the page, which their references are links to */
+  cited?: Cited
   /** the size and font a run says are written too: a slide's text has them of its own */
   looks?: boolean
   /** what is filled has its fill written */
@@ -1026,9 +1101,10 @@ function fillCss(fill: string | null | undefined, ink?: string): string {
 /** the runs written by `html`, those with a fill in an element with it */
 function overFills(runs: Inline[], ctx: HtmlCtx, html: (runs: Inline[]) => string): string {
   if (!ctx.fills) return html(runs)
+  const linked = (r: Inline) => (r.t === 'text' ? !!r.href : r.t === 'ref' && !!r.note && !!ctx.cited)
   // (light text is not read in the light box of code; a link is not blue on a dark highlight)
   runs = runs.map((r) => (r.t === 'text' && r.s.font && MONO.test(r.s.font) && lostInCode(cssColor(r.s.color)) ? { ...r, s: { ...r.s, color: undefined } } : r))
-  const css = (r: Inline) => (('s' in r && fillCss(r.t === 'text' && r.href && hidesLinks(cssColor(r.s.hl)) ? r.s.hl : runFill(r.s))) || '')
+  const css = (r: Inline) => (('s' in r && fillCss(linked(r) && hidesLinks(cssColor(r.s.hl)) ? r.s.hl : runFill(r.s))) || '')
   let out = ''
   for (let a = 0, b = 0; a < runs.length; a = b) {
     const over = css(runs[a])
@@ -1116,7 +1192,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
   if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p)) || c.items.some((i) => i.over)) return `<${tag}${scope}${span}${styleAttr(lines || fill)}>${htmlBlocks(c.items, ctx)}</${tag}>`
-  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + overFills(p.runs, ctx, (runs) => htmlInline(runs, false, ctx.images, false, ctx.as === 'clipboard', ctx.looks)).trim() })))
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + overFills(p.runs, ctx, (runs) => htmlInline(runs, false, ctx.images, false, ctx.as === 'clipboard', ctx.looks, ctx)).trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
@@ -1185,6 +1261,9 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
+        // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
+        const refs = ctx.cited ? htmlInline(i.paras.flatMap((p) => p.runs.filter((r) => r.t === 'ref' && r.note)), false, ctx.images, false, false, false, ctx) : ''
+        if (refs) out.push(`<p>${refs}</p>`)
       } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r, ri) => `<tr>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
@@ -1194,7 +1273,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list: ListItem | null = levels.item(b, file || !level)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
+    const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks, ctx)).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     const fill = ctx.fills ? fillCss(b.ps.shd) : ''
     if (list) {
@@ -1255,8 +1334,8 @@ export function docxBodyHtml(blocks: Block[], images?: Pictures, as: HtmlForm = 
 /** a table made in the editor as what goes into the file saved over itself (see `mergeSource`) */
 export const fileTable = (images: Pictures): MadeTable => (t, rtl) => htmlBlocks(walk([t]), { images, as: 'file', ids: new Set(), rtl })
 
-/** The pictures of a document (paragraphs, table cells and text boxes) as data URLs, by part path; `part` reads a package part. */
-export async function pictureData(blocks: Block[], part: (target: string) => Promise<Blob>): Promise<Pictures> {
+/** The pictures of a document (paragraphs, table cells and text boxes, and what is `around`) as data URLs, by part path; `part` reads a package part. */
+export async function pictureData(blocks: Block[], part: (target: string) => Promise<Blob>, around?: Around): Promise<Pictures> {
   const targets = new Set<string>()
   const walk = (bs: Block[]) => {
     for (const b of bs) {
@@ -1269,6 +1348,7 @@ export async function pictureData(blocks: Block[], part: (target: string) => Pro
     }
   }
   walk(blocks)
+  if (around) walk(blocksAround(blocks, around))
   const out: Pictures = new Map()
   for (const t of targets) {
     try {

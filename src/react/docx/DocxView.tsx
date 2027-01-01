@@ -43,14 +43,14 @@ import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type S
 import { notesList } from './NotesList'
 import { flowDocument } from './flow-doc'
 import { domKey, MeasureNotes, PageFoot, setEndSizes, useNoteIds, usePageNotes, type PageNotesView } from './page-notes'
-import { numbered as numberedBlocks, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
+import { numbered as numberedBlocks, type NoteNumbers } from '../../core/docx/note-numbers'
 import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } from '../../core/docx/page-values'
 import { cellPage, notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
-import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
+import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData, withNumbers, type Around } from '../file/text'
 import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
@@ -1697,15 +1697,11 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
       // (but for the footnotes of a Markdown file)
       const whole = !client.info?.imported || (client.info.imported === 'markdown' && !!pageNotes.footnotes)
-      const around = base === undefined && whole ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
+      let around: Around | undefined
       // (with the numbers of notes the pages show)
-      if (around && noteNums) {
-        blocks = numberedBlocks(blocks, noteNums)
-        around.notes = { foot: numberedNotes(around.notes.foot, 'foot', noteNums), end: numberedNotes(around.notes.end, 'end', noteNums) }
-      }
+      if (base === undefined && whole) [blocks, around] = withNumbers(blocks, { meta, notes: (await client.call('docx.notes')) as Notes }, noteNums)
       if (format === 'txt') return docxToText(blocks, around)
-      const rest = around ? [...headerFooters(blocks, meta, true), ...noteStories(around.notes)].flatMap((s) => s.blocks) : []
-      const images = await pictureData([...blocks, ...rest], (t) => client.call('part', t) as Promise<Blob>)
+      const images = await pictureData(blocks, (t) => client.call('part', t) as Promise<Blob>, around)
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
       // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
       if (format === 'md' && base !== undefined) {
@@ -1734,7 +1730,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       }
       if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
       const props = await client.call('props')
-      return docxToHtml(blocks, { title: props.title ?? (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang: lang ?? props.lang, back: meta?.back, asStored: photoTurn(client.info) === 'none' })
+      return docxToHtml(blocks, { title: props.title ?? (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang: lang ?? props.lang, back: meta?.back, asStored: photoTurn(client.info) === 'none', around })
     },
     stats: () => {
       let chars = 0
