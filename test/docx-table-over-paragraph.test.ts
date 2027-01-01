@@ -75,10 +75,10 @@ test('below another table a paragraph stays between the two', async () => {
   expect((await over(table([['x']]) + para('Head', H) + para('Next'), ['1', 0], ['2', 0])).now).toBe('[x] / H: / [1|2] / Next')
 })
 
-test('as before: the last paragraph, the text of the heading alone, up to the middle of the next', async () => {
+test('the last paragraph, and the text of the heading alone: it stays; up to the middle of the next: what is left of that is no heading (#1593)', async () => {
   expect((await over(para('a') + para('Head', H), ['1', 0], ['1', 4])).now).toBe('a / [1|2] / H:')
   expect((await over(HEAD, ['1', 0], ['1', 4])).now).toBe('a / [1|2] / H: / Next / z')
-  expect((await over(HEAD, ['1', 0], ['2', 2])).now).toBe('a / [1|2] / H:xt / z')
+  expect((await over(HEAD, ['1', 0], ['2', 2])).now).toBe('a / [1|2] / xt / z')
 })
 
 test('while suggesting the heading is struck out; accepted it goes, and the next paragraph is no heading', async () => {

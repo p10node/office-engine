@@ -480,8 +480,14 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
+ *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
+ *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
+ *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds how
+ *   it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or to
+ *   none (`RunSet`). A copy of before writes neither
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

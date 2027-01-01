@@ -584,10 +584,10 @@ test('a block of HTML that begins with a comment, joined to the paragraph before
 test('underlined text moved out of a block of HTML into a heading is said to lose its underline', async () => {
   const md = '# w3 w4\n\n<div>\n<b>w5</b> <u>w6</u> dd\n</div>\n'
   const out = await edited(md, (d) => {
-    const [a, b] = [place(d, 'w3'), place(d, 'w6')]
+    const [a, b] = [place(d, 'w4'), place(d, 'w6')]
     opDelete(d.ed, sel(d, a[0], a[1], b[0], b[1]))
   })
-  expect(out).toEqual({ text: '# w6 dd\n', lost: ['format'] })
+  expect(out).toEqual({ text: '# w3 w6 dd\n', lost: ['format'] })
 })
 
 test('a rule in a block of HTML: typed on, joined to what is beside it, deleted, made again with Enter', async () => {
@@ -600,7 +600,7 @@ test('a rule in a block of HTML: typed on, joined to what is beside it, deleted,
     ['Enter on it', [(d) => opEnter(d.ed, sel(d, '1', 0))], `<p>w0</p>\n<hr>\n<hr>\n${last}`],
     ['the text before it deleted, up to it', [(d) => opDelete(d.ed, sel(d, '0', 0, '1', 0))], `<hr>\n${last}`],
     ['and typed there', [(d) => opDelete(d.ed, sel(d, '0', 0, '1', 0)), (d) => type(d, '0')], `<p>Q</p>\n<hr>\n${last}`],
-    ['deleted, with some of the text behind it', [(d) => opDelete(d.ed, sel(d, '1', 0, '2', 1))], '<p>w0</p>\n<p>1</p>\n<hr>\n'],
+    ['deleted, with some of the text behind it', [(d) => opDelete(d.ed, sel(d, '1', 0, '2', 1))], '<p>w0</p>\n<p class="c">1</p>\n'],
     ['Backspace on it', [(d) => opBackspace(d.ed, sel(d, '1', 0))], `<p>w0</p>\n${last}`],
     ['Backspace behind it', [(d) => opBackspace(d.ed, sel(d, '2', 0))], `<p>w0</p>\n${last}`],
     ['deleted up to an empty line behind it', [(d) => opEnter(d.ed, sel(d, '2', 0)), (d) => opDelete(d.ed, sel(d, '1', 0, '2', 0))], `<p>w0</p>\n<p class="c"><br></p>\n${last}`],

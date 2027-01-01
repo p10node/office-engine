@@ -207,3 +207,10 @@ export const markedAs = (pd: ParaDirty | undefined, mark: ParaDirty['mark']): Pa
   const { mark: _, ...rest } = pd ?? {}
   return mark ? { ...rest, mark } : Object.keys(rest).length ? rest : undefined
 }
+
+/** `pd` with this for the look before a tracked join (see `ParaDirty.was`) */
+export const withPrior = (pd: ParaDirty | undefined, was: ParaDirty['was']): ParaDirty | undefined => {
+  if (pd?.was === was) return pd
+  const { was: _, ...rest } = pd ?? {}
+  return was !== undefined ? { ...rest, was } : Object.keys(rest).length ? rest : undefined
+}

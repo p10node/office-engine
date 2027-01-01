@@ -37,7 +37,7 @@ import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
@@ -472,6 +472,9 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     toggle('strike', set.strike)
     if (set.strike) put('dstrike', undefined)
   }
+  if (set.caps !== undefined) toggle('caps', set.caps)
+  if (set.smallCaps !== undefined) toggle('smallCaps', set.smallCaps)
+  if (set.spacing !== undefined) put('spacing', set.spacing === null ? undefined : el(W + 'spacing', { [val]: String(Math.round(set.spacing * 20)) }))
   if (set.u !== undefined) put('u', set.u === null ? undefined : el(W + 'u', { [val]: set.u && set.u !== 'none' ? set.u : 'none' }))
   const color = set.color === 'auto' ? 'auto' : officeHex(set.color)
   if ('color' in set) put('color', color ? el(W + 'color', { [val]: color }) : undefined)
@@ -629,11 +632,11 @@ function canonDef(kind: Exclude<CanonStyle, 'normal'>, W: string): { id: string;
 }
 
 /** Id of a built-in paragraph style (Title, Heading 1…), added to styles.xml when the document lacks it. */
-export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[]; marks: Record<string, string> }> {
+export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string } & ReturnType<DocxDocument['styles']['told']>> {
   // the kind may come from a collaborator: one of the built-in styles, not any key of the table below
   if (!CANON_KINDS.includes(kind)) throw new Error('Unknown style')
   const have = doc.styles.canonical()[kind]
-  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  if (have || kind === 'normal') return { id: have ?? '', ...doc.styles.told() }
   const rel = relOfType(doc.rels, 'styles')
   const path = rel?.target ?? 'word/styles.xml'
   const xml = doc.pkg.has(path)
@@ -660,7 +663,7 @@ export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<
   }
   doc.styles.add(parseStyle(styleXml, W))
   doc.markEdited()
-  return { id, styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  return { id, ...doc.styles.told() }
 }
 
 // ---------------------------------------------------------------- style look ("update style to match")
@@ -759,7 +762,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const nodes = rel && x && doc.pkg.has(rel.target) ? parseRaw(await doc.pkg.text(rel.target)) : []
   const root = rootEl(nodes)
   const node = kidsOf(root, 'style').find((n) => getAttr(n, 'styleId', true) === id)
-  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo: {}, missing: true }
+  if (!rel || !x || !root || !node) return { ...styles.told(), changed: [], undo: {}, missing: true }
   const W = prefixOf(root.q)
   // the definition the file came with: a property going back to the value it had there gets its elements back as
   // they were (theme fonts and colours stay tied to the theme)
@@ -791,7 +794,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
       if (keep && lookValue(k, first) === want) back.push(k)
     }
   }
-  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo }
+  if (!Object.keys(undo).length) return { ...styles.told(), changed: [], undo }
   applyRunSet(rPr, set, W)
   const origRPr = kidOf(orig.raw, 'rPr')
   for (const k of back) for (const l of RUN_ELS[k]) setOrdered(rPr, kidOf(origRPr, l) && clone(kidOf(origRPr, l)!), l, RPR_ORDER)
@@ -800,7 +803,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   doc.pkg.setPart(rel.target, serialize(nodes))
   styles.add(parseStyle(serialize(node), W))
   doc.markEdited()
-  return { styles: styles.quickStyles(), marks: styles.marks(), changed: styles.family(id), undo, headers: await doc.headers() }
+  return { ...styles.told(), changed: styles.family(id), undo, headers: await doc.headers() }
 }
 
 /** Finds (or creates in numbering.xml) a list definition of the given kind. */
@@ -1819,16 +1822,57 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   rPr.self = false
 }
 
+/** what of a paragraph's properties a tracked change of them is about: not its mark, nor the section it ends (which may stand in an mc:AlternateContent) */
+const isLook = (c: RChild) => isNode(c) && !/^(rPr|sectPr|AlternateContent|pPrChange)$/.test(local(c.q))
+/** the rest, which stands after it, without such a change */
+const besideLook = (pPr: RNode) => pPr.c.filter((c) => !isLook(c) && !(isNode(c) && local(c.q) === 'pPrChange'))
+
+/** the properties of paragraph `pid` of the file with `pd` */
+async function propsOf(doc: DocxDocument, pid: number, pd: ParaDirty | undefined, W: string): Promise<RNode> {
+  const pPr = clone(kidOf(origPara(doc, pid), 'pPr') ?? el(W + 'pPr'))
+  if (!pd) return pPr
+  if (pd.old || pd.was === null) {
+    // (that change was decided for this paragraph: what is decided in the file since says nothing of it)
+    const read = doc.changedPPr.get(pid) ?? pPr
+    const look = (pd.old && kidOf(kidOf(read, 'pPrChange'), 'pPr')) || read
+    pPr.c = [...look.c.filter(isLook).map(clone), ...besideLook(pPr)]
+  }
+  await applyParaDirty(doc, pPr, pd, W)
+  return pPr
+}
+
+/**
+ * The properties `pPr` as those of the paragraph `like` of the file with `pd`, as a tracked change that keeps what they
+ * were (`pd.was`). The mark's own look and a section break are no part of it, as in Word. `at`: the paragraph they are of
+ */
+async function writeLook(doc: DocxDocument, pPr: RNode, like: number, pd: ParaDirty, ids: TrackIds, W: string, at: RNode | undefined) {
+  const scope = (p: RNode | undefined) => (p ? inside(scopeOf(doc, p), p.a) : bodyScope(doc))
+  const src = origPara(doc, like)
+  const now = await propsOf(doc, like, pd, W)
+  // (changed before already, in the file: it is that look a reject gives back)
+  const first = kidOf(kidOf(pPr, 'pPrChange'), 'pPr')
+  const old = el(W + 'pPr', {}, (first ?? pPr).c.filter(isLook))
+  const own = besideLook(pPr)
+  const { author, date, utc } = pd.was!
+  const change = changeEl(W, 'pPrChange', { k: 'ins', author, date, utc }, ids)
+  change.c = [old]
+  change.self = false
+  pPr.c = [...now.c.filter(isLook).map((c) => (isNode(c) ? moved(c, scope(src), scope(at)) : c)), ...own, change]
+}
+
 /**
  * A paragraph as XML that stands where the one it is made from (`spec.from`) does in the file: what comes from another
  * one has the namespaces it uses that are not declared there (see `moved`).
  */
 export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<Written> {
+  const was = spec.pd?.was
+  // (one that looks as the paragraph a tracked change joins it to is its own still in all but that)
+  const like = spec.from
+  if (was) spec = { ...spec, from: was.from }
   const tpl = origPara(doc, spec.from)
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
-  const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
-  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
+  const pPr = await propsOf(doc, spec.from, was ? was.pd : spec.pd, W)
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)
@@ -1838,6 +1882,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if ((CHANGES.has(l) || /^(rPr|pPr|sectPr)Change$/.test(l)) && ID_ATTR.test(c.a)) putChangeId(c, changeId(undefined, ids), W)
       return false
     }, DOCX_UNDERSTOOD)
+  if (was) await writeLook(doc, pPr, like, spec.pd!, ids, W, tpl)
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
   // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
@@ -2042,8 +2087,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     let nodes = run && p && aroundRuns(p).get(run)
     if (p) nameControls(at![0], p)
     // text a join took out of a content control keeps the control, around itself
-    if (nodes && stands && stands[0] !== spec.from && stands[0] !== spec.pid) {
-      const left = controlsLeft(doc, at![0], spec.from)
+    // (the paragraph stands where it did, whichever one of the file its look is from)
+    const home = doc.origLoc.has(spec.pid) ? spec.pid : spec.from
+    if (nodes && stands && stands[0] !== home && stands[0] !== spec.pid) {
+      const left = controlsLeft(doc, at![0], home)
       if (left.length) nodes = [...left, ...nodes]
     }
     const out: Piece = {

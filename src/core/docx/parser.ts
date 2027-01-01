@@ -32,7 +32,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, PriorLook, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
@@ -856,12 +856,10 @@ export class Converter {
     return this.open.length ? [...this.open] : undefined
   }
 
-  paragraph(el: XEl, out: Block[]): void {
-    const pPr = kid(el, 'pPr')
+  /** how the properties `pPr` make a paragraph look */
+  private paraLook(pPr: XEl | undefined, layer: ParaRecord['layer']) {
     const d = readPPr(pPr)
     const st = this.styles.para(d.styleId)
-    const forced = this.hooks.forced?.root === el ? this.hooks.forced : undefined
-    const layer = forced ? forced.layer : this.tableLayer
     const numPr = d.numPr ?? st.numPr
     const level = numPr && numPr.numId !== '0' ? this.numbering.level(numPr.numId, numPr.ilvl) : undefined
     const ps = mergePs(this.styles.docPs, layer?.ps, st.ps, level?.ps, d.ps)
@@ -873,6 +871,14 @@ export class Converter {
     }
     // (only now: the alignment may be a style's, and the direction the paragraph's)
     if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
+    return { d, st, numPr, level, ps }
+  }
+
+  paragraph(el: XEl, out: Block[]): void {
+    const pPr = kid(el, 'pPr')
+    const forced = this.hooks.forced?.root === el ? this.hooks.forced : undefined
+    const layer = forced ? forced.layer : this.tableLayer
+    const { d, st, numPr, level, ps } = this.paraLook(pPr, layer)
     const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
     const markLook = wholeLook(markRs)
@@ -1032,6 +1038,13 @@ export class Converter {
     for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
     if (end) parts[parts.length - 1].end = end
     if (holdsMarks(el)) for (const part of parts) part.holds = true
+    const change = pid !== undefined ? kid(pPr, 'pPrChange') : undefined
+    if (change) {
+      const { d, numPr, level, ps } = this.paraLook(kid(change, 'pPr'), layer)
+      const { author, date, utc } = changeMark(change, undefined)
+      const past: PriorLook = { from: pid!, pd: { old: true }, sid: d.styleId ?? this.styles.defaultPara ?? '', ps, ...(level ? { lst: level.fmt === 'bullet' ? 'bullet' : 'number', ilvl: numPr!.ilvl } : {}), ...(ps.pageBreakBefore ? { pb: true } : {}), author, date, utc }
+      for (const part of parts) part.past = past
+    }
     if (this.fields.length > 0) rec.ro = true
     if (cmOf) {
       const text = new Set<string>()
@@ -2262,6 +2275,8 @@ export class DocxDocument {
 
   /** the runs of the file (`pid:run`) that had a change of format decided: not joined to others alike, or that could not be taken back */
   decided = new Set<string>()
+  /** the properties of paragraphs of the file as they were read, of those with a tracked change of them that may be decided in the file since */
+  changedPPr = new Map<number, RNode>()
 
   /** relationship ids of the headers / footers shown (final section) */
   hfRefs?: Record<HFKind, string | undefined>
@@ -2562,8 +2577,7 @@ export class DocxDocument {
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
-      styles: this.styles.quickStyles(),
-      marks: this.styles.marks(),
+      ...this.styles.told(),
       ...(listPara !== undefined ? { listPara } : {}),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
@@ -2661,7 +2675,7 @@ export class DocxDocument {
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
     // (a style may have been changed since the first part was shown)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, ...this.styles.told(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
     if (sect) {

@@ -19,7 +19,7 @@ import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '.
 import { slug } from '../docx/anchors'
 import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
-import { resolveMarks, wholeDeleted } from '../docx/track'
+import { resolveMarks } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
@@ -144,8 +144,13 @@ function joined(blocks: Block[]): Block[] {
   if (!blocks.some((b) => b.t === 'p' && b.end?.k === 'del')) return blocks
   const out: Block[] = []
   let run: Paragraph[] = []
+  // (the text of a heading that goes on as plain text is not bold for having been one: its style said so)
+  const plain = (r: Inline): Inline => (r.t === 'text' ? { ...r, s: { ...r.s, b: undefined, i: undefined } } : r)
   const flush = () => {
-    out.push(...resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), (i) => wholeDeleted(run, i)))
+    // (nor are the parts of it before a page break, which stay parts and are of the plain text by then)
+    const heads = new Set(run.filter(headingLevel).map((p) => p.runs))
+    const now = resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b) => ({ ...a, runs: [...(headingLevel(a) && !headingLevel(b) ? a.runs.map(plain) : a.runs), ...b.runs], end: b.end }))
+    out.push(...now.map((p) => (heads.has(p.runs) && !headingLevel(p) ? { ...p, runs: p.runs.map(plain) } : p)))
     run = []
   }
   for (const b of blocks) {
