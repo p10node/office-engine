@@ -9,7 +9,7 @@
  * DocViewer does all of this through its `collab` prop.
  */
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { Methods, PdfExport } from '../core/worker/protocol'
 import { DocxCollab, type DocxPresence } from './docx'
 import { setPeers, type PeerView } from './hosts'
 import { needsRev, type PeerInfo, type UserInfo } from './protocol'
@@ -107,6 +107,19 @@ const ALONE = new Set<keyof Methods>(['docx.image', 'docx.link'])
 
 /** calls a session answers, which change nothing by themselves */
 const READS = new Set<keyof Methods>(['pptx.history', 'pptx.stamp', 'pptx.entered'])
+
+/**
+ * Whether a call reads all of the document, and so as the changes asked for before it leave it: the engine makes both in
+ * the order asked. In a room those changes wait in the session, and it takes some back for a moment (see
+ * `CollabSession.whole`). One that names a place (`xlsx.copy`, the pages of one sheet) does not wait: what others insert
+ * meanwhile would put something else there.
+ */
+function readsAll(method: keyof Methods, args: unknown[]): boolean {
+  if (method === 'save') return true
+  if (method !== 'pages.svg') return false
+  const { sheets, slides, pages } = (args[0] ?? {}) as PdfExport
+  return !Array.isArray(sheets) && !slides && !pages
+}
 
 /** how long the writes of an editor are waited for (ms) */
 const WRITES_MS = 3000
@@ -206,6 +219,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   if (adapter instanceof PptxCollab) adapter.parts = () => session.parts
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle(), ordering: () => session.ordering, pending: (fn) => session.on('pending', fn) }
   client.interceptor = (method, args) => {
+    if (readsAll(method, args)) return session.whole(() => client.direct(method, ...(args as Parameters<Methods[typeof method]>)))
     if (!adapter.captures(method)) return undefined
     // editing before the shared history was replayed would fork the document
     if (session.status === 'connecting' || session.status === 'syncing' || session.status === 'error') {

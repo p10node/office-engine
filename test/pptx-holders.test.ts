@@ -68,6 +68,18 @@ describe('which place each shape takes', () => {
       )
       expect(got).toEqual(want.map((w) => (w === undefined ? undefined : ph(w))))
     })
+
+  // (a comparison with a chart and a table, by way of a layout with a place for its heading alone, to two contents)
+  test('of two left over the one that is about where the free place is takes it: the other would lie on it', () => {
+    const at = (...box: number[]) => (([x, y, h]) => ({ x, y, w: 400 * 9525, h }))(box.map((v) => v * 9525))
+    const out = { type: undefined, idx: '4294967295' }
+    const places = [{ idx: '1', box: at(0, 100, 500) }, { idx: '2', box: at(450, 100, 500) }]
+    const shapes = [{ ph: { type: 'body', idx: '1' }, holds: 'text' as Holds }, { ph: out, holds: 'object' as Holds, box: at(0, 160, 440) }, { ph: out, holds: 'object' as Holds, box: at(450, 160, 90) }]
+    expect(matchHolders(shapes, places)).toEqual([places[0], undefined, places[1]])
+    // (a text takes no place for content that way)
+    const text = { ph: { type: 'body', idx: '4294967295' }, holds: 'text' as Holds, box: at(450, 160, 90) }
+    expect(matchHolders([text, shapes[1]], [places[1]])).toEqual([undefined, places[1]])
+  })
 })
 
 describe('a picture cropped for another frame', () => {

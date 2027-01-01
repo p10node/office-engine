@@ -91,6 +91,9 @@ export function readNumber(s: string): number {
   return Number(s.replace(/^[^eE]+/, (m) => m.replace(/\d/g, kept)))
 }
 
+/** `x` percent as Excel reads it from text and from typing: 7.2% is 0.072, where 7.2/100 is 0.07200000000000001 */
+export const hundredth = (x: number): number => Number((x / 100).toPrecision(15))
+
 /**
  * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
  * `ofThisYear` false: not a day without its year (`2-Jan`).
@@ -119,7 +122,8 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
     const n = readNumber(digits.replace(/,/g, ''))
-    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
+    const value = percent ? hundredth(n) : n
+    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -value : value
   }
   return parseDateText(t, ofThisYear)
 }
@@ -275,6 +279,9 @@ export function numEq(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
 
+/** a whole number of 16 digits or more: `numEq` takes some of them for others */
+export const manyDigits = (x: Value): boolean => typeof x === 'number' && Math.abs(x) >= 1e15
+
 /**
  * Excel's text order: by letters, then accents, never by case; punctuation before digits before letters, and `đ`
  * between `d` and `e`. One collator for the whole run (building one costs far more than a comparison).
@@ -324,7 +331,7 @@ export function compare(a: Value, b: Value): number {
   return (a ? 1 : 0) - (b ? 1 : 0)
 }
 
-/** Lookup equality: same type, text case-insensitive. */
+/** Lookup equality: same type, numbers as `=` has them, text case-insensitive. */
 export function valueEq(a: Value, b: Value): boolean {
   if (a === null || b === null) return a === b
   if (a instanceof FormulaError || b instanceof FormulaError) return false

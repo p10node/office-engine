@@ -142,3 +142,17 @@ test('a text box on a slide', async () => {
   expect(m.els.find((e) => e.t === 'shape' && e.text?.paras.length)!.text!.paras.map((q) => q.runs.map((r) => r.text).join(''))).toEqual(['New', 'one', 'đ', 'Third paragraph'])
   expect(v.errors).toEqual([])
 })
+
+test('typed over a heading and the start of the line below it: that is no heading, and the text looks as the heading did (#1593)', async () => {
+  // (capitals: of the styles in the menu their names are not drawn so, it is said apart)
+  const v = await serve(para('Title', '<w:pStyle w:val="Heading1"/>') + para('Body text'), { styles: styles.replace('<w:b/>', '<w:b/><w:caps/>') })
+  await v.selectText('Title', 'start')
+  await v.page.keyboard.press('Shift+ArrowDown')
+  await v.page.keyboard.press('Shift+ArrowRight')
+  await v.page.keyboard.type('X')
+  await until(v, ['Xody text'])
+  const { bytes } = await v.save()
+  expect(said(await docxBlocks(bytes))).toBe('Xody text')
+  expect(strFromU8(unzipSync(bytes)['word/document.xml'])).toMatch(/<w:p><w:r><w:rPr><w:b\/><w:bCs\/><w:caps\/><w:sz w:val="32"\/><w:szCs w:val="32"\/><\/w:rPr><w:t[^>]*>X</)
+  expect(v.errors).toEqual([])
+})

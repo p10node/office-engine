@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+import type { TextSize } from '../../core/pptx/fit'
 import type { Box, PresentationMeta, ShapeKind, ShapeOp, SlideModel, SlideOp } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, useScrollNow, useSize } from '../common/hooks'
@@ -14,8 +15,9 @@ import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel, opInsert } from '../edit/input'
+import { differ, growing, textKey, textSizes, type Growing } from './measure'
 import { plen } from '../edit/rich'
-import { copyText } from './viewCopy'
+import { copyText, shownPoint } from './viewCopy'
 import { readShapes, writeShapes } from './clipboard-shapes'
 import type { LayoutInfo, ShapeClip } from '../../core/pptx/types'
 import { formatOf, PptxEditor, shapeText, type PptxNow, type TextCommands, type TextOp } from './PptxEditor'
@@ -27,7 +29,7 @@ import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
 import { drawnRows, settleRows } from './table-rows'
 import { takes, textsIn } from '../../core/pptx/targets'
-import { aligned, alongBox, bounds, boxOf, canGroup, distributed, groupsIn, orderOps, resizeBox, shapesIn, targetsOf, topsOf, turnBox, type AlignTo, type Handle } from './shapes'
+import { aligned, alongBox, bounds, boxOf, canGroup, distributed, flipBox, groupsIn, orderOps, resizeBox, shapesIn, targetsOf, topsOf, turnBox, type AlignTo, type Handle } from './shapes'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
@@ -459,9 +461,17 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)).finally(() => undoing.current--)
     }
     editor.shape = (slide, sid) => cacheFor(client).models.get(slide)?.els.find((e): e is Extract<typeof e, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
-    editor.onCommitted = (slide, m) => {
+    editor.onCommitted = (slide, m, sid) => {
       putSlide(client, slide, m)
       syncHist()
+      const path = meta.slides[slide]?.path
+      if (path === undefined || sid === undefined) return
+      if (restyled.current.has(`${path} ${sid}`) && !editor.typedIn(path).includes(sid)) {
+        restyled.current.delete(`${path} ${sid}`)
+        behind(() => fitBoxes(path, (el) => (el.sid === sid ? { w: el.box.w, h: el.box.h } : undefined)))
+      }
+      const typed = editor.active && slidesRef.current && docOf(slidesRef.current).fonts.status === 'loading' ? growing(m, topsOf(m)).filter((e) => e.sid === editor.sid) : []
+      if (typed.length) note(path, [typed[0].top], (el) => (el.sid === typed[0].sid ? textSizes(slidesRef.current!, client, m, typed).sizes[0] : undefined))
     }
     editor.shortcut = (e) => {
       if (cmd(e) && keyOf(e) === 's') {
@@ -716,8 +726,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const el = modelOf(index)?.els.find((e) => (cell ? e.t === 'table' : e.t === 'shape') && 'sid' in e && e.sid === sid)
     const text = el?.t === 'table' ? (cell ? el.rows[cell[0]]?.cells[cell[1]]?.text : undefined) : el?.t === 'shape' ? el.text : undefined
     if (!el || !text) return
+    // (a text with lines left out is drawn whole while it is edited, and stands elsewhere where it is not at the top:
+    // the caret goes to the letter that was clicked, not to what comes to be there)
+    const at = !cell && text.over && text.anchor !== 't' ? shownPoint(scrollRef.current!.ownerDocument, text, x, y) : undefined
     editor.begin(index, sid, text, cell, el.box)
-    caretAt.current = { x, y }
+    caretAt.current = at ? null : { x, y }
+    if (at) editor.pendingSel = { a: { pa: String(at.para), o: at.o }, f: { pa: String(at.para), o: at.o } }
     bump()
   }
 
@@ -958,13 +972,112 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     // (a deck without slides has none to write on)
     if (!ops.length || !meta.slides[slide]) return
     editor.lastCommand.edited()
+    const done = sendShapes(slide, ops, selectNew, kept)
+    // (a command that waited: the next one goes by what this one made)
+    turn.current.mine?.push(done)
+    return done
+  }
+
+  // Commands behind one that goes on once it is answered (`formatShapes`). They are sent in the order they were given:
+  // one that is made of the slide as it is (where a shape is, how high) is made when it is its turn.
+  const turn = useRef<{ waiting: number; mine?: Promise<unknown>[] }>({ waiting: 0 })
+  /** does `run`, a part of a command, after those before it: what is typed or done meanwhile, Undo and a save wait for it */
+  const behind = (run: () => Promise<unknown>) => {
+    const t = turn.current
+    // (of a command whose turn it is)
+    if (t.mine) return void t.mine.push(run())
+    t.waiting++
+    void editor
+      .queue(async () => {
+        const mine: Promise<unknown>[] = (t.mine = [])
+        try {
+          mine.push(run())
+        } finally {
+          t.mine = undefined
+        }
+        await Promise.all(mine).catch((e) => console.error('[office-engine]', e))
+      })
+      .finally(() => t.waiting--)
+  }
+  /** does `command` when it is its turn, to the shapes that are selected now */
+  const inTurn = (command: () => unknown) => {
+    const t = turn.current
+    if (!t.waiting || t.mine) return void command()
+    const sel = selRef.current
+    behind(async () => {
+      const now = selRef.current
+      selRef.current = sel
+      command()
+      // (unless it selected something itself)
+      if (selRef.current === sel) selRef.current = now
+    })
+  }
+
+  /** boxes sized by a text whose font was on its way, or not sized by it: what it took then, to be looked at again */
+  const early = useRef<{ part: string; key: string; w: number; h: number; took: TextSize }[]>([])
+  const fontsAwaited = useRef(false)
+  /** the texts (slide and shape) typed in as they looked before a format that came through meanwhile: measured so, too */
+  const restyled = useRef(new Set<string>())
+  const note = (part: string, tops: number[], took: (el: Growing) => TextSize | undefined) => {
+    for (const el of growing(modelOf(slideAt(part)), tops)) {
+      const size = took(el)
+      if (size) early.current = [...early.current.slice(-99), { part, key: textKey(el.text), w: el.box.w, h: el.box.h, took: size }]
+    }
+    if (fontsAwaited.current || !early.current.length) return
+    fontsAwaited.current = true
+    void docOf(scrollRef.current).fonts.ready.then(() => {
+      fontsAwaited.current = false
+      lookAgain()
+    })
+  }
+  /** the boxes that are still as they were sized without their font get the size the text takes with it, in the step they are of */
+  const lookAgain = () => {
+    for (const part of new Set(early.current.map((x) => x.part)))
+      behind(() => fitBoxes(part, (el) => early.current.find((x) => x.part === part && x.key === textKey(el.text) && Math.abs(x.w - el.box.w) < 0.5 && Math.abs(x.h - el.box.h) < 0.5)?.took))
+  }
+  /**
+   * Gives the shapes of slide `part` that grow to their text the size it takes, where that is another than it was:
+   * `was`, the shape as it was before, or what it took (undefined: it is not looked at). A new color moves no line, and
+   * a box the file has a little higher or lower keeps its size then.
+   */
+  const fitBoxes = async (part: string, was: (el: Growing) => Growing | TextSize | undefined) => {
+    const at = slideAt(part)
+    const model = modelOf(at)
+    const host = slidesRef.current
+    if (!model || !host || client.closed) return
+    const els = growing(model, topsOf(model)).flatMap((el) => (((w) => (w ? [{ el, was: w }] : []))(was(el))))
+    if (!els.length) return
+    const before = els.flatMap((x) => ('sid' in x.was ? [x.was] : []))
+    const { sizes, coming } = textSizes(host, client, model, [...els.map((x) => x.el), ...before])
+    const news = els.flatMap(({ el, was }, i) => {
+      const size = sizes[i]
+      return size && differ(size, 'sid' in was ? sizes[els.length + before.indexOf(was)] : was) ? [{ el, size }] : []
+    })
+    if (news.length) {
+      const tops = [...new Set(news.map((x) => x.el.top))]
+      await sendShapes(at, tops.map((top) => ({ op: 'fit', top, sizes: news.filter((x) => x.el.top === top).map((x) => [x.el.sid, x.size]) })))
+      // (only now: the text may have been entered while this was on its way)
+      if (news.some(({ el }) => el.sid === editor.sid && part === editor.part)) editor.resized()
+    }
+    if (coming) note(part, els.map((x) => x.el.top), (now) => sizes[els.findIndex((x) => x.el.sid === now.sid)])
+  }
+  /** how many changes of shapes are not answered yet */
+  const sending = useRef(0)
+  const sendShapes = async (slide: number, ops: ShapeOp[], selectNew = false, kept: number[] = []) => {
     const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
+    sending.current++
     try {
       const m = await client.call('pptx.shapes', slide, ops)
       if (!m) return
       putSlide(client, slide, m)
       viewer.setDirty(true)
       syncHist()
+      const part = meta.slides[slide]?.path
+      if (ops.some((o) => o.op === 'format')) {
+        for (const sid of editor.typedIn(part)) restyled.current.add(`${part} ${sid}`)
+        // (entered right after the command: the text shows what that gave it)
+        if (editor.active && editor.part === part) editor.incoming(m)
+      }
       // (a paste or a duplicate says that not all of it came)
       if (m.pasteLeft) setToast(str.pptx.pasteLeft)
       if (selectNew) {
@@ -976,18 +1089,29 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     } catch (err) {
       console.error('[office-engine]', err)
       if ((err as Error).name === 'TooLargeToShare') setToast(str.pptx.pasteTooLargeToShare)
+    } finally {
+      sending.current--
     }
   }
 
+  /** what the text of shape `top` takes in the box `to`, when it grows to its text and gets another width there */
+  const sizeIn = (slide: number, top: number, was: Box, to: Box) => {
+    const el = to.w !== was.w && !modelOf(slide)?.groups?.[top] ? growing(modelOf(slide), [top])[0] : undefined
+    if (!el?.text.wrap || !slidesRef.current) return undefined
+    const { sizes, coming } = textSizes(slidesRef.current, client, modelOf(slide)!, [{ ...el, box: to }])
+    return sizes[0] && { size: sizes[0], coming }
+  }
+
   /** the shapes `tops` put into the boxes `to`, in one step; a table resized takes its rows with it */
-  const place = (slide: number, tops: number[], was: Box[], to: Box[]) =>
-    runShapes(
-      slide,
-      tops.map((top, i) => {
-        const { box, rows } = sizedTable(slide, top, was[i], to[i])
-        return { op: 'xfrm', top, box, ...(rows ? { rows } : {}) }
-      }),
-    )
+  const place = async (slide: number, tops: number[], was: Box[], to: Box[]) => {
+    const part = meta.slides[slide]?.path
+    const texts = tops.map((top, i) => sizeIn(slide, top, was[i], to[i]))
+    const ops = tops.map((top, i): ShapeOp => {
+      const { box, rows } = sizedTable(slide, top, was[i], to[i])
+      return { op: 'xfrm', top, box, ...(rows ? { rows } : {}), ...(texts[i] ? { size: texts[i].size } : {}) }
+    })
+    if ((await runShapes(slide, ops)) && texts.some((x) => x?.coming)) note(part, tops, (el) => texts[tops.indexOf(el.top)]?.size)
+  }
 
   /** of the shapes `tops`, those that `to` puts somewhere else, in one step */
   const moveTo = (slide: number, tops: number[], was: Box[], to: Box[]) => {
@@ -1029,8 +1153,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       if (d.moved && d.mode === 'move' && copyDrag(e)) {
         const dx = d.cur[0].x - d.boxes[0].x
         const dy = d.cur[0].y - d.boxes[0].y
-        void runShapes(d.slide, targetsOf(modelOf(d.slide), d.tops).map((top) => ({ op: 'duplicate', top, dx, dy })), true)
-      } else if (d.moved) void place(d.slide, d.tops, d.boxes, d.cur)
+        inTurn(() => runShapes(d.slide, targetsOf(modelOf(d.slide), d.tops).map((top) => ({ op: 'duplicate', top, dx, dy })), true))
+      } else if (d.moved) inTurn(() => {
+        // (a box that got its size while it was dragged keeps that: it is moved, or turned, as it is now)
+        const now = d.mode === 'move' || d.mode === 'rotate' ? d.tops.map((t, i) => boxAt(d.slide, t) ?? d.boxes[i]) : d.boxes
+        void place(d.slide, d.tops, now, now === d.boxes ? d.cur : now.map((b, i) => ({ ...b, x: b.x + d.cur[i].x - d.boxes[i].x, y: b.y + d.cur[i].y - d.boxes[i].y, rot: d.cur[i].rot })))
+      })
       else if (d.mode === 'move') clicked(d)
     }
     // Escape puts the shapes back (with Shift too, which keeps the proportions of a resize). In capture and no further:
@@ -1293,6 +1421,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (!r.model) return void viewer.setDirty(true)
     putSlide(client, r.index, r.model)
     viewer.setDirty(true)
+    if (early.current.length && !fontsAwaited.current) lookAgain()
     // the selection stays while its slide and its shapes do: the arrow keys go on moving them
     const was = selRef.current
     const kept = !r.meta && was?.slide === r.index ? targetsOf(r.model, was.tops) : []
@@ -1359,12 +1488,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       onEach((top, slide) => {
         const box = boxOf(modelOf(slide), top)
         if (!box || !takes(modelOf(slide), top).turn) return
-        const b: Box = { ...box }
-        if (k === 'cw') b.rot = (b.rot ?? 0) + 90
-        else if (k === 'ccw') b.rot = (b.rot ?? 0) - 90
-        else if (k === 'flipH') b.flipH = !b.flipH
-        else b.flipV = !b.flipV
-        return { op: 'xfrm', top, box: b }
+        return { op: 'xfrm', top, box: k === 'flipH' || k === 'flipV' ? flipBox(box, k) : { ...box, rot: (box.rot ?? 0) + (k === 'cw' ? 90 : -90) } }
       }),
     align: (k: AlignTo | 'both') => {
       const sel = targets()
@@ -1427,16 +1551,37 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   for (const name of Object.keys(shapeCmd) as (keyof typeof shapeCmd)[]) {
     const run = shapeCmd[name] as (...a: unknown[]) => void
     ;(shapeCmd as Record<typeof name, unknown>)[name] = (...a: unknown[]) =>
-      editor.lastCommand.command(
-        () => void (commands.current.offers(name) && (commands.current.shape[name] as (...a: unknown[]) => void)(...a)),
-        () => run(...a),
+      inTurn(() =>
+        editor.lastCommand.command(
+          () => void (commands.current.offers(name) && (commands.current.shape[name] as (...a: unknown[]) => void)(...a)),
+          () => run(...a),
+        ),
       )
   }
   commands.current = { shape: shapeCmd, slide: slideCmd, offers }
-  /** a command of the text, to all the text of the selected shapes */
+  /**
+   * A command of the text, to all the text of the selected shapes. Those that grow to their text get the size it takes
+   * then: read back and measured, as a part of the same step. What else is done waits for that (`inTurn`).
+   */
+  const formatShapes = ({ slide, tops }: Picked, o: Omit<TextOp, 'letters'>) => {
+    const ops = tops.flatMap((top) => (textsIn(modelOf(slide), top).length ? [{ op: 'format' as const, top, ...o }] : []))
+    if (!growing(modelOf(slide), tops).length) return void runShapes(slide, ops)
+    const part = meta.slides[slide].path
+    editor.lastCommand.edited()
+    behind(async () => {
+      const at = slideAt(part)
+      const was = growing(modelOf(at), tops)
+      if (at >= 0 && (await sendShapes(at, ops))) await fitBoxes(part, (now) => was.find((e) => e.sid === now.sid))
+    })
+  }
   const onWords = (o: TextOp) =>
     !o.letters &&
-    editor.lastCommand.command((on) => on.words(o), () => onEach((top, slide) => (textsIn(modelOf(slide), top).length ? { op: 'format', top, ...o } : undefined)))
+    inTurn(() =>
+      editor.lastCommand.command((on) => on.words(o), () => {
+        const sel = targets()
+        if (sel) formatShapes(sel, o)
+      }),
+    )
   const now = useRef<PptxNow>({ words: () => {} })
   now.current = {
     words: (o) => {
@@ -1494,8 +1639,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const key = `${meta.slides[slide]?.path} ${tops.join(' ')}`
     const model = modelOf(slide)
     let read = clipRead.current
-    if (read?.key === key && read.model === model) return read
-    const next: NonNullable<typeof read> = { key, model, clip: client.call('pptx.copy', slide, tops).catch((err: unknown) => (console.error('[office-engine]', err), null)) }
+    // (a change still on its way: read when it is there, and nothing older is taken for it)
+    const waits = turn.current.waiting > 0 || sending.current > 0
+    if (read?.key === key && read.model === model && !waits) return read
+    const next: NonNullable<typeof read> = { key, model, clip: (waits ? editor.flush().then(() => client.call('pptx.copy', slide, tops)) : client.call('pptx.copy', slide, tops)).catch((err: unknown) => (console.error('[office-engine]', err), null)) }
     void next.clip.then((v) => (next.value = v))
     return (clipRead.current = next)
   }
@@ -1566,7 +1713,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       // (what was copied before it was read is in the page it was copied in only; what is too much is nowhere)
       if (!clip) return setToast(str.pptx.pasteNothing)
       setActivePath(part)
-      await runShapes(at, [{ op: 'paste', clip, dx: 16 * n, dy: 16 * n }], true)
+      inTurn(() => runShapes(slideAt(part!), [{ op: 'paste', clip, dx: 16 * n, dy: 16 * n }], true))
     })
   }
   /** Cut and Copy of a menu: as the keys do, by the events of the slides */
@@ -1741,7 +1888,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     else if (cmd(e) && !e.altKey && keyOf(e) === 'g') (e.shiftKey ? shapeCmd.ungroup : shapeCmd.group)()
     else if (mod && !e.altKey && bracket) shapeCmd.arrange(bracket > 0 ? (e.shiftKey ? 'front' : 'forward') : e.shiftKey ? 'back' : 'backward')
     else if (e.key === 'Delete' || e.key === 'Backspace') shapeCmd.remove()
-    else if (arrow && !e.altKey) arrowShapes(arrow[0], arrow[1], e.shiftKey, mod)
+    else if (arrow && !e.altKey) {
+      const size = e.shiftKey
+      inTurn(() => arrowShapes(arrow[0], arrow[1], size, mod))
+    }
     else if (e.key === 'Escape') {
       select(0, [])
       escaped.current = true
@@ -1904,7 +2054,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         const { selected, current } = cmLive.current
         // the selected shape's top right corner, else the slide's top left
         const box = selected ? boxAt(selected.slide, selected.tops[selected.tops.length - 1]) : undefined
-        return box && selected ? commentAt(selected.slide, box.x + box.w, box.y + 28) : commentAt(current, 24, 40)
+        if (!box || !selected) return commentAt(current, 24, 40)
+        const out = commentAt(selected.slide, box.x + box.w, box.y + 28)
+        // (and it goes with the shape)
+        if (out?.at && 'slide' in out.at) out.at.on = { shape: selected.tops[selected.tops.length - 1], x: out.at.x - box.x, y: out.at.y - box.y }
+        return out
       },
       placed: (threads) => {
         const out: (PlacedThread & { k: number[] })[] = []

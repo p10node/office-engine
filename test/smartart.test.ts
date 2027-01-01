@@ -205,14 +205,14 @@ describe('pptx: SmartArt from its saved drawing', () => {
     expect(diagrams(await d.slide()).length).toBe(2)
     await unchanged()
     const copied = await d.ops({ op: 'duplicate', top: 3 })
-    expect(diagrams(copied).map(textsOf)).toEqual([['n1'], ['n1'], ['n2']])
+    expect(diagrams(copied).map(textsOf)).toEqual([['n1'], ['n2'], ['n1']])
     await unchanged()
     await d.engine.call('pptx.slides', [{ op: 'duplicate', index: 0 }])
-    expect(diagrams(await d.slide(1)).map(textsOf)).toEqual([['n1'], ['n1'], ['n2']])
+    expect(diagrams(await d.slide(1)).map(textsOf)).toEqual([['n1'], ['n2'], ['n1']])
     await unchanged()
     // and the saved file draws them again
     const again = await open(await d.save())
-    expect(diagrams(await again.slide(1)).map(textsOf)).toEqual([['n1'], ['n1'], ['n2']])
+    expect(diagrams(await again.slide(1)).map(textsOf)).toEqual([['n1'], ['n2'], ['n1']])
   })
 
   test('resized, the drawing is fitted into the frame, and the saved file says the same', async () => {

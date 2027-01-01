@@ -87,6 +87,7 @@ describe('pages of sections of different sizes', () => {
   const big = paper(400, 450, { mt: 0, mb: 0 })
 
   test('each page is filled to the height of its section', () => {
+    const para = (): Block => ({ t: 'p', ps: {}, runs: [{ t: 'text', text: 'x', s: {} }] })
     const blocks = [...Array.from({ length: 4 }, para), end(tall, 'nextPage'), ...Array.from({ length: 2 }, para), end(wide, 'nextPage'), ...Array.from({ length: 7 }, para)]
     const { secs, pages, at } = cut(blocks, { page: big, sectKind: 'nextPage', final: true })
     expect(secs.map((s) => [s.box.w, s.avail])).toEqual([[400, 300], [600, 150], [400, 600]])

@@ -8,6 +8,7 @@ import { rebuildZip } from '../src/core/zipwrite'
 import { renderChart } from '../src/core/xlsx/chart-svg'
 import { svgItems } from '../src/core/draw/svg-in'
 import { FontBook } from '../src/core/font/book'
+import { of2007, ofVersion } from './office-2007'
 
 const S = (n: string) => `${import.meta.dir}/../playground/public/samples/${n}`
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -48,7 +49,7 @@ async function variant(name: string, edits: Record<string, (xml: string) => stri
   const zip = await ZipArchive.open(new BlobSource(new Blob([await Bun.file(S(name)).arrayBuffer()])))
   const files = new Map<string, string>()
   for (const [path, fn] of Object.entries(edits)) files.set(path, fn(zip.has(path) ? await zip.text(path) : ''))
-  return rebuildZip(zip, files)
+  return of2007(await rebuildZip(zip, files))
 }
 
 /** chart parts beside `chart1.xml` that are broken, missing or outside the package, under the folder `app` */
@@ -101,6 +102,14 @@ describe('charts in Word documents', () => {
     const svg = renderChart(shape.chart!, 480, 288)
     expect(svg).toContain('>Q2<')
     expect(svg).not.toContain('NaN')
+  })
+
+  test('in a file of a later Office than 2007 what the chart leaves out is on: its axes are deleted', async () => {
+    const of = async (version: string) => {
+      const blocks = await blocksOf(await ofVersion(await docx(inline, chartPart([3, 7, 5])), version))
+      return (inlines(blocks).find((x) => x.t === 'shape' && x.label === 'Chart') as Extract<Inline, { t: 'shape' }>).chart!.axes.map((a) => a.deleted)
+    }
+    expect([await of('12.0000'), await of('16.0000')]).toEqual([[false, false], [true, true]])
   })
 
   test('data labels taken from cells are the texts saved with the chart', async () => {
@@ -170,6 +179,17 @@ describe('charts on slides', () => {
     expect(chart.model.groups[0].series[0].values).toEqual([10, 20, 15, 30])
     expect(renderChart(chart.model, chart.box.w, chart.box.h)).toContain('>Q4<')
     expect(slide.els.some((e) => e.t === 'placeholder' && e.label === 'Chart' && e.top === 902)).toBe(true)
+  })
+
+  test('in a file of a later Office than 2007 what the chart leaves out is on: its axes are deleted', async () => {
+    const of = async (version: string, app: string) => {
+      const engine = new Engine(() => {})
+      await engine.open(await ofVersion(await pptx(frame('rIdChart1', 901), chartPart([10, 20, 15, 30])), version, app), {})
+      const slide = (await engine.call('pptx.slide', [0])) as SlideModel
+      return (slide.els.find((e) => e.t === 'chart') as Extract<SlideModel['els'][number], { t: 'chart' }>).model.axes.map((a) => a.deleted)
+    }
+    const office = 'Microsoft Office PowerPoint'
+    expect([await of('12.0000', office), await of('16.0000', office), await of('12.0000', 'Other')]).toEqual([[false, false], [true, true], [true, true]])
   })
 
   async function chartOn(files: Record<string, (xml: string) => string>, chart: string) {

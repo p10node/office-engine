@@ -185,8 +185,8 @@ export function readDate(v: string, col: DateColumn): number {
   if (serial !== serial) return NaN
   dateFormat = col.fmt[variantOf(col, day, dayA ? P.al : P.bl, month, dayA ? P.bl : P.al)]
   if (!col.time) return serial
-  // (counted in milliseconds from the day, as a date typed is: the same serial to the last bit)
-  return ((serial - col.epoch) * 86400000 + (P.h * 3600 + P.mi * 60 + P.s) * 1000) / 86400000 + col.epoch
+  // (the day and the part of it, as a date typed is: the same serial to the last bit)
+  return serial + (P.h * 3600 + P.mi * 60 + P.s) / 86400
 }
 
 /** the formats that write a column's dates, by `variantOf` */

@@ -820,20 +820,18 @@ describe('lookup & reference', () => {
       ['LOOKUP(0,E1:E5,F1:F5)', E('#N/A')],
     ]))
 
-  test('INDEX of cells of several rows and columns needs both numbers (#1406)', () => {
-    const ref = E('#REF!')
+  test('INDEX with one number for cells of several rows and columns gives the whole row (#1406)', () => {
     checks([
-      ['INDEX(A1:E5,2)', ref],
-      ['INDEX(A1:E5,0)', ref],
-      ['INDEX(A1:E5,)', ref],
-      ['INDEX(A:E,2)', ref],
-      ['INDEX(OFFSET(A1,0,0,5,5),2)', ref],
-      ['LET(x,A1:E5,INDEX(x,2))', ref],
-      ['SUM(INDEX(A1:E5,2))', ref],
-      ['SUM(A1:INDEX(A1:E5,2))', ref],
-      ['SUM(INDEX(A1:E5,{1;2}))', ref],
-      ['IFERROR(INDEX(A1:E5,2),"none")', 'none'],
-      ['ISREF(INDEX(A1:E5,2))', false],
+      ['SUM(INDEX(A1:E5,2))', 23],
+      ['COLUMNS(INDEX(A1:E5,2))', 5],
+      ['ROWS(INDEX(A1:E5,2))', 1],
+      ['ROWS(INDEX(A1:E5,0))', 5],
+      ['COLUMNS(INDEX(A1:E5,))', 5],
+      ['SUM(INDEX(OFFSET(A1,0,0,5,5),2))', 23],
+      ['LET(x,A1:E5,SUM(INDEX(x,2)))', 23],
+      ['ISREF(INDEX(A1:E5,2))', true],
+      ['ROWS(A1:INDEX(A1:E5,2))', 2],
+      ['INDEX(A1:E5,6)', E('#REF!')],
       ['INDEX(A1:E5,"x")', E('#VALUE!')],
       ['INDEX(A1:E5,-1)', E('#VALUE!')],
       // the column number said, or its place left empty: the whole row; the row number so: the whole column

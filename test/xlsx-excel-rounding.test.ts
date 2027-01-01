@@ -193,12 +193,12 @@ describe('a number cut down to a whole one (#1525)', () => {
   })
   test('MOD, QUOTIENT, LARGE and SMALL', () => {
     table([
-      ['MOD(0.7,0.1)', 0.09999999999999992],
+      ['MOD(0.7,0.1)', 0],
       ['MOD(-3,2)', 1],
       ['MOD(3,-2)', -1],
       ['MOD(-1E-20,3)', 0],
-      ['MOD(1E+15,1)', '#NUM!'],
-      ['QUOTIENT(0.3,0.1)', 2],
+      ['MOD(1E+15,1)', 0],
+      ['QUOTIENT(0.3,0.1)', 3],
       ['QUOTIENT(-7,2)', -3],
       ['SMALL({1,2,3,4,5},2.5)', 2],
       ['LARGE({1,2,3,4,5},2.5)', 3],

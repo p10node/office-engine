@@ -2,7 +2,7 @@ import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAtt
 import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
 import { crc32, rebuildZip, type PartData, type Dated } from './zipwrite'
-import { decodeXml, kids, parseXml, SLIDE_UNDERSTOOD, utf8Declaration, type XEl } from './xml'
+import { decodeXml, kid, kids, parseXml, SLIDE_UNDERSTOOD, textOf, utf8Declaration, type XEl } from './xml'
 import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
 
@@ -164,6 +164,9 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 
 /** a part that is a list many edits add to: relationships, content types */
 export const isSharedList = (path: string) => /(^|\/)_rels\/[^/]*\.rels$|^\[content_types\]\.xml$/i.test(path)
+
+/** the programs of Office as their files name them, those for Mac too: by these very names Office knows a file of its own */
+const OFFICE_NAMES = new Set(['Microsoft Excel', 'Microsoft Macintosh Excel', 'Microsoft Office Word', 'Microsoft Macintosh Word', 'Microsoft Office PowerPoint', 'Microsoft Macintosh PowerPoint', 'Microsoft PowerPoint'])
 
 /**
  * A shared list `current`, with what an edit changed in it (`from` before, `to` after) made in it: the entries the edit
@@ -854,6 +857,21 @@ export class OpcPackage {
   /** A chart part (cached), with the extensions other parts are read without: the texts of its labels taken from cells are in one. */
   chartXml(path: string): Promise<XEl | undefined> {
     return this.xml(path, true, null)
+  }
+
+  private of2007?: Promise<boolean>
+
+  /**
+   * Whether the file says it was written by Office 2007 or earlier: a program of Office by name, and an `AppVersion`
+   * below 13 (other programs write both: "Microsoft Excel" and 12.0000, or 3.1). Office reads such a file by the rules
+   * of 2007 where an element is left out, and one of any other program, or of no name, by those of later versions.
+   */
+  ofOffice2007(): Promise<boolean> {
+    return (this.of2007 ??= (async () => {
+      const rel = relOfType(await this.rels(''), 'extended-properties')
+      const app = rel && !rel.external ? await this.xml(rel.target, false) : undefined
+      return OFFICE_NAMES.has(textOf(kid(app, 'Application'))) && Number.parseInt(textOf(kid(app, 'AppVersion')), 10) < 13
+    })().catch(() => false))
   }
 
   /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
