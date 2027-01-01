@@ -480,8 +480,11 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 166: a cell of an `.ods` file whose formula is none of Excel's (`SUM((A2~3))`) holds the value alone, and a name for
+ *   such a formula is left out: a copy of before holds the formula. The names of `LET` and `LAMBDA` in such a file are
+ *   held as a file of Excel has them (each copy reads the upload itself)
  */
-export const OPS_REV = 163
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

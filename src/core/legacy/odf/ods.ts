@@ -287,16 +287,12 @@ class OdsConverter {
   private formula(src: string): string | undefined {
     const f = excelFormula(src, this.sheetOf, this.block)
     if (!f || f.length > 8192) return undefined
-    const parses = (x: string) => {
-      try {
-        parseFormula(x)
-        return true
-      } catch {
-        return false
-      }
+    try {
+      parseFormula(f)
+      return f
+    } catch {
+      return undefined
     }
-    // the workbook's parser has no intersection operator (a space): Excel has
-    return parses(f) || (/ (?=(?:[^"]*"[^"]*")*[^"]*$)/.test(f) && parses(f.replace(/ (?=(?:[^"]*"[^"]*")*[^"]*$)/g, ','))) ? f : undefined
   }
 
   private value(k: ONode): Val {
