@@ -135,7 +135,7 @@ export interface HElement extends HNode {
 /** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it. `pre`: of a paste, its white space counts (`<pre>`, `white-space`). `look`: of a paste, how an element looks by its page's style sheet too (`pastedLook`). `page`: the size the page gives the text, in points, which `em` and `%` are of (`sz` is what the text is given here). `beside`: of raised and lowered text, the size of the text it stands beside */
 export type Ctx = RunStyle & { page?: number; beside?: number; href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean; pre?: boolean; look?: (el: HElement) => HStyle }
 
-export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR'])
+export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'LEGEND', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR', 'DIALOG', 'SEARCH', 'HGROUP', 'MENU', 'DIR', 'LISTING'])
 /** the block elements that are a paragraph even when they hold nothing; any other is one only for the text it holds */
 const OWN_PARA = /^(?:P|LI|H[1-6]|PRE|TR|DT|DD)$/
 /** of them, those that are a block in a paste or a mail: there each but a list and the rows of a table is a paragraph */
@@ -144,7 +144,7 @@ const ROWS = /^(?:TABLE|TBODY|THEAD)$/
 /** the white space a browser shows as one space: a no-break space is not of it */
 export const SPACES = /[ \t\r\n\f]+/g
 /** elements that end the paragraph before them and the one in them, and are none themselves (`rich`) */
-const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML'])
+const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML', 'DIALOG', 'SEARCH', 'HGROUP', 'MENU', 'DIR', 'LISTING'])
 /** of a paste and a mail: these too */
 const PASTED_PARTS = new Set([...PARTS, 'FIGCAPTION', 'SUMMARY', 'LEGEND', 'CAPTION'])
 /**
@@ -165,7 +165,7 @@ const FRAMED = new Set(['TEXTAREA', 'SELECT', 'IFRAME', 'XMP', 'NOEMBED', 'NOFRA
  */
 const ITEM_TEXT = /^(?:P|DIV)$/
 /** of a file: any other box that is not a paragraph of its own does too */
-const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
+const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|LEGEND|FIGURE|FIGCAPTION|DIALOG|SEARCH|HGROUP|MENU|DIR|LISTING)$/
 
 /**
  * Whether the white space in an element of a paste counts. (A table starts anew: so it is in a page of no doctype, as
