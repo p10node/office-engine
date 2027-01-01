@@ -314,9 +314,10 @@ export type SlideEl = (
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /**
    * `sid`: id of the graphic frame, on the slide's own tables (cell text editing). The box is as wide as the columns;
-   * `frameW`: what the file says of the frame, where that is something else.
+   * `frameW`: what the file says of the frame, where that is something else. `fill`: what all of it stands on, seen
+   * through the cells that have no fill, or a half-transparent one.
    */
-  | { t: 'table'; box: Box; frameW?: number; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number; shadow?: Shadow }
+  | { t: 'table'; box: Box; frameW?: number; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; fill?: Fill; sid?: number; shadow?: Shadow }
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }

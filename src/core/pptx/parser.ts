@@ -2593,7 +2593,9 @@ class SlideRenderer {
     const trs = kids(tbl, 'tr')
     const nRows = trs.length
     const nCols = cols.length
-    const tableFill = this.fill(tblPr, part.rels)
+    // what the whole table stands on: a background of its own ("no fill" too), else that of its style
+    const bg = kid(ts, 'tblBg')
+    const ground = this.fill(tblPr, part.rels) ?? this.fill(kid(bg, 'fill'), new Map()) ?? this.themeFill(kid(bg, 'fillRef'))
     const shadow = this.shadow({ list: kid(tblPr, 'effectLst') }, frame)
     // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
     const rtl = flag('rtl')
@@ -2688,7 +2690,7 @@ class SlideRenderer {
         const sides = { left: rtl ? 'br' : 'bl', right: rtl ? 'bl' : 'br', top: 'bt', bottom: 'bb' } as const
         return {
           text,
-          fill: fill ?? tableFill,
+          fill,
           ...(down ? { [falls]: down } : {}),
           ...(up ? { [rises]: up } : {}),
           bl: rtl ? end : start,
@@ -2703,7 +2705,7 @@ class SlideRenderer {
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
     })
-    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, sid, ...(rtl ? { rtl } : {}), ...(shadow ? { shadow } : {}) }
+    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, ...(ground && ground.t !== 'none' ? { fill: ground } : {}), sid, ...(rtl ? { rtl } : {}), ...(shadow ? { shadow } : {}) }
   }
 }
 
