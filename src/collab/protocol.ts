@@ -486,8 +486,12 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: PlantUML texts keep what stands in angle brackets (`List<String>`) and the characters written by number, names
+ *   with a stereotype before their `as` are read, and ports have their names beside them (each copy reads the upload
+ *   itself, and the picture is part of the document that copies compare). A diagram of nothing but such names was not
+ *   drawn and is now: see `DRAWN_REV`
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -516,7 +520,7 @@ export const MARKDOWN_RULE_REV = 164
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 165
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
