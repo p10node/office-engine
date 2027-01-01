@@ -13,7 +13,9 @@ import { addDocProps, oleProps } from '../props'
 import { PptDocument, type HeadersFooters, type SlideRef } from './document'
 import { patternBmp } from '../art/paint'
 import type { Props } from '../art/props'
-import { BlipStore } from './escher'
+import { packedTheme } from '../theme'
+import { BlipStore, MEDIA_EXTS } from './escher'
+import { PackedShapes } from './packed'
 import { emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { allShapes, drawingOf, DrawingWriter, placed, shapeInfo, wordArtText, type Anchor, type ShapeInfo } from './shapes'
@@ -22,7 +24,6 @@ import { progTag, TX, type TextBlock } from './text'
 /** PowerPoint's default scheme: background, text, shadow, title, fill, accent, hyperlink, followed hyperlink */
 const DEFAULT_SCHEME = ['FFFFFF', '000000', '808080', '000000', '00CC99', '3333CC', 'CCCCFF', 'B2B2B2']
 const JUMPS = ['', 'nextslide', 'previousslide', 'firstslide', 'lastslide', 'lastslideviewed', 'endshow']
-const MEDIA_EXTS = new Set(['png', 'jpg', 'bmp', 'gif', 'emf', 'wmf', 'tiff'])
 
 /** placeholder types: footers on masters, title / body on masters and title masters */
 const FOOTER_PH = new Set([7, 8, 9])
@@ -192,8 +193,19 @@ export class PptConverter {
     return { doc: this.doc, styles: this.styles(m), scheme, link: (info) => this.link(info, part), slideNumber, values, nextField: this.nextField }
   }
 
-  private writer(part: Part, env: TextEnv, extra: Partial<ConstructorParameters<typeof DrawingWriter>[0]> = {}): DrawingWriter {
-    return new DrawingWriter({ doc: this.doc, blips: this.blips, media: this.media, pattern: this.pattern, part, env, masters: this.masterShapes, ids: { n: 1 }, ...extra })
+  private packed = new PackedShapes((name, data) => this.pack.addMedia(`ppt/media/${name}`, data))
+  private themes = new Map<Rec, Promise<Record<string, string> | undefined>>()
+
+  /** the colors of the theme PowerPoint 2007 and later write into a master beside its scheme of eight */
+  private themeOf(m: MasterRec | undefined): Promise<Record<string, string> | undefined> {
+    if (!m) return Promise.resolve(undefined)
+    let t = this.themes.get(m.rec)
+    if (!t) this.themes.set(m.rec, (t = packedTheme(m.rec.kid(RT.RoundTripTheme)?.bytes())))
+    return t
+  }
+
+  private writer(part: Part, env: TextEnv, m: MasterRec | undefined, extra: Partial<ConstructorParameters<typeof DrawingWriter>[0]> = {}): DrawingWriter {
+    return new DrawingWriter({ doc: this.doc, blips: this.blips, media: this.media, pattern: this.pattern, part, env, masters: this.masterShapes, ids: { n: 1 }, packed: this.packed, theme: () => this.themeOf(m), ...extra })
   }
 
   async convert(): Promise<Blob> {
@@ -326,7 +338,7 @@ export class PptConverter {
     const values = hfValues(hf)
     const env = this.env(part, m, scheme, number, values)
     const ids = { n: 1 }
-    const w = this.writer(part, env, { slide: s, ids, place: (sh) => sh.ph && this.placeOn(sh.ph.type, title?.rec, m?.rec) })
+    const w = this.writer(part, env, m, { slide: s, ids, place: (sh) => sh.ph && this.placeOn(sh.ph.type, title?.rec, m?.rec) })
     const dg = drawingOf(rec)
     let bg = ''
     if (!(flags & 4)) {
@@ -344,7 +356,7 @@ export class PptConverter {
       if (hf.footer && values?.footer) want.add(9)
       for (const t of own) want.delete(t!)
       if (want.size) {
-        const fw = this.writer(part, env, {
+        const fw = this.writer(part, env, m, {
           ids,
           skip: (sh) => !sh.ph || !want.has(sh.ph.type),
           textFor: (sh, block) => footerText(sh, block, values),
@@ -363,7 +375,7 @@ export class PptConverter {
       const np = new Part(`ppt/notesSlides/notesSlide${n}.xml`)
       np.rel('notesMaster', '../notesMasters/notesMaster1.xml')
       np.rel('slide', `../slides/slide${n}.xml`)
-      const nw = this.writer(np, this.env(np, m, this.ownScheme(notesRef.rec) ?? scheme, number, values), { place: (sh) => sh.ph && this.placeOnNotes(sh.ph.type) })
+      const nw = this.writer(np, this.env(np, m, this.ownScheme(notesRef.rec) ?? scheme, number, values), m, { place: (sh) => sh.ph && this.placeOnNotes(sh.ph.type) })
       const ndg = drawingOf(notesRef.rec)
       const hasText = allShapes(ndg).some((sp) => {
         const sh = shapeInfo(sp)
@@ -407,7 +419,7 @@ export class PptConverter {
     const part = new Part(`ppt/slideMasters/slideMaster${om.n}.xml`)
     const m = om.main
     const env = this.env(part, m, om.scheme)
-    const w = this.writer(part, env)
+    const w = this.writer(part, env, m)
     const dg = drawingOf(m?.rec)
     const bg = (await w.background(dg)) ?? solid(om.scheme[0])
     const shapes = await w.drawing(dg)
@@ -435,7 +447,7 @@ export class PptConverter {
     let name: string
     let type: string
     if (title) {
-      const w = this.writer(part, env)
+      const w = this.writer(part, env, om.main)
       const dg = drawingOf(title.rec)
       if (!(title.flags & 4)) {
         const f = await w.background(dg)
@@ -448,7 +460,7 @@ export class PptConverter {
     } else {
       // the master's placeholders (title / body as title slide placeholders on a title layout)
       const keep = l.kind === 'blank' ? FOOTER_PH : new Set([1, 2, ...FOOTER_PH])
-      const w = this.writer(part, env, { skip: (s) => !s.ph || !keep.has(s.ph.type) })
+      const w = this.writer(part, env, om.main, { skip: (s) => !s.ph || !keep.has(s.ph.type) })
       const remap = l.kind === 'title'
       shapes = await w.drawing(drawingOf(om.main?.rec))
       if (remap) shapes = shapes.replace('<p:ph type="title"/>', '<p:ph type="ctrTitle"/>').replace('<p:ph type="body" idx="1"/>', '<p:ph type="subTitle" idx="1"/>')

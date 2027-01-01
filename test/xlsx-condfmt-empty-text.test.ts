@@ -57,10 +57,12 @@ describe('a formula that gives an empty text', () => {
     expect(await hits(values, is('equal', '$Z$1'))).toEqual([2, 3, 6, 7])
   })
 
-  test('counts for duplicate and unique values, and a cell that holds nothing does not', async () => {
+  test('counts for duplicate and unique values, and a cell that holds nothing is coloured by neither', async () => {
     expect(await hits(values, rule('duplicateValues'))).toEqual([2, 6, 7])
     expect(await hits(values, rule('uniqueValues'))).toEqual([1, 4, 5])
-    expect(await hits([gives(''), null, 4], rule('uniqueValues'))).toEqual([1, 3])
+    // (it is counted, as in Excel: the text is there twice then)
+    expect(await hits([gives(''), null, 4], rule('uniqueValues'))).toEqual([3])
+    expect(await hits([gives(''), null, 4], rule('duplicateValues'))).toEqual([1])
   })
 
   test('is a blank for the rules about blanks, and no number for those that rank', async () => {

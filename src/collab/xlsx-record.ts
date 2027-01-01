@@ -6,7 +6,7 @@
  * nothing in a record: sheets are named by their parts.)
  */
 import { MAX_RESTYLED, packRuns, unpackRuns, type Grown, type Spans, type TableMove, type XEntry, type XRec } from '../core/xlsx/editor'
-import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, wholeColumns, type ColumnRename } from '../core/xlsx/formula'
+import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, growRanges, renameSheetInFormula, shiftFormula, wholeColumns, type ColumnRename, type GrowOp } from '../core/xlsx/formula'
 import { samePanes, shiftPanes } from '../core/xlsx/panes'
 import { shiftCols, shiftedFilter, shiftMerges } from '../core/xlsx/structure'
 import { mapValidations, shiftValidations, type DataValidation } from '../core/xlsx/validation'
@@ -18,8 +18,8 @@ import { checkedComment, type DocComment } from '../core/comments'
 /** a structural change as what follows it needs it; sheets by their part, `name` as they were called when it was made */
 export type SheetChange =
   /** `renames`: the tables and table columns that went with the rows / columns deleted */
-  /** `rows`: the sheet's `rowLimit`, where it is not Excel's */
-  | { kind: 'shift'; path: string; name: string; axis: 'row' | 'col'; at: number; n: number; renames?: HeaderRename[]; rows?: number }
+  /** `rows`: the sheet's `rowLimit`, where it is not Excel's; `grows`: tables whose ranges took the rows inserted in (see `growRanges`) */
+  | { kind: 'shift'; path: string; name: string; axis: 'row' | 'col'; at: number; n: number; renames?: HeaderRename[]; rows?: number; grows?: GrowOp[] }
   | { kind: 'rename'; path: string; name: string; to: string }
   /** `order`: the sheets' names before (for 3-D references), `tables`: the names of the tables the sheet held */
   | { kind: 'drop'; path: string; name: string; order: string[]; tables: string[] }
@@ -185,7 +185,12 @@ export function rewriter(c: SheetChange): (f: string, home: string, key?: number
   }
   const rename = c.renames?.length ? columnRenamer(c.renames) : undefined
   return (f, home, key) => {
-    const g = shiftFormula(f, { sheet: c.name, formulaSheet: home === c.path ? c.name : '\u0000', axis: c.axis, at: c.at, delta: c.n, rows: c.rows })
+    const on = home === c.path ? c.name : '\u0000'
+    let g = shiftFormula(f, { sheet: c.name, formulaSheet: on, axis: c.axis, at: c.at, delta: c.n, rows: c.rows })
+    if (c.grows) {
+      const to = key === undefined || home !== c.path ? key : (movedKey(key, c) ?? undefined)
+      for (const op of c.grows) g = growRanges(g, op, on, to === undefined ? undefined : { r: Math.floor(to / MAX_COL), c: to % MAX_COL })
+    }
     if (!rename) return g
     const [r, col] = key === undefined ? [-1, -1] : [Math.floor(key / MAX_COL), key % MAX_COL]
     return rename(g, c.renames!.find((x) => x.sheet === home && r >= x.area.r0 && r <= x.area.r1 && col >= x.area.c0 && col <= x.area.c1)?.table)
@@ -483,7 +488,8 @@ function step(x: XRec, c: SheetChange): XRec | null {
     for (const v of x.rules) {
       if (dropped(v.sheet)) continue
       const on = shift && v.sheet === shift.path ? shift : undefined
-      const list = (rules: DataValidation[]) => (on ? shiftValidations(rules, on.name, { axis: on.axis, at: on.at, delta: on.n, rows: on.rows }) : mapValidations(rules, (f) => rewrite(f, v.sheet)))
+      const moved = (rules: DataValidation[]) => (on ? shiftValidations(rules, on.name, { axis: on.axis, at: on.at, delta: on.n, rows: on.rows }) : mapValidations(rules, (f) => rewrite(f, v.sheet)))
+      const list = (rules: DataValidation[]) => (shift?.grows ?? []).reduce((all, g) => mapValidations(all, (f) => growRanges(f, g, on ? on.name : '\u0000', undefined, true)), moved(rules))
       const range = v.range && on ? shiftRange(v.range, on.axis, on.at, on.n) : v.range
       if (range === null) continue
       const [before, after] = [list(v.before), list(v.after)]
@@ -578,7 +584,9 @@ interface Held {
  */
 function followed(held: readonly Held[], changes: readonly SheetChange[]): string[] {
   const tables = changes.some((c) => (c.kind === 'drop' ? c.tables.length : c.kind === 'shift' && c.renames?.length))
-  const single = held.map((h) => followsOneByOne(h.text, tables))
+  // (which ranges a table that grew takes along is told by the cell they are in, too)
+  const grows = changes.some((c) => c.kind === 'shift' && c.grows)
+  const single = held.map((h) => (grows && h.text.includes(':')) || followsOneByOne(h.text, tables))
   const together = followFormulas(held.filter((_, i) => !single[i]), changes)
   const rewriters = single.includes(true) ? changes.map(rewriter) : []
   let next = 0

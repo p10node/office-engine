@@ -3,11 +3,17 @@
  * document's (`docxBodyHtml`, `htmlToParas`), with the sizes and fonts the text itself has. A list's bullet or number
  * is the list item's, never a character of the text.
  */
-import { htmlToParas } from '../../core/html'
+import { htmlToParas, type PastedPara } from '../../core/html'
+import { dict } from '../../core/dict'
+import { formatNumber } from '../../core/docx/numbering'
+import { AUTO_TYPES, listCounter } from '../../core/pptx/numbering'
 import { isSymbolFont } from '../../core/symbol'
 import type { Block, Inline, RunSet, RunStyle } from '../../core/docx/types'
 import type { PRunSet } from '../../core/pptx/types'
 import { docxBodyHtml } from '../file/text'
+
+/** the kind of number of a scheme, in a document's words; any other is written as 1., 2., 3. */
+const NUM_FMTS: Record<string, string> = dict({ alphaLc: 'lowerLetter', alphaUc: 'upperLetter', romanLc: 'lowerRoman', romanUc: 'upperRoman' })
 
 /** a run as it is copied: its characters, what is set on it (sizes as the file counts them, a font by its name) and its address */
 export interface ClipRun {
@@ -22,6 +28,10 @@ export interface ClipPara {
   lvl: number
   /** the number of a numbered paragraph */
   n?: number
+  /** the scheme of its number (`a:buAutoNum`), where it is not one of a list 1., 2., 3. */
+  type?: string
+  /** the mark of a bulleted one where it is not •; `own`: the page says it, it is not only the one of its depth */
+  mark?: { text: string; own: boolean }
   algn?: 'left' | 'center' | 'right' | 'justify'
 }
 
@@ -40,7 +50,8 @@ export function clipHtml(paras: ClipPara[]): string {
       const s: RunStyle = { b, i, u: u ? 'single' : undefined, strike, color: color ?? undefined, sz, font, hl: hl ?? undefined, va: baseline ? (baseline > 0 ? 'sup' : 'sub') : undefined }
       return { t: 'text', text: r.text, s, ...(r.href ? { href: r.href } : {}) }
     })
-    const list = p.list && { marker: { text: p.list === 'number' ? `${p.n ?? 1}.` : '•', s: {}, tab: true, ...(p.list === 'number' ? { num: { n: p.n ?? 1, fmt: 'decimal' } } : {}) }, lst: p.list === 'number' ? ('number' as const) : ('bullet' as const) }
+    const fmt = NUM_FMTS[/^(?:alpha|roman)[LU]c/.exec(p.type ?? '')?.[0] ?? ''] ?? 'decimal'
+    const list = p.list && { marker: { text: p.list === 'number' ? `${formatNumber(p.n ?? 1, fmt)}.` : '•', s: {}, tab: true, ...(p.list === 'number' ? { num: { n: p.n ?? 1, fmt } } : {}) }, lst: p.list === 'number' ? ('number' as const) : ('bullet' as const) }
     // (a list's depth is told by its indent, in the steps of a document's)
     return { t: 'p', ps: { ...(p.list ? { indL: 36 * (p.lvl + 1) } : {}), ...(p.algn && p.algn !== 'left' ? { align: p.algn } : {}) }, runs, ...list }
   })
@@ -67,9 +78,38 @@ function setOf(d: RunSet, href: string | undefined): PRunSet {
   return set
 }
 
+const MARKS = { disc: undefined, circle: '○', square: '■' }
+
+/** what is said of the lists of a paste: the numbers their items have on the page, and the marks */
+function lists(paras: PastedPara[]): Pick<ClipPara, 'n' | 'type' | 'mark'>[] {
+  const last = new Map<object | undefined, number[]>()
+  // (as a slide counts the items of lists that begin at 1)
+  const count = listCounter()
+  return paras.map((p) => {
+    const lvl = Math.min(8, p.level ?? 0)
+    if (p.list !== 'number') {
+      count({ lvl, plain: !p.list, text: !!p.runs.length })
+      if (p.list !== 'bullet') return {}
+      const text = p.mark ? MARKS[p.mark] : lvl ? (lvl > 1 ? '■' : '○') : undefined
+      return text ? { mark: { text, own: !!p.mark } } : {}
+    }
+    let of = last.get(p.listId)
+    if (!of) last.set(p.listId, (of = []))
+    const n = p.down ?? p.start ?? (of[lvl] ?? 0) + 1
+    of[lvl] = n
+    of.length = lvl + 1
+    const type = AUTO_TYPES[p.fmt ?? 'decimal'] ?? 'arabicPeriod'
+    const startAt = type === 'arabicPeriod' ? count.startFor(lvl, type, n) : n
+    count({ lvl, auto: { type, startAt }, plain: false, text: true })
+    return { n, ...(type === 'arabicPeriod' && startAt === 1 ? {} : { type }) }
+  })
+}
+
 /** the paragraphs of HTML from the clipboard: their text. Pictures are left out, a table is its lines */
 export function clipRead(html: string): ClipPara[] {
-  const paras = htmlToParas(html, true, { tables: false, paste: true }).map((p): ClipPara => {
+  const read = htmlToParas(html, true, { tables: false, paste: true })
+  const said = lists(read)
+  const paras = read.map((p, i): ClipPara => {
     const runs: ClipRun[] = []
     for (const r of p.runs) {
       if (r.t !== 'text' && r.t !== 'ref') continue
@@ -81,7 +121,7 @@ export function clipRead(html: string): ClipPara[] {
       const text = r.t === 'ref' && r.math ? r.math.delim + r.text + r.math.delim : r.text
       if (text) runs.push({ text, set, ...(href ? { href } : {}) })
     }
-    return { runs, lvl: Math.min(8, p.level ?? 0), ...(p.list ? { list: p.list } : {}) }
+    return { runs, lvl: Math.min(8, p.level ?? 0), ...(p.list ? { list: p.list } : {}), ...said[i], ...(p.align ? { algn: p.align } : {}) }
   })
   return paras.some((p) => p.runs.length) ? paras : []
 }

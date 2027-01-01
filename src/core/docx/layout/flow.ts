@@ -8,7 +8,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { shownBlocks } from '../hidden'
-import { keepBreak, keptRows, repeatsHead } from '../keep-rows'
+import { breakRows, keepBreak, keptRows, repeatsHead, startsPage } from '../keep-rows'
 import { withoutHidden } from '../table-look'
 import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
@@ -788,7 +788,7 @@ class Flow {
     let low = 0
     for (; end < blocks.length; end++) {
       const b = blocks[end]
-      if (b.t === 'p' && end > kept && b.pb) {
+      if (end > kept && (b.t === 'p' ? b.pb : b.t === 'tbl' && startsPage(b))) {
         done = true
         break
       }
@@ -1374,6 +1374,8 @@ class Flow {
   private async placeTable(blocks: Block[], i: number) {
     const t = blocks[i] as Table
     await this.dropRiders()
+    // (the rows that begin a page: a floating table stands where it is placed)
+    const breaks = t.fl ? [] : breakRows(withoutHidden(t))
     let tb = await this.tableBox(t)
     const n = tb.rows.length
     /** where the rows placed so far end (a row cut by a page end) */
@@ -1381,6 +1383,7 @@ class Flow {
     let continued = false
     for (let guard = 0; n > 0; guard++) {
       if (guard > LIMIT_PAGES + n) throw new Error('A table could not be placed on the pages')
+      if (!at?.used && this.page.content && breaks.includes(at?.ri ?? 0)) await this.newPage(this.curSec())
       tb = await this.tableBox(t)
       // (it is not laid over a floating table or a drop cap: it begins below)
       if (!at && this.page.floats.length) this.page.y = belowSolid(this.page.floats, this.frame.x + tb.x, tb.w, this.page.y, tb.rows.reduce((a, r) => a + r.h, 0))
@@ -1415,14 +1418,17 @@ class Flow {
       const keeps = loose ? [] : this.keptOf(t, tb, limit)
       const left = (r: number) => (r === from && used ? tb.rows[r].h - used + tb.rows[r].line : tb.rows[r].h)
       const after = keeps[n - 1] && i + 1 < blocks.length ? (await this.chainNeed(blocks, i + 1, i)).need : 0
-      const upto = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
+      /** the next row that begins a page: the part ends above it at the latest */
+      const stop = breaks.find((r) => r > from)
+      const fit = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
+      const upto = stop !== undefined && !(fit !== undefined && fit < stop) ? stop : fit
       if (upto === from) {
         await this.advance()
         continue
       }
       const part = tb.take(at, this.room, { force: atTop, upto }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
-      const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0)
+      const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0) && part.next.ri !== stop
       if (!part.none && !headOnly) {
         // (in text columns, row by row for the balancing; the rows of a merged cell together)
         if (page.frames.length > 1)
@@ -1437,6 +1443,7 @@ class Flow {
         at = part.next
         if (!at) return
         continued = true
+        if (at.ri === stop && !at.used) continue
       } else continued = !!at
       await this.advance()
     }

@@ -95,11 +95,20 @@ describe('the first value of cells merged goes into the merged cell', () => {
     const res = await op(o, merge('A1:C1'))
     expect(day).toMatch(/\d+\/\d+/)
     expect(await shown(o, 'A1')).toEqual([day])
-    // (told to the view: a format the workbook did not have)
-    expect(res.styles?.length).toBe(1)
-    const xml = await part(o, 'xl/styles.xml')
-    const last = [...xml.slice(xml.indexOf('<cellXfs')).matchAll(/<xf [^>]*>/g)].at(-1)![0]
-    expect([/numFmtId="14"/.test(last), /borderId="1"/.test(last)]).toEqual([true, true])
+    // (told to the view: the formats the workbook did not have. One is the date's in the lines of A1; the other is that of
+    // B1, a cell along the bottom edge that had no line: it gets the one of A1 there, or the box would have a gap)
+    expect(res.styles?.length).toBe(2)
+    const [xml, sheet] = await Promise.all([part(o, 'xl/styles.xml'), part(o, 'xl/worksheets/sheet1.xml')])
+    const xfs = [...xml.slice(xml.indexOf('<cellXfs')).matchAll(/<xf [^>]*>/g)].map((m) => m[0])
+    const borders = xml.slice(xml.indexOf('<borders'), xml.indexOf('</borders>')).split('<border>').slice(1)
+    const of = (ref: string) => {
+      const xf = xfs[Number(sheet.match(new RegExp(`r="${ref}" s="(\\d+)"`))![1])]
+      return { date: /numFmtId="14"/.test(xf), sides: [...borders[Number(xf.match(/borderId="(\d+)"/)![1])].matchAll(/<(\w+) style="thin"/g)].map((m) => m[1]) }
+    }
+    expect(of('A1')).toEqual({ date: true, sides: ['left', 'right', 'top', 'bottom'] })
+    expect(of('B1')).toEqual({ date: true, sides: ['bottom'] })
+    // (C1 has its lines already: its format is the one it had)
+    expect(sheet).toContain('r="C1" s="3"')
   })
 
   test('a link and the parts of a rich text go with the text', async () => {

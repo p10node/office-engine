@@ -86,31 +86,31 @@ describe('a right-to-left paragraph of a slide', () => {
   })
 })
 
-describe('a bullet or number is where the viewer has it: with its line, and aligned in its hanging indent', () => {
+describe('a bullet or number is where the viewer has it: with its line, at the start of its hanging indent', () => {
   // every glyph is 10 px wide; the hanging indent is 40 px
   const item = (algn: string, rtl = 0, mark = '<a:buChar char="•"/>', hang = ' marL="381000" indent="-381000"') => `<a:pPr algn="${algn}" rtl="${rtl}"${hang}>${mark}</a:pPr>`
   /** the left of the mark's first glyph, and of the text's leftmost, in each of the paragraphs */
   const places = async (text: string, ...items: string[]) => (await draw(shape(items.map((x) => para(text, x)).join('')))).lines.map((l) => [l.at(/•/.test(l.text) ? '•' : '1'), Math.min(...[...text].filter((c) => c !== ' ').map((c) => l.at(c)))].map(Math.round))
 
   test('left to right', async () => {
-    expect(await places('abc', item('l'), item('ctr'), item('r'), item('just'))).toEqual([[0, 40], [380, 405], [760, 770], [0, 40]])
+    expect(await places('abc', item('l'), item('ctr'), item('r'), item('just'))).toEqual([[0, 40], [365, 405], [730, 770], [0, 40]])
   })
   test('right to left', async () => {
-    expect(await places('אבג', item('l', 1), item('ctr', 1), item('r', 1), item('just', 1))).toEqual([[30, 0], [410, 365], [790, 730], [790, 730]])
+    expect(await places('אבג', item('l', 1), item('ctr', 1), item('r', 1), item('just', 1))).toEqual([[60, 0], [425, 365], [790, 730], [790, 730]])
   })
   test('a number, one wider than its indent, and a bullet without one', async () => {
     const num = '<a:buAutoNum type="arabicPeriod"/>'
-    expect(await places('abc', item('ctr', 0, num))).toEqual([[375, 405]])
-    expect(await places('abc', item('r', 0, num))).toEqual([[750, 770]])
+    expect(await places('abc', item('ctr', 0, num))).toEqual([[365, 405]])
+    expect(await places('abc', item('r', 0, num))).toEqual([[730, 770]])
     // (20 px of number in an indent of 10)
     expect(await places('abc', item('r', 0, num, ' marL="95250" indent="-95250"'))).toEqual([[750, 770]])
-    // (0.4 of the size after it, at either side)
-    expect(await places('abc', item('ctr', 0, undefined, ''), item('r', 0, undefined, ''))).toEqual([[376, 394], [752, 770]])
+    // (the text right behind it, as PowerPoint has it)
+    expect(await places('abc', item('ctr', 0, undefined, ''), item('r', 0, undefined, ''))).toEqual([[380, 390], [760, 770]])
   })
   test('of lines that wrap it goes with the first', async () => {
     const words = Array(12).fill('abcdefghi').join(' ')
     // (seven words of 9 letters and their spaces are 690 px of the 760)
-    for (const [algn, mark, text] of [['ctr', 50, 75], ['r', 100, 110], ['just', 0, 40]] as const) {
+    for (const [algn, mark, text] of [['ctr', 35, 75], ['r', 70, 110], ['just', 0, 40]] as const) {
       const { lines } = await draw(shape(para(words, item(algn))))
       expect(lines.length).toBe(2)
       expect([lines[0].at('•'), lines[0].at('a')].map(Math.round)).toEqual([mark, text])

@@ -35,9 +35,12 @@ export class ArrayV {
   }
 }
 
-/** Multi-area reference `(A1:B2,D4)`. */
+/** Multi-area reference `(A1:B2,D4)`; `sheets`: the same cells of several sheets (`Jan:Mar!A2:B4`), in their order. */
 export class UnionV {
-  constructor(readonly areas: RangeV[]) {}
+  constructor(
+    readonly areas: RangeV[],
+    readonly sheets = false,
+  ) {}
 }
 
 /**
@@ -58,6 +61,10 @@ export class LambdaV {
     /** the fewest and the most arguments it takes */
     readonly min = 0,
     readonly max = Number.POSITIVE_INFINITY,
+    /** the name of a function of the engine */
+    readonly name?: string,
+    /** several functions in one value (HSTACK(SUM, COUNT)), with names for them perhaps: for GROUPBY and PIVOTBY, no other calls it */
+    readonly many?: (LambdaV | Value)[][],
   ) {}
 }
 
@@ -117,15 +124,21 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
   return parseDateText(t, ofThisYear)
 }
 
-/** Excel "General" text of a number (15 significant digits). */
+/**
+ * The text of a number (15 significant digits), as `&` joins it: all digits up to 1E+20, and below 1 as long as it takes no
+ * more than 20 characters (`0.0000123456789`, but `1.23456789012346E-05`); else with an exponent, past 1E+99 and below
+ * 1E-98 with one digit less (#1573; the results of Excel are those Apache POI keeps for its `NumberToTextConverter`). A
+ * cell shows a number in General otherwise, by its width.
+ */
 export function numToText(n: number): string {
   if (!Number.isFinite(n)) return '#NUM!'
   if (n === 0) return '0'
-  const [mant, ex] = Math.abs(n).toExponential(14).split('e')
+  let [mant, ex] = Math.abs(n).toExponential(14).split('e')
+  if (Math.abs(Number(ex)) > 98) [mant, ex] = Math.abs(n).toExponential(13).split('e')
   const e = Number(ex)
   const digits = mant.replace('.', '').replace(/0+$/, '')
   const sign = n < 0 ? '-' : ''
-  if (e >= 15 || e < -9) {
+  if (e >= 20 || (e < 0 && 1 - e + digits.length > 20)) {
     const m = digits[0] + (digits.length > 1 ? `.${digits.slice(1)}` : '')
     return `${sign}${m}E${e < 0 ? '-' : '+'}${String(Math.abs(e)).padStart(2, '0')}`
   }

@@ -79,8 +79,15 @@ describe('structure on the screen', () => {
       while (sc.parentElement && sc.scrollHeight <= sc.clientHeight + 10) sc = sc.parentElement
       sc.scrollTop = sc.scrollHeight * 0.7
     })
-    // (the page the row stands on is not drawn any more)
-    await expectPoll(() => v.page.locator('.de-pages tr:not(.de-head-copy) [role=columnheader]').count(), 0)
+    // (the page the row stands on is not drawn any more. Where it was still drawn, twice on CI, this says where the view is)
+    const drawn = () =>
+      v.page.evaluate(() => {
+        const sc = document.querySelector<HTMLElement>('.de-scroll')!
+        const pages = [...document.querySelectorAll('.de-page')].map((p) => Math.round(p.getBoundingClientRect().top))
+        const headers = document.querySelectorAll('.de-pages tr:not(.de-head-copy) [role=columnheader]').length
+        return headers ? { headers, top: sc.scrollTop, height: sc.scrollHeight, view: sc.clientHeight, pages } : 'none'
+      })
+    await expectPoll(drawn, 'none')
     const nodes = await tree(v)
     expect(nodes.filter((n) => n.role === 'columnheader').map((n) => n.name)).toContain('Name')
     expect(v.errors).toEqual([])

@@ -21,6 +21,9 @@ const ITEMS: Record<string, StructuredRef['items'][number] | 'this'> = {
   '#this row': 'this',
 }
 
+/** `s` without the blanks around it; a no-break space or a line break there is of the name */
+const bare = (s: string) => s.replace(/^ +| +$/g, '')
+
 /** `'` escapes the next character of a column name */
 const unescape = (s: string) => s.replace(/'([\s\S])/g, '$1')
 
@@ -67,16 +70,23 @@ function parts(inner: string): { text: string; range: boolean }[] | null {
 /** a part of a list in brackets that has none of its own, after one that has them or before */
 const LOOSE = /\[\s*(?:\[(?:'[\s\S]|[^[\]'])*\]\s*[,:]\s*)+[^\s[]|\[\s*[^\s[\]'@][^[\]']*[,:]\s*\[/
 
-/** whether the text may hold a structured reference that `inBrackets` changes */
-export const isLoose = (text: string) => LOOSE.test(text)
+/** blanks around the one part of a reference, or around `#Data`: Excel finds no column by that, and refuses a totals row that says so */
+const SPACED = /\[ +[^ [\]][^[\]]*\]|\[[^[\]]*[^ [\]'] +\]/
 
-/** a structured reference as Excel writes it, each part in brackets of its own: `T[[#This Row],Qty]` is `T[[#This Row],[Qty]]` */
+/** whether the text may hold a structured reference that `inBrackets` changes */
+export const isLoose = (text: string) => LOOSE.test(text) || SPACED.test(text)
+
+/**
+ * A structured reference as Excel writes it, each part in brackets of its own: `T[[#This Row],Qty]` is
+ * `T[[#This Row],[Qty]]`; `T[ Qty ]`, with one part, is `T[Qty]`.
+ */
 export function inBrackets(text: string): string {
   const open = text.indexOf('[')
-  if (open < 0 || !text.endsWith(']') || !LOOSE.test(text)) return text
+  if (open < 0 || !text.endsWith(']') || !isLoose(text)) return text
+  if (!bracketed(text.slice(open + 1, -1))) return `${text.slice(0, open)}[${bare(text.slice(open + 1, -1))}]`
   const list = parts(text.slice(open + 1, -1))
-  if (!list) return text
-  return `${text.slice(0, open)}[${list.map((p, i) => `${i ? (p.range ? ':' : ',') : ''}[${p.text}]`).join('')}]`
+  if (!list?.length) return text
+  return `${text.slice(0, open)}[${list.map((p, i) => `${i ? (p.range ? ':' : ',') : ''}[${/^\s*#/.test(p.text) ? p.text.trim() : p.text}]`).join('')}]`
 }
 
 /** Reads the text of a structured reference (a name token holding brackets); null when it is not one. */
@@ -85,10 +95,10 @@ export function parseStructured(text: string): StructuredRef | null {
   if (open < 0 || text[text.length - 1] !== ']') return null
   const ref: StructuredRef = { items: [], thisRow: false }
   if (open > 0) ref.table = text.slice(0, open)
-  let inner = text.slice(open + 1, -1).trim()
+  let inner = bare(text.slice(open + 1, -1))
   if (inner.startsWith('@')) {
     ref.thisRow = true
-    inner = inner.slice(1).trim()
+    inner = bare(inner.slice(1))
   }
   if (inner === '') return ref
   // one item or column without brackets of its own: Table[Price], Table[#All], Table[@Price]

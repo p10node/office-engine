@@ -50,8 +50,8 @@ function findRegex({ list }: Line, x: Value, last: boolean): number {
 }
 
 /**
- * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: last
- * value >= x (descending). Values of another type are skipped, as Excel does.
+ * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: the
+ * first value equal to x, else the last one above it (descending). Values of another type are skipped, as Excel does.
  */
 function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): number {
   if (dir === 1) return kept?.ready() ? kept.upTo(x, n) : halves(list, x, n)
@@ -61,7 +61,9 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    if (compare(v, x) < 0) break
+    const c = compare(v, x)
+    if (c === 0) return i
+    if (c < 0) break
     best = i
   }
   return best
@@ -70,19 +72,23 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
 /** how many cells a line of `v` has as it is written: those of a whole column are more than the ones read of it */
 const length = (v: Val, { list }: Line, line: 'col' | 'row' | 'all'): number => (v instanceof RangeV ? (line === 'all' ? v.h * v.w : line === 'col' ? v.h : v.w) : list.length)
 
-/** the exact match, else the next larger (dir 1) or next smaller (-1) value: the first of it in the order searched */
+/**
+ * The exact match, else the next larger (dir 1) or next smaller (-1) value: the first of it in the order searched. Every
+ * text is larger than every number, and TRUE than both (#1699).
+ */
 function findNear(of: Line, x: Value, dir: 1 | -1, last: boolean): number {
   const exact = findExact(of, x, false, last)
   if (exact >= 0) return exact
   const known = of.kept?.ready() ? of.kept.beyond(x, dir, last) : undefined
   if (known !== undefined) return known
   const { list } = of
+  if (x === null) return -1
   let best: Value = null
   let i = -1
   for (let n = 0; n < list.length; n++) {
     const k = last ? list.length - 1 - n : n
     const v = list[k]
-    if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
+    if (v === null || v instanceof FormulaError) continue
     const c = compare(v, x)
     if (dir === 1 ? c > 0 && (best === null || compare(v, best) < 0) : c < 0 && (best === null || compare(v, best) > 0)) {
       best = v
@@ -98,18 +104,25 @@ function lookupValue(v: Val, ev: Ev): Value {
   return x
 }
 
+/** the longest text MATCH, VLOOKUP and HLOOKUP look for in cells in no order; a longer one is #VALUE! (#1699) */
+const MAX_SOUGHT = 255
+const sought = (x: Value): Value => {
+  if (typeof x === 'string' && x.length > MAX_SOUGHT) throw ERR.VALUE
+  return x
+}
+
 function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
   const x = lookupValue(a[0], ev) ?? 0
   const d = grid(a[1], ev)
   const idx = whole(ev.scalar(a[2]))
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
-  const size = vertical ? d[0].length : d.length
   if (idx < 1) throw ERR.VALUE
-  if (idx > size) throw ERR.REF
   const keys = line(d, vertical ? 'col' : 'row')
-  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
+  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, sought(x), true)
   if (i < 0) throw ERR.NA
+  // (only now, as Excel: a value that is not in the list is #N/A whatever the column, and IFNA catches it)
+  if (idx > (vertical ? d[0].length : d.length)) throw ERR.REF
   return vertical ? d[i][idx - 1] : d[idx - 1][i]
 }
 
@@ -119,7 +132,7 @@ function match(a: Val[], ev: Ev): number {
   if (d.length > 1 && d[0].length > 1) throw ERR.NA
   const list = line(d, 'all')
   const type = a.length > 2 ? Math.sign(num(ev.scalar(a[2]))) : 1
-  const i = type === 0 ? findExact(list, x, true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
+  const i = type === 0 ? findExact(list, sought(x), true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
   if (i < 0) throw ERR.NA
   return i + 1
 }
@@ -142,6 +155,8 @@ function xlookup(a: Val[], ev: Ev): Val {
   const notFound = a.length > 3 && a[3] !== null ? a[3] : undefined
   const mode = a.length > 4 ? whole(ev.scalar(a[4])) : 0
   const search = a.length > 5 ? whole(ev.scalar(a[5])) : 1
+  // (there is no search by halves for a pattern, #1699)
+  if (mode === 2 && Math.abs(search) === 2) throw ERR.VALUE
   const list = line(look, 'all')
   const last = search < 0
   let i = -1
@@ -164,6 +179,7 @@ function xmatch(a: Val[], ev: Ev): number {
   const mode = a.length > 2 && a[2] !== null ? whole(ev.scalar(a[2])) : 0
   const search = a.length > 3 && a[3] !== null ? whole(ev.scalar(a[3])) : 1
   if (search !== 1 && search !== -1 && search !== 2 && search !== -2) throw ERR.VALUE
+  if (mode === 2 && Math.abs(search) === 2) throw ERR.VALUE
   const list = line(d, 'all')
   const last = search === -1
   let i = -1
@@ -192,8 +208,15 @@ function lookup(a: Val[], ev: Ev): Value {
     vals = line(d, 'col', d[0].length - 1).list
   }
   const i = findApprox(keys, x, 1, length(a[1], keys, along))
-  if (i < 0 || i >= vals.length) throw ERR.NA
-  return vals[i]
+  if (i < 0) throw ERR.NA
+  if (i < vals.length) return vals[i]
+  // a row or a column of results shorter than that of the values goes on in the cells after it, as in Excel (#1707)
+  const to = a[2]
+  if (!(to instanceof RangeV) || (to.h > 1 && to.w > 1)) throw ERR.NA
+  const down = to.h > 1 || (to.w === 1 && d.length > 1)
+  const [r, c] = down ? [to.r0 + i, to.c0] : [to.r0, to.c0 + i]
+  if (r > MAX_ROW || c > MAX_COL) throw ERR.NA
+  return ev.cell(to.sheet, r, c)
 }
 
 function index(a: Val[], ev: Ev): Val {
@@ -202,7 +225,7 @@ function index(a: Val[], ev: Ev): Val {
     const k = a.length > 3 ? int(ev.scalar(a[3])) : 1
     if (k < 1 || k > src.areas.length) throw ERR.REF
     src = src.areas[k - 1]
-  }
+  } else if (a.length > 3 && a[3] !== null && whole(ev.scalar(a[3])) !== 1) throw ERR.REF
   const h = src instanceof RangeV || src instanceof ArrayV ? src.h : 1
   const w = src instanceof RangeV || src instanceof ArrayV ? src.w : 1
   let r = whole(ev.scalar(a[1]))
@@ -266,15 +289,22 @@ function offset(a: Val[], ev: Ev, top: boolean): Val {
   return new RefsV(Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => guard(() => at(i, j)))))
 }
 
-/** R1C1 text (absolute R2C3 or relative R[1]C[-1]) relative to the formula cell. */
+const R1C1 = '(?:R(\\[-?\\d+\\]|\\d*))?(?:C(\\[-?\\d+\\]|\\d*))?'
+const RE_R1C1 = new RegExp(`^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(?=[RC])${R1C1}(?:(:)(?=[RC])${R1C1})?$`, 'i')
+
+/**
+ * R1C1 text (absolute R2C3 or relative R[1]C[-1]) relative to the formula cell; without its row a whole column (`C5`),
+ * without its column a whole row (#1705).
+ */
 function parseR1C1(text: string, ev: Ev): RefAddr | null {
-  const m = /^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(R(\[-?\d+\]|\d*)C(\[-?\d+\]|\d*))(?::(R(\[-?\d+\]|\d*)C(\[-?\d+\]|\d*)))?$/i.exec(text.trim())
+  const m = RE_R1C1.exec(text.trim())
   if (!m) return null
+  const [, , , row, col, two, row2 = two ? undefined : row, col2 = two ? undefined : col] = m
+  // (`R1C1:C3` is none)
+  if ((row === undefined) !== (row2 === undefined) || (col === undefined) !== (col2 === undefined)) return null
   const part = (t: string, base: number) => (t === '' ? base : t[0] === '[' ? base + Number(t.slice(1, -1)) : Number(t) - 1)
-  const r0 = part(m[4], ev.r)
-  const c0 = part(m[5], ev.c)
-  const r1 = m[6] ? part(m[7], ev.r) : r0
-  const c1 = m[6] ? part(m[8], ev.c) : c0
+  const [r0, r1] = row === undefined ? [0, MAX_ROW] : [part(row, ev.r), part(row2!, ev.r)]
+  const [c0, c1] = col === undefined ? [0, MAX_COL] : [part(col, ev.c), part(col2!, ev.c)]
   const sheet = m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2]
   return {
     sheet,
@@ -296,6 +326,8 @@ function indirect(a: Val[], ev: Ev, top: boolean): Val {
   const a1 = a.length > 1 ? bool(ev.scalar(a[1])) : true
   const ref = (t: Value): Val => {
     const text = str(t)
+    // (nothing may stand before it, not a space either)
+    if (/^\s/.test(text)) throw ERR.REF
     // (R1C1 text may also be a name or a table's: what is no R1C1 cell is read as A1 text is)
     const r = a1 ? null : parseR1C1(text, ev)
     if (!r) return ev.reference(text, a1)
@@ -322,7 +354,7 @@ function indirect(a: Val[], ev: Ev, top: boolean): Val {
 function rowcol(a: Val[], ev: Ev, top: boolean, isRow: boolean): Val {
   if (!a.length || a[0] === null) return (isRow ? ev.r : ev.c) + 1
   const v = a[0]
-  if (!(v instanceof RangeV)) throw ERR.VALUE
+  if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.VALUE
   const start = isRow ? v.r0 : v.c0
   const n = isRow ? v.h : v.w
   if (n === 1 || top) return start + 1

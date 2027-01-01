@@ -34,6 +34,8 @@ export const P = {
   pVertices: 0x0145,
   pSegmentInfo: 0x0146,
   adjustValue: 0x0147,
+  pGuides: 0x0156,
+  pInscribe: 0x0157,
   fillType: 0x0180,
   fillColor: 0x0181,
   fillOpacity: 0x0182,
@@ -73,6 +75,7 @@ export const P = {
   dxWidthHR: 0x0396,
   shapeName: 0x0380,
   description: 0x0381,
+  metroBlob: 0x03a9,
   groupBooleans: 0x03bf,
   layoutBooleans: 0x053f,
 } as const

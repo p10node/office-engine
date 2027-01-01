@@ -63,6 +63,9 @@ export function ellipsis(text: string, max: number, size: number, bold?: boolean
 
 export type TimeUnit = 'days' | 'months' | 'years'
 
+/** the most days an axis of dates goes over */
+export const MAX_DAYS = 100_000
+
 /** the number of a date's day, month or year: what a date axis gives one band */
 export function unitOf(d: number, unit: TimeUnit, date1904: boolean): number {
   if (unit === 'days') return Math.floor(d)

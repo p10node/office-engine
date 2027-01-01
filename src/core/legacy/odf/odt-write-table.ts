@@ -4,7 +4,7 @@
  * source's columns, rows and cells; a new one gets styles of its own.
  */
 import { escAttr, kidOf, kidsOf, local, type RNode } from '../../raw'
-import { children, descendants, type ONode, textContent } from './common'
+import { children, descendants, isRtl, type ONode, textContent } from './common'
 import { cutShort } from './odt-table'
 import type { Block } from './odt-write-blocks'
 import { CannotSave } from './odt-write-inline'
@@ -214,9 +214,10 @@ function rebuilt(host: TableWriteHost, table: ONode, was: Grid, now: Grid, owns:
   const [w0, w1] = [was.cols, now.cols].map((l) => l.reduce((a, b) => a + b, 0))
   let tag = host.tag(table)
   if (Math.abs(w0 - w1) > 20) {
-    const align = host.styles.tableAlign(table.attrs['table:style-name'])
+    const tp = host.styles.table(table.attrs['table:style-name'])
+    const align = tp['table:align']
     const style = host.styles.like('table', table.attrs['table:style-name'], {
-      groups: { 'style:table-properties': { 'style:width': pts(w1), 'style:rel-width': undefined, 'table:align': align === undefined || align === 'margins' ? 'left' : align } },
+      groups: { 'style:table-properties': { 'style:width': pts(w1), 'style:rel-width': undefined, 'table:align': align === undefined || align === 'margins' ? (isRtl(tp) ? 'right' : 'left') : align } },
     })
     tag = host.retag(tag, { 'table:style-name': style })
   }
@@ -324,7 +325,8 @@ function newTable(host: TableWriteHost, b: Block, g: Grid): string {
   const width = g.cols.reduce((a, w) => a + w, 0)
   const pr = kidOf(b.node, 'tblPr')
   const lines = kidOf(pr, 'tblBorders')
-  const style = host.styles.add('table', (n) => `<style:style style:name="${n}" style:family="table"><style:table-properties style:width="${pts(width)}" table:align="left" table:border-model="collapsing"/></style:style>`)
+  const rtl = !!kidOf(pr, 'bidiVisual')
+  const style = host.styles.add('table', (n) => `<style:style style:name="${n}" style:family="table"><style:table-properties style:width="${pts(width)}" table:align="${rtl ? 'right' : 'left'}"${rtl ? ' style:writing-mode="rl-tb"' : ''} table:border-model="collapsing"/></style:style>`)
   const rows = writeRows(g, (row, r) => ({
       open: '<table:table-row>',
       cell: (cell, attrs) => {

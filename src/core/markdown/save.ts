@@ -963,7 +963,7 @@ function body(u: Unit, pictures: Known, html = false, tags = 0): string[] {
     if (runs[0].raw === undefined) runs = [{ ...runs[0], t: runs[0].t.replace(/^ +/, '') }, ...runs.slice(1)]
   }
   const text = inline(runs, pictures, false, html, !!u.h || !!task, tags)
-  if (u.h) return [`${'#'.repeat(u.h)} ${texLines(text).replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
+  if (u.h) return [`${task}${'#'.repeat(u.h)} ${texLines(text).replace(/\\\n/g, ' ').replace(/(\s)(#+)$/, '$1\\$2')}`]
   return behindAWord(task + text).split('\n').flatMap((l, i) => texLines(i || !task ? lead(l) : l).split('\n'))
 }
 
@@ -1641,7 +1641,7 @@ function blocksLines(blocks: Block[], out: string[] = []): string[] {
         continue
       }
       const h = b.ps.outline !== undefined && b.ps.outline < 6 ? b.ps.outline + 1 : 0
-      const list = h ? '' : b.lst === 'number' ? 'number' : b.lst === 'bullet' ? 'bullet' : ''
+      const list = b.lst === 'number' ? 'number' : b.lst === 'bullet' ? 'bullet' : ''
       out.push(`${h} ${list} ${b.runs.map((r) => (r.tc?.k === 'del' ? '' : r.t === 'img' || (r.t === 'ref' && r.math) ? '\uFFFC' : r.t === 'text' && !r.s.vanish ? letters(r.text, !!r.s.i && h < 5, !!r.s.strike, r.href) : '')).join('')}`)
       if (b.ps.bBottom) out.push('\uFFFCrule')
     }

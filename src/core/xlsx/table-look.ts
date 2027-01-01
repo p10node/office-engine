@@ -3,10 +3,10 @@
  * conditional formats, worked out for the block of rows asked for and put on it as looks (`RowOut.cf`), which the
  * grid, the printed pages, the PDF and the web page all draw. Nothing of it is written into a cell or the file.
  *
- * What a cell's format says wins over the table's, property by property: its fill; its font color, unless it is the
- * theme's text color or automatic (`XfInfo.ink`); bold, italic, underline and strikethrough where it has them (a font
- * without one says nothing); and each side of its border, also the side a neighbor gives the same edge. A color of the
- * number format (`[Red]`) shows over the table's font color too.
+ * What a cell's format says wins over the table's, property by property: its fill, unless it is that of the Normal
+ * style; its font color, unless it is the theme's text color or automatic (`XfInfo.ink`); bold, italic, underline and
+ * strikethrough where it has them (a font without one says nothing); and each side of its border, also the side a
+ * neighbor gives the same edge. A color of the number format (`[Red]`) shows over the table's font color too.
  *
  * The table's lines are only marked here as the table's (`weakSides`). Which line an edge shows is settled where edges
  * are (`borders.ts`), by those who draw: they know both sides of it, in this block or beside it, shown or hidden.
@@ -390,7 +390,8 @@ function tableRuns(wb: XlsxWorkbook, d: SheetData, t: TableInfo, style: Style, f
             const { lines: _, size: __, ...props } = p
             for (const [name, v] of Object.entries(props)) if (v !== undefined) (said as Record<string, unknown>)[name] = v
           }
-          if (said.background !== undefined && xf.css.background === undefined) css.background = said.background
+          // (the fill of the Normal style, which every cell has, is none of the cell's own)
+          if (said.background !== undefined && (xf.css.background === undefined || xf.css.background === xfs[0].css.background)) css.background = said.background
           if (said.color !== undefined && !formatColor) css.color = xf.ink ?? said.color
           if (said.b !== undefined && xf.css.fontWeight === undefined) css.fontWeight = said.b ? 700 : 400
           if (said.i !== undefined && xf.css.fontStyle === undefined) css.fontStyle = said.i ? 'italic' : 'normal'

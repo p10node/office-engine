@@ -648,7 +648,7 @@ describe('OpenDocument text → DOCX', () => {
         '<text:p>a<text:change text:change-id="c1"/>b<office:annotation><text:p>comment</text:p></office:annotation>c<text:ruby><text:ruby-base>漢</text:ruby-base><text:ruby-text>kan</text:ruby-text></text:ruby></text:p>',
     })
     const { paras, blocks } = await open(bytes)
-    expect(paras.map(textOf)).toEqual(['before', 'in columns', 'nested', 'Contents', 'Intro\t1', 'abc漢'])
+    expect(paras.map(textOf)).toEqual(['before', 'in columns', 'nested', 'Contents', 'Intro\t1', 'abc[漢]'])
     const sects = blocks.filter((b) => b.t === 'sect')
     expect(sects.map((s) => s.t === 'sect' && [s.kind, s.page.cols])).toEqual([
       ['nextPage', undefined],

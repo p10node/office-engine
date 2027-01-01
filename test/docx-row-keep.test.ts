@@ -1,6 +1,6 @@
 /**
  * "Keep with next" on the paragraphs of table rows (#754): the rows stay on one page, in the PDF and by the view's
- * pagination, which decide by `keep-rows.ts`.
+ * pagination, which decide by `keep-rows.ts`. And "Page break before" on them (#1734).
  */
 import { describe, expect, test } from 'bun:test'
 import { FontBook } from '../src/core/font'
@@ -139,5 +139,93 @@ describe('rows kept with the next', () => {
   test('without "keep with next" the table is cut as before', async () => {
     const t = tbl(row('a'), row('b'), row('c')) + para('End')
     expect(await pages(before(PAGE - 1) + t, ['a', 'b', 'c'])).toEqual([1, 2, 2])
+  })
+})
+
+const PB = '<w:pageBreakBefore/>'
+describe('rows that begin a page', () => {
+  const HEAD = '<w:cantSplit/><w:tblHeader/>'
+
+  test('a row goes to a new page, with the rows after it', async () => {
+    const t = (split: string) => para('p') + tbl(row('a', '', split), row('b', '', split), row('c', PB, split), row('d', '', split), row('e', PB, split)) + para('End')
+    for (const split of ['<w:cantSplit/>', '']) expect(await pages(t(split), ['p', 'a', 'b', 'c', 'd', 'e', 'End'])).toEqual([1, 1, 1, 2, 2, 3, 3])
+  })
+
+  test('so does the table when it is its first row, but no page is left empty', async () => {
+    const t = tbl(row('a', PB), row('b')) + para('End')
+    expect(await pages(para('p') + t, ['p', 'a', 'b', 'End'])).toEqual([1, 2, 2, 2])
+    expect(await pages(t, ['a', 'b', 'End'])).toEqual([1, 1, 1])
+    // (where the page is full already the row begins the next one, not the one after it)
+    expect(await pages(before(PAGE) + t, ['p53', 'a', 'End'])).toEqual([1, 2, 2])
+    expect(await pages(before(PAGE - 1) + tbl(row('x'), row('a', PB)), ['x', 'a'])).toEqual([1, 2])
+  })
+
+  test('the paragraph of any cell counts, but only the first of it', async () => {
+    const other = tbl(row('a'), row('b', '', '', cell('x', PB))) + para('End')
+    expect(await pages(other, ['a', 'b', 'End'])).toEqual([1, 2, 2])
+    const later = tbl(row('a'), `<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${para('b')}${para('later', PB)}</w:tc></w:tr>`, row('c'))
+    expect(await pages(later, ['a', 'b', 'c'], { b: 2 })).toEqual([1, 1, 1])
+    const inner = tbl(row('a'), `<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${tbl(row('in', PB))}${para('')}</w:tc></w:tr>`, row('c'))
+    expect((await pdf(inner)).length).toBe(1)
+  })
+
+  test('header rows repeat above it, and do not begin a page themselves but for the first', async () => {
+    const t = tbl(row('H', '', HEAD), row('a'), row('b', PB)) + para('End')
+    expect(await pages(para('p') + t, ['a', 'b', 'End'])).toEqual([1, 2, 2])
+    expect((await pdf(para('p') + t))[1]).toEqual(['H', 'b', 'End'])
+    const first = tbl(row('H', '', HEAD), row('a', PB), row('b')) + para('End')
+    expect(await pages(para('p') + first, ['a', 'b', 'End'])).toEqual([2, 2, 2])
+    expect(await pdf(para('p') + first)).toEqual([['p', 'H'], ['H', 'a', 'b', 'End']])
+    const two = tbl(row('H', PB, HEAD), row('I', PB, HEAD), row('a')) + para('End')
+    expect(await pages(para('p') + two, ['p', 'H', 'I', 'a', 'End'])).toEqual([1, 2, 2, 2, 2])
+  })
+
+  test('nothing is kept with it', async () => {
+    const t = tbl(row('a', KEEP), row('b', KEEP), row('c', PB + KEEP), row('d')) + para('End')
+    expect(await pages(before(PAGE - 2) + t, ['a', 'b', 'c', 'd'])).toEqual([1, 1, 2, 2])
+    expect(await pages(before(3) + para('Lead', KEEP) + tbl(row('a', PB)), ['Lead', 'a'])).toEqual([1, 2])
+  })
+
+  test('long tables, a row after a page end and several columns', async () => {
+    const long = (at: number[]) => tbl(...Array.from({ length: 130 }, (_, i) => row(`r${i}`, at.includes(i) ? PB : ''))) + para('End')
+    expect(await pages(long([10, 70]), ['r9', 'r10', 'r63', 'r64', 'r69', 'r70', 'r123', 'r124', 'End'])).toEqual([1, 2, 2, 3, 3, 4, 4, 5, 5])
+    // (the row that begins a page where one begins anyway)
+    expect(await pages(long([54, 108]), ['r53', 'r54', 'r107', 'r108', 'End'])).toEqual([1, 2, 2, 3, 3])
+  })
+
+  test('a cell merged down past it, and a floating table, which stands where it is placed', async () => {
+    const m = (text: string, v: string, pPr = '') => `<w:tr>${`<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:vMerge${v}/></w:tcPr>${para(v ? 'M' : '')}</w:tc>`}${cell(text, pPr)}</w:tr>`
+    const got = await pdf(para('p') + tbl(m('a', ' w:val="restart"'), m('b', ''), m('c', '', PB)) + para('End'))
+    expect(got).toEqual([['p', 'M', 'a', 'b'], ['c', 'End']])
+    const float = tbl(row('a'), row('b', PB)).replace('<w:tblPr>', '<w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" w:tblpX="5000" w:tblpY="5000"/>')
+    expect((await pdf(para('p') + float + para('End'))).length).toBe(1)
+  })
+
+  test('made-up documents: such a row is the first of its page, and both make the same pages', async () => {
+    let seed = 1734
+    const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n
+    for (let d = 0; d < 120; d++) {
+      const words: string[] = []
+      const begin: string[] = []
+      let body = ''
+      for (let t = 0; t < 3; t++) {
+        for (let i = rnd(3) ? rnd(40) : 0; i > 0; i--) body += para((words.push(`p${words.length}`), words.at(-1)!), rnd(9) ? '' : KEEP)
+        const heads = rnd(3) ? 0 : 1 + rnd(2)
+        const n = heads + 1 + rnd(rnd(3) ? 6 : 90)
+        const rows = Array.from({ length: n }, (_, r) => {
+          const text = `r${words.length}`
+          words.push(text)
+          const pb = !rnd(n > 10 ? 12 : 4)
+          if (pb && (!r || r >= heads)) begin.push(text)
+          return row(text, (pb ? PB : '') + (rnd(5) ? '' : KEEP), `<w:cantSplit/>${r < heads ? '<w:tblHeader/>' : ''}`)
+        })
+        body += tbl(...rows) + para((words.push(`e${words.length}`), words.at(-1)!))
+      }
+      const [a, b] = [await pdf(body), await view(body)]
+      const of = (got: string[][]) => words.map((w) => `${w} ${got.findIndex((p) => p.includes(w)) + 1}`)
+      expect({ d, pages: of(b) }).toEqual({ d, pages: of(a) })
+      // (the view's pages are without the header rows shown again)
+      expect({ d, first: begin.filter((w) => !b.some((p) => p[0] === w)) }).toEqual({ d, first: [] })
+    }
   })
 })

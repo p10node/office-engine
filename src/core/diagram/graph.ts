@@ -62,7 +62,25 @@ export interface Section {
   grid?: boolean
   /** the side each cell is put to, by row and column, where one is told (Graphviz `\l`, `\r`) */
   align?: ('l' | 'c' | 'r' | undefined)[][]
+  /** how the texts of each row are written, where not all are as the section says */
+  looks?: Look[]
 }
+
+/** of a member of a class: an abstract one is in italics, a static one underlined */
+export interface Look {
+  italic?: boolean
+  underline?: boolean
+}
+
+/** a member of a class: its text without the signs that say what it is */
+export type Member = Look & { text: string }
+
+/** the compartment of a class that holds `members` */
+export const memberSection = (members: Member[], title?: string): Section => ({
+  title,
+  rows: members.map((m) => [m.text]),
+  looks: members.map(({ italic, underline }) => ({ italic, underline })),
+})
 
 export interface GNode {
   id: string
@@ -549,7 +567,7 @@ function drawSections(svg: Svg, n: GNode, x: number, y: number, w: number) {
     const lh = lineHeight(SMALL)
     s.rows.forEach((row, r) => {
       const ty = top + 5 + r * lh + lh / 2
-      const look = { size: SMALL, bold: s.bold, italic: s.italic, color: n.style?.color }
+      const look = { size: SMALL, bold: s.bold, italic: s.italic, color: n.style?.color, ...s.looks?.[r] }
       if (s.center || (row.length === 1 && k === 0)) {
         const side = s.align?.[r]?.[0]
         svg.text(side === 'l' ? x + PX : side === 'r' ? x + w - PX : x + w / 2, ty, row.join(' '), { anchor: side === 'l' ? 'start' : side === 'r' ? 'end' : 'middle', ...look })

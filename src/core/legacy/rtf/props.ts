@@ -8,6 +8,7 @@
 import { HIGHLIGHT } from '../../docx/styles'
 import { escAttr } from '../../raw'
 import { dict } from '../../dict'
+import { isComplexLang } from './lang'
 
 export type Side = 't' | 'l' | 'b' | 'r' | 'btw' | 'h' | 'v' | 'tl2br' | 'tr2bl'
 
@@ -68,6 +69,9 @@ export interface Chp {
   del?: boolean
   delA?: number
   delD?: number
+  /** the text runs from right to left; it is of a complex script (`State.rtl`, `State.cs1`) */
+  rtl?: boolean
+  cs1?: boolean
   /** language tags of the text and of its East Asian characters */
   lang?: string
   langEA?: string
@@ -214,6 +218,9 @@ export const BORDER: Record<string, string> = dict({
 
 // ---------------------------------------------------------------- run properties
 
+/** what `\lang` is the language of: Word has one of its own for text of a complex script */
+const langKind = (c: Chp) => ((c.rtl || c.cs1) && isComplexLang(c.lang) ? 'bidi' : 'val')
+
 const onOff = (tag: string, v: boolean | undefined) => (v ? `<w:${tag}/>` : `<w:${tag} w:val="0"/>`)
 
 type Frag<T> = { fields: (keyof T)[]; xml: (x: T, t: Tables) => string }
@@ -276,10 +283,12 @@ const R_KEYS: Frag<Chp>[] = [
     },
   },
   { fields: ['va'], xml: (c) => `<w:vertAlign w:val="${c.va ?? 'baseline'}"/>` },
+  { fields: ['rtl'], xml: (c) => onOff('rtl', c.rtl) },
+  { fields: ['cs1'], xml: (c) => onOff('cs', c.cs1) },
   { fields: ['em'], xml: (c) => `<w:em w:val="${c.em ?? 'none'}"/>` },
   {
     fields: ['lang', 'langEA'],
-    xml: (c) => (c.lang || c.langEA ? `<w:lang${c.lang ? ` w:val="${c.lang}"` : ''}${c.langEA ? ` w:eastAsia="${c.langEA}"` : ''}/>` : ''),
+    xml: (c) => (c.lang || c.langEA ? `<w:lang${c.lang ? ` w:${langKind(c)}="${c.lang}"` : ''}${c.langEA ? ` w:eastAsia="${c.langEA}"` : ''}/>` : ''),
   },
 ]
 

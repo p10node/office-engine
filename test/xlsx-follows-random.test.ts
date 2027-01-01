@@ -42,9 +42,48 @@ function shiftRef(g: Ref, rows_: boolean, i: number, n: number): Ref {
   return s && (rows_ ? { ...g, r0: s[0], r1: s[1] } : { ...g, c0: s[0], c1: s[1] })
 }
 
+/**
+ * What is left of a reference the block was put on, cell by cell (undefined: no other than before): what is neither
+ * written over nor moved, if that is one rectangle; where nothing is, its cells that moved; both together, one
+ * rectangle, where the cells that moved went over the other end; and what is around both, where its middle went past an end.
+ */
+function writtenOver(g: NonNullable<Ref>, b: Range, dr: number, dc: number): Ref | undefined {
+  const to = { r0: b.r0 + dr, c0: b.c0 + dc, r1: b.r1 + dr, c1: b.c1 + dc }
+  if (g.kind === 'cols' || g.kind === 'rows' || !meets(g, to)) return undefined
+  const stays: [number, number][] = []
+  const went: [number, number][] = []
+  for (let r = g.r0; r <= g.r1; r++)
+    for (let c = g.c0; c <= g.c1; c++) {
+      const cell = { r0: r, c0: c, r1: r, c1: c }
+      if (meets(b, cell)) went.push([r + dr, c + dc])
+      else if (!meets(to, cell)) stays.push([r, c])
+    }
+  const one = (list: [number, number][]): Ref => {
+    const [rs, cs] = [list.map(([r]) => r), list.map(([, c]) => c)]
+    const box = { r0: Math.min(...rs), c0: Math.min(...cs), r1: Math.max(...rs), c1: Math.max(...cs) }
+    return (box.r1 - box.r0 + 1) * (box.c1 - box.c0 + 1) === list.length ? { ...g, ...box } : null
+  }
+  if (!stays.length) return went.length ? one(went) : null
+  if (!went.length) return one(stays) ?? undefined
+  // (the block goes straight over the other end, or past it, and holds nothing else before the range)
+  const past = (lo: number, hi: number, x0: number, x1: number, d: number) => (d > 0 ? x0 === lo && x1 + d >= hi : x1 === hi && x0 + d <= lo)
+  const straight = dr && !dc ? past(g.r0, g.r1, b.r0, b.r1, dr) : dc && !dr ? past(g.c0, g.c1, b.c0, b.c1, dc) : false
+  if (straight) return one([...stays, ...went]) ?? undefined
+  // (its middle, across all of it, goes straight over one end and past it: every cell of it that is left is in the new one)
+  const [lines, across] = dr ? [stays.map(([r]) => r), b.c0 <= g.c0 && b.c1 >= g.c1] : [stays.map(([, c]) => c), b.r0 <= g.r0 && b.r1 >= g.r1]
+  if (!(dr && dc) && across && lines.some((x) => x < (dr ? b.r0 : b.c0)) && lines.some((x) => x > (dr ? b.r1 : b.c1))) {
+    const all = [...stays, ...went]
+    const out = { ...g, r0: Math.min(...all.map(([r]) => r)), c0: Math.min(...all.map(([, c]) => c)), r1: Math.max(...all.map(([r]) => r)), c1: Math.max(...all.map(([, c]) => c)) }
+    return holds(g, out) ? undefined : { ...out, r0: Math.min(out.r0, g.r0), c0: Math.min(out.c0, g.c0), r1: Math.max(out.r1, g.r1), c1: Math.max(out.c1, g.c1) }
+  }
+  return undefined
+}
+
 function moveRef(g: Ref, b: Range, dr: number, dc: number): Ref {
   if (!g) return g
   if (holds(b, g)) return { ...g, r0: g.r0 + dr, r1: g.r1 + dr, c0: g.c0 + dc, c1: g.c1 + dc }
+  const over = writtenOver(g, b, dr, dc)
+  if (over !== undefined) return over
   if (g.kind === 'cell') return g
   const out = { ...g }
   if (dr && !dc && g.kind !== 'cols' && b.c0 <= g.c0 && b.c1 >= g.c1) {

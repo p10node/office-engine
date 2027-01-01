@@ -166,6 +166,10 @@ export interface OpenResult {
   readAnew?: true
   /** a Markdown file with HTML in it, read as another document before revision 138 (see `MARKDOWN_HTML_REV`) */
   readHtml?: true
+  /** a Markdown file with a heading as the text of a list item (`- ## Fruit`), which was an empty item and a heading below it before revision 162 (see `MARKDOWN_ITEM_REV`) */
+  itemHeads?: true
+  /** a Markdown or HTML file with a block of Mermaid or PlantUML, drawn or not (see `DRAWN_REV`) */
+  umlBlocks?: true
   /**
    * A CSV / TSV file with columns read as dates: 'file' where the file itself says how, 'order' where
    * `OpenParams.dateOrder` decided for one of them (see `DATES_REV`)

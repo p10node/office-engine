@@ -212,6 +212,7 @@ export interface Tc {
   va: number
   /** the text's direction (TextFlow: 0 as usual, 1 turned down, 3 turned up…) */
   flow: number
+  /** top, left, bottom, right, from the top left down, from the top right down (undefined: not set) */
   brc: (Brc | undefined)[]
   shd?: string
   w?: number
@@ -240,6 +241,8 @@ export interface Tap {
   widthFts: number
   width: number
   pad: (number | undefined)[]
+  /** half the room between two cells, twips */
+  spacing: number
   wBefore: number
 }
 
@@ -286,7 +289,7 @@ export const defaultSep = (): Sep => ({
   lnnMod: 0, dxaLnn: 0, lnc: 0, lnnMin: 0, pgBrc: [null, null, null, null], pgbProp: 0, ftn: {}, aftn: {},
 })
 
-export const emptyTap = (): Tap => ({ jc: 0, gapHalf: 0, rowH: 0, cantSplit: false, header: false, bidi: false, centers: [], tc: [], brc: [], widthFts: 0, width: 0, pad: [], wBefore: 0, pc: 0, xAbs: 0, yAbs: 0, fromText: [0, 0, 0, 0], noOverlap: false })
+export const emptyTap = (): Tap => ({ jc: 0, gapHalf: 0, rowH: 0, cantSplit: false, header: false, bidi: false, centers: [], tc: [], brc: [], widthFts: 0, width: 0, pad: [], spacing: 0, wBefore: 0, pc: 0, xAbs: 0, yAbs: 0, fromText: [0, 0, 0, 0], noOverlap: false })
 
 const newTc = (): Tc => ({ hm: 0, vm: 0, va: 0, flow: 0, brc: [], pad: [] })
 
@@ -639,7 +642,7 @@ export function applyTap(t: Tap, g: Uint8Array): void {
       case 0xd62f: {
         const flags = b.u8(p + 3)
         const v = op === 0xd620 ? brc80(b, p + 4) : brc(b, p + 4)
-        for (const tc of cells(b.u8(p + 1), b.u8(p + 2))) for (let s = 0; s < 4; s++) if (flags & (1 << s)) tc.brc[s] = v
+        for (const tc of cells(b.u8(p + 1), b.u8(p + 2))) for (let s = 0; s < 6; s++) if (flags & (1 << s)) tc.brc[s] = v
         break
       }
       case 0xd61a:
@@ -679,6 +682,9 @@ export function applyTap(t: Tap, g: Uint8Array): void {
         } else for (const tc of cells(b.u8(p + 1), b.u8(p + 2))) for (let s = 0; s < 4; s++) if (sides & (1 << s)) tc.pad[s] = v
         break
       }
+      case 0xd633:
+        if (b.u8(p) === 6 && b.u8(p + 4) === 3) t.spacing = b.u16(p + 5)
+        break
       case 0xd635:
         for (const tc of cells(b.u8(p + 1), b.u8(p + 2))) if (b.u8(p + 3) === 3) tc.w = b.i16(p + 4)
         break

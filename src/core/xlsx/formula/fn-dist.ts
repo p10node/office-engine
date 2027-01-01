@@ -1,5 +1,5 @@
 /** Statistical distributions and their tests: normal, t, chi-square, F, beta, gamma, and the discrete ones. */
-import { A, flat, grid, INF, nums, opt, S, type Ev, type FnDef } from './fn'
+import { A, flat, grid, INF, nums, ofRanges, opt, S, type Ev, type FnDef } from './fn'
 import { pairs } from './fn-describe'
 import { betaI, betaPower, choose, erf, factorial, gamma, gammaln, gammaP, gammaPower, gammaQ, invert, lnBeta, normCdf, normInv, normPdf } from './special'
 import { ERR, FormulaError, type Value } from './types'
@@ -200,9 +200,9 @@ function betaDist(x: number, a: number, b: number, cum: boolean, A_: number, B_:
 
 function betaInv(p: number, a: number, b: number, A_: number, B_: number): number {
   if (a <= 0 || b <= 0) throw ERR.NUM
-  if (p <= 0 || p > 1) throw ERR.NUM
+  // (Microsoft's page allows 1; Excel does not, #1682)
+  if (p <= 0 || p >= 1) throw ERR.NUM
   if (A_ >= B_) throw ERR.NUM
-  if (p === 1) return B_
   const t = invCdf((x) => betaI(x, a, b), (x) => betaI(1 - x, b, a, x), p, false, 0, 1)
   return A_ + t * (B_ - A_)
 }
@@ -326,9 +326,9 @@ function hypgeomDist(x: number, n: number, K: number, M: number, cum: boolean): 
 }
 
 function negbinomDist(f: number, s: number, p: number, cum: boolean): number {
-  if (p < 0 || p > 1) throw ERR.NUM
+  // (Microsoft's page allows 0; Excel does not, #1682)
+  if (p <= 0 || p > 1) throw ERR.NUM
   if (f < 0 || s < 1) throw ERR.NUM
-  if (p === 0) return 0
   if (cum) return betaI(p, s, f + 1)
   if (p === 1) return f === 0 ? 1 : 0
   return f === 0 ? Math.pow(p, s) : betaPower(p, 1 - p, s, f) / f
@@ -358,7 +358,7 @@ function weibull(x: number, a: number, b: number, cum: boolean): number {
 }
 
 function permut(n: number, k: number): number {
-  if (n <= 0 || k < 0 || n < k) throw ERR.NUM
+  if (n < 0 || k < 0 || n < k) throw ERR.NUM
   if (k > 1000) return Math.exp(gammaln(n + 1) - gammaln(n - k + 1))
   let r = 1
   for (let i = 0; i < k; i++) r *= n - i
@@ -502,13 +502,13 @@ function probFn(a: Val[], ev: Ev): number {
   return r
 }
 
-/** Google Sheets: z · s / √n for the confidence level, s the sample standard deviation */
+/** Google Sheets: t · s / √n for the confidence level, s the sample standard deviation, t with n - 1 degrees of freedom */
 function marginOfError(a: Val[], ev: Ev): number {
   const xs = nums([a[0]], ev)
   const conf = num(ev.scalar(a[1]))
   if (conf <= 0 || conf >= 1) throw ERR.NUM
   if (xs.length < 2) throw ERR.DIV0
-  return (-normInv((1 - conf) / 2) * Math.sqrt(svar(xs, mean(xs)))) / Math.sqrt(xs.length)
+  return (tInv2(1 - conf, xs.length - 1) * Math.sqrt(svar(xs, mean(xs)))) / Math.sqrt(xs.length)
 }
 
 /** the bounds A and B of the beta functions: 0 and 1 when omitted */
@@ -535,7 +535,7 @@ const chiDistRT = N(2, 2, ([x, d]) => {
   return chiSf(v, k)
 })
 const chiInvRT = N(2, 2, ([p, d]) => chiInv(num(p), df(d), true))
-const chiTestF = A(2, 2, (a, ev) => fin(chiTest(a, ev)))
+const chiTestF = A(2, 2, ofRanges(2, (a, ev) => fin(chiTest(a, ev))))
 
 const fDistRT = N(3, 3, ([x, d1, d2]) => {
   const a = df(d1)

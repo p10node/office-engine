@@ -1,7 +1,18 @@
 /** The operators of a formula on two values. */
+import { MAX_CELL_TEXT } from '../limits'
 import type { BinOp } from './parser'
 import { ERR, FormulaError, type Value } from './types'
 import { compare, settled, toNum, toStr } from './values'
+
+/** `x` to the power of `y`, as `^` and POWER give it: an odd root of a negative number is one ((-8)^(1/3) is -2) (#1684) */
+export function power(x: number, y: number): number {
+  if (x < 0 && !Number.isInteger(y)) {
+    const root = Math.round(1 / y)
+    // (1/3 is no third: the root is what y is nearest to)
+    if (root % 2 && 1 / root === y) return -Math.pow(-x, y)
+  }
+  return Math.pow(x, y)
+}
 
 /** `last`: the last operation of a formula, where a + or - leaves no noise of the binary digits (see `settled`) */
 function arith(op: BinOp, x: number, y: number, last = false): Value {
@@ -25,7 +36,7 @@ function arith(op: BinOp, x: number, y: number, last = false): Value {
     default:
       if (x === 0 && y === 0) return ERR.NUM
       if (x === 0 && y < 0) return ERR.DIV0
-      r = Math.pow(x, y)
+      r = power(x, y)
   }
   return Number.isFinite(r) ? r : ERR.NUM
 }
@@ -35,7 +46,8 @@ export function binop(op: BinOp, a: Value, b: Value, last = false): Value {
   if (b instanceof FormulaError) return b
   switch (op) {
     case '&':
-      return (toStr(a) as string) + (toStr(b) as string)
+      // (what is past the longest text a cell holds is cut off, #1707)
+      return ((toStr(a) as string) + (toStr(b) as string)).slice(0, MAX_CELL_TEXT)
     case '=':
       return compare(a, b) === 0
     case '<>':

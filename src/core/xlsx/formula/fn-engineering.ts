@@ -2,7 +2,7 @@
 import { A, guard, INF, opt, S, visit, type FnDef } from './fn'
 import { erf, erfc, gammaln } from './special'
 import { ERR, FormulaError, type Value } from './types'
-import { int, num, numToText, str } from './values'
+import { int, num, numToText, RangeV, str } from './values'
 
 // ---------------------------------------------------------------- number bases
 
@@ -85,7 +85,8 @@ function cx(v: Value): Cx {
   if (typeof v === 'boolean') throw ERR.VALUE
   if (v === null) return { re: 0, im: 0, s: '' }
   if (typeof v === 'number') return { re: v, im: 0, s: '' }
-  if (v === '') return { re: 0, im: 0, s: '' }
+  // (`3 + 4i`: spaces may stand round the sign, #1679)
+  v = v.replace(/(?<! ) +(?=[+-])|(?<=[+-]) +/g, '')
   let m = RE_FULL.exec(v)
   if (m) return { re: Number(m[1]), im: (m[2] === '-' ? -1 : 1) * (m[3] === undefined ? 1 : Number(m[3])), s: m[4] }
   m = RE_IMAG.exec(v)
@@ -118,6 +119,8 @@ const cmul = ([a, b]: Pair, [c, d]: Pair): Pair => [a * c - b * d, a * d + b * c
 function cdiv([a, b]: Pair, [c, d]: Pair): Pair {
   const den = c * c + d * d
   if (den === 0) throw ERR.NUM
+  // (what is divided by more than a number can hold is 0: IMSECH(1000), #1679)
+  if ((Math.abs(c) === Infinity || Math.abs(d) === Infinity) && Number.isFinite(a) && Number.isFinite(b)) return [0, 0]
   return [(a * c + b * d) / den, (b * c - a * d) / den]
 }
 function cln([a, b]: Pair): Pair {
@@ -178,13 +181,13 @@ function fold(init: Pair, f: (acc: Pair, z: Pair) => Pair): FnDef {
         cs.push(c)
         acc = f(acc, [c.re, c.im])
       }
-      // empty cells inside a range are skipped; text there must still be a complex number
+      // empty cells inside a range are skipped, one named alone is 0 (#1679); text there must still be a complex number
       for (const a of args)
         visit(
           a,
           ev,
           (v) => {
-            if (v !== null) add(v)
+            if (v !== null || (a instanceof RangeV && a.h * a.w === 1)) add(v)
           },
           add,
         )

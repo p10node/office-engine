@@ -22,7 +22,8 @@ import { readSheet, type Note, type SheetEnv } from './sheet'
 import { sheetXml, xstr, type SheetOut } from './sheet-xml'
 import { BlobSource } from '../../source'
 import { ZipArchive } from '../../zip'
-import { Palette, readFont, readXf, readXfExt, themeColors, XlsxStyles, type Font, type Xf } from './styles'
+import { packedTheme } from '../theme'
+import { Palette, readFont, readXf, readXfExt, XlsxStyles, type Font, type Xf } from './styles'
 
 /** built-in defined names (NAME records with fBuiltin) */
 const BUILTIN_NAMES = [
@@ -341,22 +342,11 @@ class XlsBook {
     return this.sheets.map((s, k) => (isBof(s.pos) ? s.pos : (found[k] ?? -1)))
   }
 
-  /** the theme's colors: its own (in the THEME record) or Office 2007's */
-  private async themeColors(): Promise<Record<string, string> | undefined> {
-    if (!this.theme?.length) return undefined
-    try {
-      const zip = await ZipArchive.open(new BlobSource(new Blob([this.theme as Uint8Array<ArrayBuffer>])))
-      const path = zip.list().map((e) => e.name).find((p) => /theme\/theme\d*\.xml$/i.test(p))
-      return path ? themeColors(await zip.text(path)) : undefined
-    } catch {
-      return undefined
-    }
-  }
-
   async convert(): Promise<Blob> {
     this.readGlobals()
     if (this.xfExts.length) {
-      const theme = await this.themeColors()
+      // (its own theme, in the THEME record, or Office 2007's)
+      const theme = await packedTheme(this.theme)
       for (const b of this.xfExts) readXfExt(b, this.xfs, this.palette, theme)
     }
     const used = new Set<string>()

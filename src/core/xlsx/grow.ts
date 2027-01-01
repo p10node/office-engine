@@ -8,16 +8,17 @@ import { ANY_NAME, parseFormula, parseStructured, type Ast, type TableInfo } fro
 import type { Range, SheetOp } from './types'
 import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
-/** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`) */
+/** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`), `pasted`: one pasted */
 export interface Written {
   r: number
   c: number
   filled: boolean
   formula?: string
+  pasted?: string
 }
 
-/** whether a formula reads all of the data of column `c` of `t` (rows `first` to `end`): a total of it, no row of it */
-function totals(formula: string, t: TableInfo, c: number, first: number, end: number): boolean {
+/** whether a formula of the sheet `home` reads all of the data of column `c` of `t` (rows `first` to `end`): a total of it, no row of it */
+export function totals(formula: string, t: TableInfo, c: number, first: number, end: number, home = t.sheet): boolean {
   let ast: Ast
   try {
     ast = parseFormula(formula, undefined, ANY_NAME)
@@ -32,14 +33,18 @@ function totals(formula: string, t: TableInfo, c: number, first: number, end: nu
       const a = n.ref
       const rows = a.kind === 'cols' || (a.r0 <= first && a.r1 >= end)
       // (its own sheet named is its own sheet)
-      const own = a.sheet === undefined || a.sheet.toLowerCase() === t.sheet.toLowerCase()
+      const own = (a.sheet ?? home).toLowerCase() === t.sheet.toLowerCase()
       return own && a.kind !== 'cell' && rows && (a.kind === 'rows' || (a.c0 <= c && a.c1 >= c))
     }
     if (n.type === 'name') {
       const s = parseStructured(n.name)
       if (!s || s.thisRow || (s.table ?? t.name).toLowerCase() !== t.name.toLowerCase()) return false
-      // (no column named: all of them)
-      return !!column && (s.col0 === undefined || [s.col0, s.col1].some((name) => name?.toLowerCase() === column))
+      // (its heading or its total is not what it adds up)
+      if (s.items.length && !s.items.some((x) => x === 'all' || x === 'data')) return false
+      // (no column named: all of them; two: those between, too)
+      const at = (name: string) => t.c0 + t.columns.findIndex((x) => x.toLowerCase() === name.toLowerCase())
+      const [a, b] = s.col0 === undefined ? [t.c0, t.c1] : [at(s.col0), at(s.col1 ?? s.col0)]
+      return !!column && Math.min(a, b) >= t.c0 && Math.min(a, b) <= c && Math.max(a, b) >= c
     }
     return Object.values(x).some(reads)
   }
@@ -49,9 +54,10 @@ function totals(formula: string, t: TableInfo, c: number, first: number, end: nu
 /**
  * The operation the tables of a sheet ask for after `written`, told from the sheet as it is before them (`filled`:
  * whether a cell holds a value or a formula there). `inWay`: the cells something else than table `t` has (`obstacles`).
- * Undefined: no table grows and no column is filled.
+ * `loops`: whether what is written under table `t`, down to row `end`, reads itself once the table and the ranges over it
+ * end there. Undefined: no table grows and no column is filled.
  */
-export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r: number, c: number) => boolean, inWay: (t: TableInfo) => Range[]): SheetOp | undefined {
+export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r: number, c: number) => boolean, inWay: (t: TableInfo) => Range[], loops?: (t: TableInfo, end: number) => boolean): SheetOp | undefined {
   const typed = written.filter((w) => w.filled)
   if (!typed.length) return
   let r0 = Infinity
@@ -86,6 +92,14 @@ export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r:
       // (a sum of a column typed under it is its total, not one more of what it adds up)
       if (cells.some((w) => w.formula !== undefined && totals(w.formula, t, w.c, first, t.r1))) break
       r1++
+    }
+    // (a total by another way, a name or a cell that reads the column, is one too: `=SUM(Qty)` typed under it)
+    if (r1 > t.r1 && loops?.(t, r1)) {
+      for (rowEnd = r1, r1 = t.r1; rowEnd > r1 + 1; ) {
+        const mid = (r1 + rowEnd) >> 1
+        if (loops(t, mid)) rowEnd = mid
+        else r1 = mid
+      }
     }
     let colEnd = MAX_COL - 1
     for (const g of others) if (g.r0 <= r1 && g.r1 >= t.r0 && g.c1 > t.c1) colEnd = Math.min(colEnd, Math.max(g.c0, t.c1 + 1) - 1)
@@ -223,15 +237,23 @@ export interface TotalCell {
   formula?: string
   array?: boolean
   text?: string
+  /** a value that is no text (a number, a date, TRUE, an error), as a formula says it */
+  value?: string
+  /** nothing was done to it: it is as the file has it */
+  kept?: boolean
 }
 
 /** the number `SUBTOTAL` takes for each function a total can be */
 const SUBTOTALS: Record<string, string> = { '101': 'average', '102': 'countNums', '103': 'count', '104': 'max', '105': 'min', '107': 'stdDev', '109': 'sum', '110': 'var' }
 
-/** the function of a total that `formula` is: the `SUBTOTAL` of its own column, as Excel writes one; else it is one of its own */
+/**
+ * The function of a total that `formula` is: the `SUBTOTAL` of its own column, as Excel writes one; else it is one of
+ * its own. Excel takes a file for damaged that names the function beside a formula with a blank in its brackets or with
+ * the table in other letters (`SUBTOTAL(109, pay[Hours])`); in the function and the column it minds no letters.
+ */
 function totalFunction(formula: string, table: string, column: string): string {
-  const m = /^\s*SUBTOTAL\(\s*(\d+)\s*,\s*([^[\]!]*)(?:\[\[((?:'.|[^[\]'])*)\]\]|\[((?:'.|[^[\]'])*)\])\s*\)\s*$/i.exec(formula)
-  const own = m && (!m[2] || m[2].toLowerCase() === table.toLowerCase()) && (m[3] ?? m[4]).replace(/'(.)/g, '$1').toLowerCase() === column.toLowerCase()
+  const m = /^SUBTOTAL\((\d+),([^[\]!]+)(?:\[\[((?:'.|[^[\]'])*)\]\]|\[((?:'.|[^[\]'])*)\])\)$/i.exec(formula)
+  const own = m && m[2] === table && (m[3] ?? m[4]).replace(/'(.)/g, '$1').toLowerCase() === column.toLowerCase()
   return (own && SUBTOTALS[m![1]]) || 'custom'
 }
 
@@ -243,32 +265,42 @@ export function totalsRow(xml: string): number | undefined {
 }
 
 /**
- * A table's part with what it says of its totals row as the cells are (`cell`: by the column of the sheet; undefined: a
- * cell nothing was done to). Excel does not open a file whose column names a label or a function its cell does not
- * hold. A column that says nothing of its total goes on saying nothing.
+ * A table's part with what it says of its totals row as the cells are (`cell`: by the column of the sheet; undefined:
+ * one to leave alone). Excel does not open a file whose column names a label or a function its cell does not hold, nor
+ * one whose cell holds a value or a formula its column says nothing of: a text alone may stand there unsaid.
+ *
+ * A total is a label or a formula: Excel makes a text of a number typed there. Here it goes on being a number, so it is
+ * written as the formula that gives it (`=32`), and shows and counts in Excel as it does here. `values`: those
+ * formulas, by the column of the sheet, for the cells to be written with.
  */
-export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell | undefined): string {
+export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell | undefined): { xml: string; values: Map<number, string> } {
+  const values = new Map<number, string>()
   const r = totalsRow(xml)
-  if (r === undefined) return xml
+  if (r === undefined) return { xml, values }
   const nodes = parseRaw(xml)
   const table = rootEl(nodes)!
   const from = /^\$?([A-Z]+)/i.exec(getAttr(table, 'ref') ?? '')?.[1]
-  if (!from) return xml
+  if (!from) return { xml, values }
   const c0 = parseRef(`${from.toUpperCase()}1`)[1]
   const name = getAttr(table, 'displayName') ?? getAttr(table, 'name') ?? ''
   let changed = false
   kidsOf(kidOf(table, 'tableColumns'), 'tableColumn').forEach((col, i) => {
     const own = kidOf(col, 'totalsRowFormula')
     const was = { label: getAttr(col, 'totalsRowLabel'), fn: getAttr(col, 'totalsRowFunction'), f: own && decodeX(textContent(own)), array: own && getAttr(own, 'array') }
-    if (was.label === undefined && was.fn === undefined && !own) return
+    const silent = was.label === undefined && (was.fn ?? 'none') === 'none' && !own
     const now = cell(r, c0 + i)
     if (!now) return
+    const said = now.formula ?? now.value
+    if (silent && said === undefined && (now.kept || !now.text)) return
+    // (a value the file has under a label or a formula is no file Excel opens, and is mended; it takes one under a function it has a name for)
+    if (!silent && now.kept && (now.value === undefined || (was.fn ?? 'custom') !== 'custom')) return
     let label: string | undefined
     let fn: string | undefined
     let formula: string | undefined
-    if (now.formula !== undefined) {
-      fn = totalFunction(now.formula, name, decodeColumn(getAttr(col, 'name') ?? ''))
-      if (fn === 'custom') formula = now.formula
+    if (said !== undefined) {
+      fn = totalFunction(said, name, decodeColumn(getAttr(col, 'name') ?? ''))
+      if (fn === 'custom') formula = said
+      if (now.value !== undefined) values.set(c0 + i, now.value)
     } else if (now.text) label = encodeColumn(now.text)
     const array = formula !== undefined && now.array ? '1' : undefined
     if (label === was.label && fn === was.fn && formula === was.f && array === was.array) return
@@ -280,5 +312,5 @@ export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell
     col.c.splice(at < 0 ? col.c.length : at, own ? 1 : 0, ...made)
     col.self = !col.c.length
   })
-  return changed ? serialize(nodes) : xml
+  return { xml: changed ? serialize(nodes) : xml, values }
 }

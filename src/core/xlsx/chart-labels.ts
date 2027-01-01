@@ -6,7 +6,8 @@ import { lineHeight, textWidth, type Span, type Svg } from '../diagram/svg'
 import { parseColor } from '../draw/path'
 import { dict } from '../dict'
 import { cssFont } from '../fonts'
-import { labelsAt, type ChartModel, type ChartSeries, type DataLabels, type FillLook, type TextRun } from './chart'
+import { labelsAt, type ChartModel, type ChartSeries, type DataLabels, type Fill, type FillLook, type TextRun } from './chart'
+import { fillPaint, linePaint } from './chart-svg'
 import { formatValue } from './numfmt'
 
 const PX = 96 / 72
@@ -86,12 +87,34 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
   return { settings: l, lines, ...look }
 }
 
-/** a label's widest line and its height, px */
+/** the room between a label's text and the box drawn round it, px */
+const INSET = { x: 4, y: 2 }
+
+/** the fill and outline of the box drawn round a label's text; undefined: none is */
+function shapeOf(label: PointLabel): DataLabels['shape'] {
+  const s = label.settings.shape
+  return s && (s.fill.fill !== null || s.line) ? s : undefined
+}
+
+/** a label's widest line and its height, with its box and as it is turned, px */
 export function labelSize(label: PointLabel): { w: number; h: number } {
+  const { w, h } = boxSize(label)
+  const a = ((label.settings.rot ?? 0) * Math.PI) / 180
+  if (!a) return { w, h }
+  const [c, s] = [Math.abs(Math.cos(a)), Math.abs(Math.sin(a))]
+  return { w: w * c + h * s, h: w * s + h * c }
+}
+
+/** the same before it is turned */
+function boxSize(label: PointLabel): { w: number; h: number } {
+  const inset = shapeOf(label) ? INSET : { x: 0, y: 0 }
   const width = (line: string | Span[]) =>
     typeof line === 'string' ? textWidth(line, label.size, label.bold) : line.reduce((a, r) => a + textWidth(r.text, r.size ?? label.size, r.bold ?? label.bold), 0)
-  return { w: label.lines.reduce((a, line) => Math.max(a, width(line)), 0), h: label.lines.length * lineHeight(label.size) }
+  return { w: label.lines.reduce((a, line) => Math.max(a, width(line)), 0) + 2 * inset.x, h: label.lines.length * lineHeight(label.size) + 2 * inset.y }
 }
+
+/** the fill of a label's own box, on which it is read */
+const filled = (label: PointLabel): Fill | undefined => (shapeOf(label)?.fill.fill ? label.settings.shape!.fill : undefined)
 
 /** how light a color looks (WCAG's relative luminance) */
 function luminance(color: string): number | undefined {
@@ -158,6 +181,8 @@ export interface LabelPlace {
   anchor?: 'start' | 'middle' | 'end'
   /** the mark the label stands on: its fill and the room there; `plot`: the plot area's fill is drawn under it */
   on?: { fill: string | null; look?: FillLook; plot?: boolean; w: number; h: number }
+  /** at the edge of a pie: how far up (-1) or down (1) it is there. One taller than a line goes further, clear of the pie */
+  edge?: number
   /** the color chosen for it with the other labels around it */
   color?: string
 }
@@ -165,6 +190,7 @@ export interface LabelPlace {
 /** whether the mark holds the label: what is seen of it is its digits, not the line's spacing above and below them */
 function holds(label: PointLabel, on: NonNullable<LabelPlace['on']>): boolean {
   const box = labelSize(label)
+  if (label.settings.rot) return box.w <= on.w + 0.5 && box.h <= on.h + 0.5
   return box.w <= on.w + 0.5 && box.h - lineHeight(label.size) + label.size * CAP_HEIGHT <= on.h + 0.5
 }
 
@@ -173,7 +199,7 @@ function holds(label: PointLabel, on: NonNullable<LabelPlace['on']>): boolean {
  * wherever one of them lies, else white or black where that can. Where none can, each keeps a color of its own.
  */
 export function oneColor(m: ChartModel, labels: readonly { label: PointLabel; place: LabelPlace }[]) {
-  const inside = labels.filter(({ label, place }) => !label.color && place.on?.fill)
+  const inside = labels.filter(({ label, place }) => !label.color && place.on?.fill && !filled(label))
   if (!inside.length) return
   // (one its slice does not hold, or one moved, is read over what surrounds the slice)
   const grounds = inside.map(({ label, place }) => markColor(m, holds(label, place.on!) && !label.settings.move ? place.on! : { ...place.on!, fill: null }))
@@ -188,11 +214,34 @@ export function oneColor(m: ChartModel, labels: readonly { label: PointLabel; pl
 export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: LabelPlace, size: { w: number; h: number }) {
   const { move, leader } = label.settings
   let { x, y } = place
+  if (place.edge) y += (Math.max(0, labelSize(label).h - lineHeight(label.size)) / 2) * Math.sign(place.edge) * Math.min(1, 2 * Math.abs(place.edge))
   if (move) {
     x += move.x * size.w
     y += move.y * size.h
     if (leader && Math.hypot(x - place.x, y - place.y) > label.size * 2) svg.line(place.x, place.y, x, y, { stroke: m.axisColor, sw: 1 })
   }
-  const color = place.color ?? labelColor(m, label, place.on?.fill && !move && holds(label, place.on) ? markColor(m, place.on) : undefined)
-  svg.text(x, y, label.lines, { size: label.size, color, bold: label.bold, font: label.font, anchor: place.anchor ?? 'middle' })
+  const own = filled(label)
+  const ground = own ? { ...own, plot: true, w: 0, h: 0 } : place.on?.fill && !move && holds(label, place.on) ? place.on : undefined
+  const color = place.color ?? labelColor(m, label, ground && markColor(m, ground))
+  const look = { size: label.size, color, bold: label.bold, font: label.font }
+  const shape = shapeOf(label)
+  const { rot } = label.settings
+  if (!shape && !rot && label.lines.length === 1) {
+    svg.text(x, y, label.lines, { ...look, anchor: place.anchor ?? 'middle' })
+    return
+  }
+  // (lines are centered over each other, on whichever side of its place the label stands)
+  const seen = labelSize(label)
+  if (place.anchor === 'start') x += seen.w / 2
+  else if (place.anchor === 'end') x -= seen.w / 2
+  // (one that would reach over the chart's edge is moved back into it)
+  x = Math.max(seen.w / 2, Math.min(size.w - seen.w / 2, x))
+  y = Math.max(seen.h / 2, Math.min(size.h - seen.h / 2, y))
+  if (rot) svg.raw(`<g transform="rotate(${Math.round(rot * 100) / 100} ${Math.round(x * 100) / 100} ${Math.round(y * 100) / 100})">`)
+  if (shape) {
+    const { w, h } = boxSize(label)
+    svg.rect(x - w / 2, y - h / 2, w, h, { fill: fillPaint(svg, shape.fill.fill, shape.fill.look), ...(shape.line ? linePaint(shape.line) : {}) })
+  }
+  svg.text(x, y, label.lines, { ...look, anchor: 'middle' })
+  if (rot) svg.raw('</g>')
 }

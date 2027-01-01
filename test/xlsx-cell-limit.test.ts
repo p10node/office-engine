@@ -87,7 +87,7 @@ describe('an entry longer than a cell holds', () => {
     expect(await cell(0, 0)).toBe('aaaa')
   })
 
-  test('given by a formula is #VALUE!, as in Excel, also to what reads it', async () => {
+  test('given by a function is #VALUE!, also to what reads it; `&` cuts it off, as in Excel (#1707)', async () => {
     const { engine, cell } = await csv('x\n')
     await engine.call('xlsx.set', [
       0,
@@ -95,14 +95,15 @@ describe('an entry longer than a cell holds', () => {
         { r: 1, c: 0, input: '=REPT("a",20000)' },
         { r: 2, c: 0, input: '=A2&A2' },
         { r: 3, c: 0, input: '=CONCATENATE(A2,A2)' },
-        { r: 4, c: 0, input: '=LEN(A3)' },
+        { r: 4, c: 0, input: '=LEN(A4)' },
         { r: 5, c: 0, input: '=SUBSTITUTE(A2,"a","bb")' },
         { r: 6, c: 0, input: '=LEN(A2)' },
+        { r: 7, c: 0, input: '=LEN(A3)' },
       ],
     ])
     const block = (await engine.call('xlsx.block', [0, 0, 8])) as BlockOut
     const shown = (r: number) => block.rows.find((x) => x.r === r)?.cells[0][1]
-    expect([2, 3, 4, 5, 6].map(shown)).toEqual(['#VALUE!', '#VALUE!', '#VALUE!', '#VALUE!', '20000'])
+    expect([3, 4, 5, 6, 7].map(shown)).toEqual(['#VALUE!', '#VALUE!', '#VALUE!', '20000', '32767'])
     expect((await cell(1, 0)).length).toBe(20_000)
   })
 

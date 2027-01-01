@@ -98,11 +98,15 @@ export function aligned(boxes: Box[], to: AlignTo, slide: Box): Box[] {
   })
 }
 
-/** the boxes with equal gaps between them along one side; the first and the last stay */
+/**
+ * The boxes with equal gaps between them along one side (they overlap equally where there is no room), in the order of
+ * their centers, as in PowerPoint; the first and the last stay.
+ */
 export function distributed(boxes: Box[], side: 'x' | 'y'): Box[] {
   if (boxes.length < 3) return boxes
   const size = side === 'x' ? 'w' : 'h'
-  const all = boxes.map((b, i) => ({ i, e: extentOf(b) })).sort((a, b) => a.e[side] - b.e[side])
+  const center = (e: Box) => e[side] + e[size] / 2
+  const all = boxes.map((b, i) => ({ i, e: extentOf(b) })).sort((a, b) => center(a.e) - center(b.e))
   const last = all[all.length - 1].e
   const gap = (last[side] + last[size] - all[0].e[side] - all.reduce((n, x) => n + x.e[size], 0)) / (all.length - 1)
   const out = [...boxes]
@@ -153,6 +157,10 @@ export function resizeBox(b: Box, handle: Handle, dx: number, dy: number, keep: 
     const k = Math.max(Math.abs(w) / b.w, Math.abs(h) / b.h)
     w = (w < 0 ? -k : k) * b.w
     h = (h < 0 ? -k : k) * b.h
+  } else if (keep && sx && sy && (b.w || b.h)) {
+    // (a level line stays level, an upright one upright)
+    if (!b.h) h = 0
+    else w = 0
   }
   if (!flips) {
     if (sx) w = Math.max(4, w)
@@ -164,8 +172,9 @@ export function resizeBox(b: Box, handle: Handle, dx: number, dy: number, keep: 
   const ay = (-sy * b.h) / 2
   const cx = b.x + b.w / 2 + (ax - (-sx * w) / 2) * Math.cos(r) - (ay - (-sy * h) / 2) * Math.sin(r)
   const cy = b.y + b.h / 2 + (ax - (-sx * w) / 2) * Math.sin(r) + (ay - (-sy * h) / 2) * Math.cos(r)
-  const wide = sx ? Math.max(1, Math.abs(w)) : b.w
-  const high = sy ? Math.max(1, Math.abs(h)) : b.h
+  // (no side gets shorter than a pixel, but the one of a level or an upright line that is not pulled out of it)
+  const wide = sx && Math.abs(w - b.w) > 1e-6 ? Math.max(1, Math.abs(w)) : b.w
+  const high = sy && Math.abs(h - b.h) > 1e-6 ? Math.max(1, Math.abs(h)) : b.h
   const out: Box = { ...b, x: cx - wide / 2, y: cy - high / 2, w: wide, h: high }
   if (sx && w < 0) out.flipH = !b.flipH
   if (sy && h < 0) out.flipV = !b.flipV

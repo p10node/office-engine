@@ -11,6 +11,9 @@ export interface Blip {
 export const BLIP_FIRST = 0xf018
 export const BLIP_LAST = 0xf117
 
+/** the kinds of picture a presentation can hold */
+export const MEDIA_EXTS: ReadonlySet<string> = new Set(['png', 'jpg', 'bmp', 'gif', 'emf', 'wmf', 'tiff'])
+
 /** The picture store: FBSE entries of the drawing group, their BLIPs embedded or in the Pictures stream. */
 export class BlipStore {
   private entries: Rec[] = []

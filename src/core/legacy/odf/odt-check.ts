@@ -41,12 +41,12 @@ async function shownBy(docx: Blob, replies: Set<string>, dead: ReadonlySet<strin
     // (a reply is a comment of its own in the file, on words that need not say so in the document)
     const notes = ('cm' in r && r.cm ? r.cm : []).map((id) => comments.get(id)).filter((c) => c && !replies.has(c.text)).map((c) => [c!.author.name, c!.text, c!.done]).sort()
     if (r.t === 'img') return { look: plain([pictures.get(r.target), r.w, r.h, r.alt, notes]), text: '\ufffc' }
-    if (r.t !== 'text') return { look: r.t === 'field' ? r.kind : r.t, text: r.t === 'ref' ? r.text : '\ufffc' }
+    if (r.t !== 'text') return { look: r.t === 'field' ? r.kind : r.t === 'ref' && r.ruby ? plain([r.t, r.ruby.text, r.s.b, r.s.i, r.s.color, r.s.sz]) : r.t, text: r.t === 'ref' ? r.text : '\ufffc' }
     const { b, i, u, strike, color, sz, font, va, caps, smallCaps } = r.s
     // a link to a heading, a table… goes by that name in the saved file: the bookmark made for it is numbered anew, and
     // there is none once the heading has other words, as in the program the file is from
     const to = r.href?.startsWith(`#${TARGET_BOOKMARK}`) || (r.href?.startsWith('#') && dead.has(r.href.slice(1))) ? '#' : r.href
-    return { look: plain([b, i, u, strike, color, sz, font, r.s.hl ?? r.s.shd, va, caps, smallCaps, to, notes]), text: r.text }
+    return { look: plain([b, i, u, strike, color, sz, font, r.s.hl ?? r.s.shd, va, caps, smallCaps, r.s.em, to, notes]), text: r.text }
   }
   const paragraph = (p: Paragraph, inner: boolean) => {
     const pieces: { look: string; text: string }[] = []

@@ -28,7 +28,7 @@ export interface SeqBox {
 export type MsgHead = 'filled' | 'open' | 'cross' | 'half' | 'none'
 
 export type SeqEvent =
-  | { t: 'msg'; from: string; to: string; text: string; dashed: boolean; head: MsgHead; both?: boolean; activate?: boolean; deactivate?: boolean; num?: string }
+  | { t: 'msg'; from: string; to: string; text: string; dashed: boolean; head: MsgHead; both?: boolean; activate?: boolean; deactivate?: boolean; num?: string; /** its receiver begins here: the box stands at the end of the arrow */ creates?: boolean }
   | { t: 'act'; who: string; on: boolean }
   | { t: 'note'; pos: 'left' | 'right' | 'over'; who: string[]; text: string }
   | { t: 'block'; kind: string; label: string; fill?: string }
@@ -55,6 +55,10 @@ export class SequenceBuilder {
   private open?: number
   /** the numbering of the messages: the number of the next one (several levels: 1.2.3), how it counts, how it is written */
   private numbers = { on: false, at: [1], step: 1, format: '' }
+  /** those a message has reached or left */
+  private met = new Set<string>()
+  /** those told to begin at a message that has not come yet, each with what to do when it does not come */
+  private coming = new Map<string, () => void>()
 
   /**
    * `autonumber`: numbering begins (at `start`, counting by `step`, written as `format` has it, whose `0` and `#` are
@@ -109,11 +113,33 @@ export class SequenceBuilder {
     return this.ids.has(id)
   }
 
+  /**
+   * `create X`: X begins at the first message another sends it, and not in the row at the top. Where there is none
+   * (X sends first, or has had a message already) it stands in the row as all others do, and `missed` is called.
+   */
+  create(id: string, missed: () => void) {
+    if (this.met.has(id)) return missed()
+    this.coming.get(id)?.()
+    this.coming.set(id, missed)
+  }
+
+  /** no message can begin those any more that are still to come */
+  settle() {
+    for (const missed of this.coming.values()) missed()
+    this.coming.clear()
+  }
+
   push(e: SeqEvent) {
     if (e.t === 'msg' && this.numbers.on) e.num = this.number()
     if (e.t === 'msg') {
       this.participant(e.from)
       this.participant(e.to)
+      if (e.from !== e.to && this.coming.delete(e.to)) e.creates = true
+      for (const id of [e.from, e.to]) {
+        this.met.add(id)
+        this.coming.get(id)?.()
+        this.coming.delete(id)
+      }
     } else if (e.t === 'note') e.who.forEach((w) => this.participant(w))
     else if (e.t === 'act' || e.t === 'destroy') this.participant(e.who)
     this.s.events.push(e)
@@ -263,6 +289,8 @@ export function renderSequence(s: Sequence): Rendered {
   const idx = new Map(ps.map((p, k) => [p.id, k]))
   const boxes = ps.map(pbox)
   const n = ps.length
+  // those that begin at a message: their box is not in the row at the top
+  const later = new Set(s.events.flatMap((e) => (e.t === 'msg' && e.creates ? [idx.get(e.to)!] : [])))
   // ---- horizontal: gaps between neighbouring lifelines
   const gap = new Array(n).fill(0)
   for (let k = 1; k < n; k++) gap[k] = (boxes[k - 1].w + boxes[k].w) / 2 + 28
@@ -291,7 +319,7 @@ export function renderSequence(s: Sequence): Rendered {
       if (a === b) {
         if (a + 1 < n) need(a, a + 1, boxes[a + 1].w / 2 + tw + 44)
         else rightExtra = Math.max(rightExtra, tw + 44 - boxes[a].w / 2)
-      } else need(a, b, tw + 30)
+      } else need(a, b, tw + 30 + (e.creates ? boxes[b].w / 2 : 0))
     } else if (e.t === 'note') {
       const tw = measure(lines(e.text), MSG).w + 20
       const ks = e.who.map((w) => idx.get(w)!)
@@ -343,7 +371,7 @@ export function renderSequence(s: Sequence): Rendered {
   // room above the participants for the titles of group boxes
   const boxH = s.boxes?.length ? 26 : 0
   const top = MARGIN + titleH + boxH
-  const headH = Math.max(...boxes.map((b) => b.h))
+  const headH = Math.max(0, ...boxes.filter((_, k) => !later.has(k)).map((b) => b.h))
   let y = top + headH + 18
   const svgBack = new Svg()
   const svgMid = new Svg()
@@ -352,6 +380,8 @@ export function renderSequence(s: Sequence): Rendered {
   const bars: { k: number; y0: number; y1: number; depth: number }[] = []
   const frames: Frame[] = []
   const open: Frame[] = []
+  /** where the middle of the box of each of `later` is, and where the line of one that is destroyed ends */
+  const begun = new Map<number, number>()
   const ended = new Map<number, number>()
   const touch = (lo: number, hi: number) => {
     for (const f of open) {
@@ -401,11 +431,14 @@ export function renderSequence(s: Sequence): Rendered {
           y += 14
           break
         }
-        y += th + 6
+        const half = e.creates ? boxes[b].h / 2 : 0
+        // (a high box needs more room above the arrow than the text)
+        y += Math.max(th + 6, half && half + 2)
+        if (e.creates) begun.set(b, y)
         const dir = b > a ? 1 : -1
         if (e.activate) activate(b, y)
         const x1 = actX(a, dir)
-        const x2 = actX(b, -dir)
+        const x2 = e.creates ? cx[b] - (dir * boxes[b].w) / 2 : actX(b, -dir)
         svgMid.line(x1, y, x2, y, paint)
         arrowHead(svgMid, e.head, x2, y, dir)
         if (e.both) arrowHead(svgMid, e.head, x1, y, -dir)
@@ -413,7 +446,8 @@ export function renderSequence(s: Sequence): Rendered {
         if (e.num) numberBadge(svgFront, x1, y, e.num)
         if (e.deactivate) deactivate(a, y)
         touch(Math.min(cx[a], cx[b]), Math.max(cx[a], cx[b]))
-        y += 14
+        if (e.creates) touch(cx[b] - boxes[b].w / 2, cx[b] + boxes[b].w / 2)
+        y += Math.max(14, half && half + 8)
         break
       }
       case 'act': {
@@ -495,6 +529,8 @@ export function renderSequence(s: Sequence): Rendered {
         y += 6
         svgFront.line(cx[k] - 8, y - 8, cx[k] + 8, y + 8, { stroke: '#c0392b', sw: 2 }).line(cx[k] - 8, y + 8, cx[k] + 8, y - 8, { stroke: '#c0392b', sw: 2 })
         ended.set(k, y)
+        // (what is destroyed is not active any more)
+        while (active[k].length) deactivate(k, y)
         y += 14
         break
       }
@@ -504,7 +540,8 @@ export function renderSequence(s: Sequence): Rendered {
   for (const f of open.splice(0)) f.y1 = y
   y += 14
   const footer = s.footer !== false
-  const height = y + (footer ? headH : 0) + MARGIN
+  const footH = Math.max(0, ...boxes.filter((_, k) => !ended.has(k)).map((b) => b.h))
+  const height = y + (footer ? footH : 0) + MARGIN
 
   // frames: widths from what they contain (or the whole width when empty)
   for (const f of frames) {
@@ -561,16 +598,18 @@ export function renderSequence(s: Sequence): Rendered {
     out.rect(x0, top - boxH + 2, x1 - x0, height - MARGIN / 2 - (top - boxH + 2), { fill: bx.fill ?? 'rgba(200, 210, 230, 0.35)', stroke: THEME.muted, sw: 1 }, 2)
     if (bx.label) out.text((x0 + x1) / 2, top - boxH + 14, bx.label, { anchor: 'middle', size: 12, bold: true })
   }
-  for (let k = 0; k < n; k++) out.line(cx[k], lifeTop, cx[k], ended.get(k) ?? (footer ? y : y - 6), { stroke: '#9aa3b2', sw: 1, dash: '5 4' })
+  for (let k = 0; k < n; k++) out.line(cx[k], begun.has(k) ? begun.get(k)! + boxes[k].h / 2 : lifeTop, cx[k], ended.get(k) ?? (footer ? y : y - 6), { stroke: '#9aa3b2', sw: 1, dash: '5 4' })
   out.raw(svgBack.body())
   for (const b of bars) {
+    // (one that was activated before it was there is active from its box on)
+    if (begun.has(b.k)) b.y0 = Math.max(b.y0, begun.get(b.k)! + boxes[b.k].h / 2)
     const x = cx[b.k] - 5 + b.depth * 5
     out.rect(x, b.y0, 10, Math.max(8, b.y1 - b.y0), { fill: '#f3f4f6', stroke: THEME.stroke, sw: 1 })
   }
   out.raw(svgMid.body())
   out.raw(svgFront.body())
   ps.forEach((p, k) => {
-    drawParticipant(out, p, boxes[k], cx[k], top + headH - boxes[k].h)
+    drawParticipant(out, p, boxes[k], cx[k], begun.has(k) ? begun.get(k)! - boxes[k].h / 2 : top + headH - boxes[k].h)
     if (footer && !ended.has(k)) drawParticipant(out, p, boxes[k], cx[k], y)
   })
   if (s.title) {

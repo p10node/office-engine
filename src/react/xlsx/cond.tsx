@@ -49,6 +49,8 @@ export function lookCss(css: CellCss | undefined, look: CondLook | undefined): C
   let out = by.get(own)
   if (!out) {
     by.set(own, (out = { ...own, ...look.css }))
+    // (a color given here is no longer the automatic one, `ownColor`, also where it is black)
+    if (look.css.color !== undefined) delete out.autoColor
     // (a diagonal line is a background image, which a `background` set after it would take away)
     if (look.css.background !== undefined && own.backgroundImage !== undefined) {
       delete out.backgroundImage

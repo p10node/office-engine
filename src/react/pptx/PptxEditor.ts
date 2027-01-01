@@ -1,7 +1,8 @@
 import { cssFont } from '../../core/fonts'
-import { listCounter } from '../../core/pptx/numbering'
+import { isPartOfPara } from '../../core/html'
+import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
 import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
@@ -37,7 +38,7 @@ export interface EPara {
   algn: TPara['algn']
   algnSet?: boolean
   /** paragraph changes made here (written back) */
-  pp?: { lvl?: number; bullet?: 'none' | 'bullet' | 'number'; lnPct?: number }
+  pp?: { lvl?: number; bullet?: 'none' | 'bullet' | 'number'; mark?: string; auto?: TPara['auto']; lnPct?: number }
   /**
    * The paragraph as the slide was read after it was written, and the `pp` that was written. Only the drawing reads it
    * (`toTPara`): what the keys do and what is written go by `base`, `pp` and the runs' `s`, as before any write.
@@ -248,7 +249,16 @@ function toEdit(p: TPara): EPara {
 }
 
 const bulletOf = (p: EPara) => p.pp?.bullet ?? p.base.buKind ?? 'none'
+/** the changes of a paragraph with another list */
+function listPp({ pp }: EPara, list: Pick<NonNullable<EPara['pp']>, 'bullet' | 'mark' | 'auto'>): EPara['pp'] {
+  const { mark: _mark, auto: _auto, ...rest } = pp ?? {}
+  return { ...rest, ...list }
+}
 const lvlOf = (p: EPara) => p.pp?.lvl ?? p.base.lvl ?? 0
+
+const sameAuto = (a: TPara['auto'], b: TPara['auto']) => a?.type === b?.type && a?.startAt === b?.startAt
+/** whether both say the same of the list a paragraph is in */
+const sameList = (a: EPara['pp'], b: EPara['pp']) => a?.bullet === b?.bullet && a?.mark === b?.mark && sameAuto(a?.auto, b?.auto)
 
 /** whether what was read back at level `lvl` still says how paragraph `p` looks: a level gives sizes and margins */
 const holds = (p: EPara, lvl: number) => lvlOf(p) === lvl
@@ -258,7 +268,7 @@ function drawn(p: EPara): { base: TPara; seen: EPara['pp'] } {
   // (a level or a kind of list changed since the slide was read is drawn from the paragraph as the edit began, as one
   // never written is: what was read in between says nothing of the new one)
   const { look } = p
-  return look && holds(p, look.para.lvl ?? 0) && p.pp?.bullet === look.pp?.bullet ? { base: look.para, seen: look.pp } : { base: p.base, seen: undefined }
+  return look && holds(p, look.para.lvl ?? 0) && sameList(p.pp, look.pp) ? { base: look.para, seen: look.pp } : { base: p.base, seen: undefined }
 }
 
 /** the style a run of paragraph `p` is drawn in: the one read back, under what was set on the run since */
@@ -278,9 +288,9 @@ const hasText = (p: EPara) => p.runs.some((r) => r.t === 'fld' || !!r.text?.repl
 /** the list numbering a paragraph is drawn with: that of the slide, unless the list is being turned into another kind */
 function autoOf(p: EPara): TPara['auto'] {
   const { base, seen } = drawn(p)
-  if (p.pp?.bullet === seen?.bullet) return base.auto
+  if (sameList(p.pp, seen)) return base.auto
   // (what `applyPPr` writes for a numbered list)
-  return p.pp?.bullet === 'number' ? { type: 'arabicPeriod', startAt: 1 } : undefined
+  return p.pp?.bullet === 'number' ? (p.pp.auto ?? { type: 'arabicPeriod', startAt: 1 }) : undefined
 }
 
 /** `num`: the number of an auto-numbered paragraph, counted among the paragraphs as they are now */
@@ -292,10 +302,13 @@ export function toTPara(p: EPara, num?: string): TPara {
   const left = !p.runs.length && p.caret ? drawnStyle(p, p.caret) : undefined
   const sz = (first && drawnStyle(p, first).sz) ?? left?.sz ?? base.endSz
   // approximate the look of edited bullets / levels until the slide is read again (see `adopt`)
-  const relisted = p.pp?.bullet !== seen?.bullet
+  const relisted = !sameList(p.pp, seen)
   const look = base.bullet ?? (hasText(p) ? base.emptyBullet : undefined)
-  let bullet = !relisted ? look : p.pp?.bullet === 'none' ? undefined : { text: '•', sz, color: look?.color }
+  let bullet = !relisted ? look : p.pp?.bullet === 'none' ? undefined : { text: p.pp?.mark ?? '•', sz, color: look?.color }
   if (num !== undefined && bullet) bullet = { ...bullet, text: num }
+  // (bold, slanted or struck through as its text is now; one before a line break looks as that does, which the slide says)
+  const lead = p.runs.find((r) => r.t === 'fld' || r.text)
+  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
   const shift = (lvl - (base.lvl ?? 0)) * 48
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   // (a list switched off: all lines start at the level's place, see `applyPPr`)
@@ -512,13 +525,25 @@ const plainOf = (paras: EPara[]) => paras.map((p) => p.runs.map((r) => r.text ??
 /** the paragraphs `paras` of a text as they are copied; `before`: those above them, which numbers are counted from */
 function clipped(paras: EPara[], words: boolean, before: EPara[]): ClipPara[] {
   const count = listCounter()
-  const number = (p: EPara, list: string) => count({ lvl: lvlOf(p), auto: list === 'number' ? { type: 'arabicPeriod', startAt: autoOf(p)?.startAt ?? 1 } : undefined, plain: list === 'none', text: hasText(p) })
+  const number = (p: EPara, list: string) => {
+    const auto = list === 'number' ? (autoOf(p) ?? { type: 'arabicPeriod', startAt: 1 }) : undefined
+    const n = auto && count.next(lvlOf(p), auto)
+    count({ lvl: lvlOf(p), auto, plain: list === 'none', text: hasText(p) })
+    return auto && { n, ...(auto.type === 'arabicPeriod' ? {} : { type: auto.type }) }
+  }
   for (const p of before) number(p, bulletOf(p))
   return paras.map((p) => {
     const list = words ? 'none' : bulletOf(p)
-    const n = number(p, list)
-    return { runs: p.runs.map((r) => copiedRun(p, r)), lvl: lvlOf(p), algn: p.algn, ...(list !== 'none' ? { list } : {}), ...(n ? { n: parseInt(n, 10) } : {}) }
+    const numbered = number(p, list)
+    return { runs: p.runs.map((r) => copiedRun(p, r)), lvl: lvlOf(p), algn: p.algn, ...(list !== 'none' ? { list } : {}), ...numbered }
   })
+}
+
+/** the mark of a bulleted paragraph of another text, as it is shown, where it is not •; `own`: it was given to it here */
+function copiedMark(p: EPara): ClipPara['mark'] {
+  const { bullet = p.base.emptyBullet } = p.base
+  const text = p.pp?.bullet ? p.pp.mark : bullet?.img ? undefined : bullet?.text
+  return isMark(text) && text !== '•' ? { text, own: !!p.pp?.mark } : undefined
 }
 
 const fileSize = (size: number) => Math.round(size * 100) / 100
@@ -897,7 +922,7 @@ export class PptxEditor implements RichHost<EPara> {
     const count = listCounter()
     return this.paras.map((p) => {
       const { base, seen } = drawn(p)
-      const plain = (p.pp?.bullet !== seen?.bullet ? p.pp?.bullet : (base.buKind ?? 'none')) === 'none'
+      const plain = (sameList(p.pp, seen) ? (base.buKind ?? 'none') : p.pp?.bullet) === 'none'
       return scalePara(toTPara(p, count({ lvl: lvlOf(p), auto: autoOf(p), plain, text: hasText(p) })), scale, 1 - reduce)
     })
   }
@@ -1058,10 +1083,12 @@ export class PptxEditor implements RichHost<EPara> {
     // (from elsewhere, what the text does not say of itself is as typed there: by the one rule for both, `dress` below)
     const lines = own ? own.paras.map((p) => p.runs) : from.map((p) => p.runs.map((r): RRun => ({ t: 'text', text: r.text, d: r.set })))
     const dress = own ? undefined : (r: RRun, typed: RRun | undefined) => this.pastedRun(dest, typed ?? this.mark(dest), r as Extract<RRun, { t: 'text' }>)
+    const ends = (i: number) => (n === 1 ? head && tail && (own ? own.from && own.to : !!from[0].list || (!!from[0].algn && !(read ? !read.from || !read.to : isPartOfPara(html)))) : i === 0 ? head && (!own || own.from) : i < n - 1 || tail)
+    const autos = own ? undefined : this.listsOf(from, read?.paras.length === n ? read.paras : undefined, Number(a.pa), ends)
     const props = Array.from({ length: n }, (_, i) => (p: EPara): EPara => {
       // A paragraph ends as the one its mark was copied with: the first as its source when nothing stands before it,
       // the last as the one pasted into unless nothing comes after it, those between as their sources
-      const whole = n === 1 ? head && tail && (own ? own.from && own.to : !!from[0].list) : i === 0 ? head && (!own || own.from) : i < n - 1 || tail
+      const whole = ends(i)
       const { base, pp, algn, algnSet, k, look } = dest
       const back = { ...p, base, pp, algn, algnSet, k, look }
       if (!whole) return back
@@ -1069,14 +1096,51 @@ export class PptxEditor implements RichHost<EPara> {
         const src = own.paras[i]
         return { ...back, base: src.base, pp: src.pp, algn: src.algn, algnSet: src.algnSet, k: src.k, look: src.look }
       }
-      const { list, lvl } = from[i]
-      if (!list) return back
-      return { ...back, pp: { ...pp, ...(lvl !== lvlOf(back) ? { lvl } : {}), ...(list !== bulletOf(back) ? { bullet: list } : {}) } }
+      const { list, lvl, algn: said } = from[i]
+      const laid = said && said !== back.algn ? { ...back, algn: said, algnSet: true } : back
+      if (!list) return laid
+      const now = autos![i]
+      return { ...laid, pp: { ...(now || list !== bulletOf(back) ? listPp(back, { bullet: list, ...now }) : pp), ...(lvl !== lvlOf(back) ? { lvl } : {}) } }
     })
     // (what ends with a line break, over lines selected whole: the paragraph after them is there already)
     if (over.next !== undefined && n > 1 && !plen(lines[n - 1])) delete props[n - 1]
     opInsertRuns(this, sel, lines, { label: 'paste', lone: true, dress }, props as unknown as ((p: RichPara) => RichPara)[])
     return true
+  }
+
+  /**
+   * What the list items of a paste say of their lists beside being bulleted or numbered, where it is not what the paragraph
+   * they are pasted into has: `copied`, the paragraphs as they were in another text of a deck; `at`, the paragraph pasted
+   * into; `whole`: which of them end as themselves. An item keeps the number it has on its page, but in a numbered list
+   * of this text it is one of that: the items after it would begin anew.
+   */
+  private listsOf(from: ClipPara[], copied: EPara[] | undefined, at: number, whole: (i: number) => boolean): (Pick<NonNullable<EPara['pp']>, 'mark' | 'auto'> | undefined)[] {
+    const count = listCounter()
+    const dest = this.paras[at]
+    const listed = (p: EPara) => count({ lvl: lvlOf(p), auto: autoOf(p), plain: bulletOf(p) === 'none', text: hasText(p) })
+    this.paras.slice(0, at).forEach(listed)
+    const [kind, had] = [bulletOf(dest), autoOf(dest)]
+    /** the numbering of the list that runs through the paragraph pasted into, at level `lvl` */
+    const running = (lvl: number) => {
+      const last = this.paras.slice(0, at + 1).filter((p) => lvlOf(p) <= lvl).at(-1)
+      return last && lvlOf(last) === lvl && bulletOf(last) === 'number' ? autoOf(last) : undefined
+    }
+    return from.map((p, i) => {
+      if (!whole(i)) return void count({ lvl: lvlOf(dest), auto: had, plain: kind === 'none', text: true })
+      const { list, lvl } = p
+      const src = copied?.[i]
+      if (list !== 'number') {
+        count({ lvl, plain: !list && kind === 'none', text: !!p.runs.length })
+        const mark = src ? copiedMark(src) : p.mark
+        return list && mark && (mark.own || kind !== 'bullet') ? { mark: mark.text } : undefined
+      }
+      // (of a part of a list in a deck: it counts from where that list does, as in PowerPoint)
+      const own = src && autoOf(src)
+      const said = running(lvl) ?? (own ? (own.type === 'arabicPeriod' && own.startAt === 1 ? undefined : own) : p.type ? { type: p.type, startAt: Math.max(1, count.startFor(lvl, p.type, p.n ?? 1)) } : undefined)
+      const auto = said ?? had ?? { type: 'arabicPeriod', startAt: 1 }
+      count({ lvl, auto, plain: false, text: !!p.runs.length })
+      return said && !sameAuto(said, had) ? { auto: said } : undefined
+    })
   }
 
   /** a run that was copied elsewhere, as text typed where the run `there` of paragraph `p` is, with what it says of itself */
@@ -1501,7 +1565,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   /** switching a list off leaves a paragraph that is in none as it is, its indents too */
   private listed(p: EPara, kind: 'bullet' | 'number' | 'none'): EPara {
-    return kind === 'none' && bulletOf(p) === 'none' ? p : { ...p, pp: { ...p.pp, bullet: kind } }
+    return kind === 'none' && bulletOf(p) === 'none' ? p : { ...p, pp: listPp(p, { bullet: kind }) }
   }
 
   toggleBullet(kind: 'bullet' | 'number') {

@@ -13,12 +13,12 @@ import { dict } from '../dict'
 import { lineHeight, pathData, Svg, textWidth, wrap, type Paint, type Pt, type Span } from '../diagram/svg'
 import { cssFont } from '../fonts'
 import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, Fill, FillLook, LineLook, OfPie, TextLook, Trendline } from './chart'
-import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
+import { anyLabel, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
-import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang } from './chart-axes'
-import { formatValue, serialToDate } from './numfmt'
+import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
+import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
 
 export const PX = 96 / 72
@@ -248,6 +248,11 @@ export function pointFill(s: ChartSeries, k: number): Fill {
   return { fill: p?.color ?? s.fill, look: p?.look ?? (p?.color ? undefined : s.look) }
 }
 
+/** whether bar `k` of `s` is drawn otherwise when its value is negative: its own word, or its series' */
+export const inverts = (s: ChartSeries, k: number): boolean => s.points[k]?.invertIfNegative ?? s.invertIfNegative
+/** the color chosen for that */
+export const invertFill = (s: ChartSeries, k: number): string | undefined => s.points[k]?.invertFill ?? s.invertFill
+
 /** the outline of point `k` of `s`: its series', or its own where it has no fill */
 export function pointLine(s: ChartSeries, k: number): LineLook | null {
   const p = s.points[k]
@@ -348,9 +353,12 @@ function legendEntries(m: ChartModel): LegendEntry[] {
       if (deleted.has(k++) || out.length >= MAX_LEGEND) continue
       out.push(lined(g) ? { label: s.name, line: s.line, marker: s.marker } : { label: s.name, fill: s.fill, look: s.look })
     }
-    // stacked columns and areas listed beside the plot: from the top of the stack down
-    const upward = !m.axes.find((a) => a.id === g.axIds[1])?.reverse
-    if (side && upward && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))) out.push(...out.splice(from).reverse())
+    // stacked columns and areas listed beside the plot: from the top of the stack down; horizontal bars side by side,
+    // wherever the legend is: from the top one of a cluster down, which is the last series unless the axis is reversed
+    const reversed = (i: number) => !!m.axes.find((a) => a.id === g.axIds[i])?.reverse
+    const stack = side && !reversed(1) && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))
+    const cluster = g.type === 'bar' && g.dir === 'bar' && !isStacked(g) && !(g.three && g.grouping === 'standard') && !reversed(0)
+    if (stack || cluster) out.push(...out.splice(from).reverse())
   }
   // the trend lines' entries come after the series' (or the points')
   for (const g of m.groups)
@@ -450,6 +458,33 @@ function drawLegend(svg: Svg, layout: LegendLayout, box: Box, size: number, colo
 
 // ---------------------------------------------------------------- pie and doughnut
 
+/**
+ * The largest radius at which the labels round a pie, those taller than a line or turned, stay in the room `half` on
+ * each side of its middle; Infinity where nothing keeps it small.
+ */
+function pieRoom(m: ChartModel, g: ChartGroup, s: ChartSeries, half: { w: number; h: number }): number {
+  const vals = s.values.map((v) => (v ? Math.abs(v) : 0))
+  const round = vals.reduce((a, b) => a + b, 0)
+  let a = ((g.firstSliceAng - 90) * Math.PI) / 180
+  let r = Infinity
+  for (let k = 0; k < Math.min(vals.length, 500); k++) {
+    const sweep = (vals[k] / round) * Math.PI * 2
+    const [across, up] = [Math.abs(Math.cos(a + sweep / 2)), Math.abs(Math.sin(a + sweep / 2))]
+    a += sweep
+    const label = vals[k] && labelShown(s, k) ? pointLabel(m, s, k, { share: vals[k] / round }, '\n') : undefined
+    if (!label) continue
+    const { w, h } = labelSize(label)
+    const more = h - lineHeight(label.size)
+    // (as `drawLabel` places it: further from the pie by half of what it is taller, above and below)
+    if (more > 0.5) r = Math.min(r, (half.h + 6 - h / 2 - (more / 2) * Math.min(1, 2 * up)) / (LABEL_AT * up))
+    if (label.settings.rot) r = Math.min(r, (half.w - w) / (LABEL_AT * across))
+  }
+  return r
+}
+
+/** where the labels outside of a pie stand, in its radii */
+const LABEL_AT = 1.15
+
 /** a pie (its first series) or a doughnut (a ring per series, the first innermost, as Excel draws them) */
 function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) {
   if (g.ofPie) return drawOfPie(svg, m, g, g.ofPie, box, chart)
@@ -458,7 +493,11 @@ function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) 
   // slices are exploded only where there is one ring
   const exploded = rings.length === 1 ? Math.max(0, highest(Object.values(s0.points).map((p) => p.explosion ?? 0))) : 0
   const outside = !!s0.labels && (s0.labels.pos === 'outEnd' || s0.labels.pos === 'bestFit')
-  const r = Math.max(4, (Math.min(box.w, box.h) / 2) * (outside ? 0.75 : 0.92) / (1 + exploded / 100))
+  const half = Math.min(box.w, box.h) / 2
+  // (labels turned or of more than one line may take more room than the quarter, but never more than half of the pie)
+  const full = half * (outside ? 0.75 : 0.92)
+  const room = outside ? pieRoom(m, g, rings[rings.length - 1], { w: box.w / 2, h: box.h / 2 }) : Infinity
+  const r = Math.max(4, Math.max(full / 2, Math.min(full, room)) / (1 + exploded / 100))
   const cx = box.x + box.w / 2
   const cy = box.y + box.h / 2
   const hole = g.type === 'doughnut' ? Math.min(0.9, Math.max(0.1, g.holeSize / 100)) * r : 0
@@ -530,7 +569,7 @@ function drawOfPie(svg: Svg, m: ChartModel, g: ChartGroup, o: OfPie, box: Box, c
         const h = (size[p] / sum) * r2 * 2
         const look = pointFill(s, p)
         svg.rect(x2, y, w, h, slicePaint(svg, s, p, look))
-        const label = labelShown(s, p) ? pointLabel(m, s, p, { share: size[p] / total }, outside ? '; ' : '\n') : undefined
+        const label = labelShown(s, p) ? pointLabel(m, s, p, { share: size[p] / total }, '\n') : undefined
         if (label) {
           const out = outside || label.settings.pos === 'outEnd'
           const place: LabelPlace = out ? { x: x2 + w + 4, y: y + h / 2, anchor: 'start' } : { x: x2 + w / 2, y: y + h / 2, anchor: 'middle', on: { ...look, w, h } }
@@ -588,16 +627,16 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
         : `M${n(ox)} ${n(oy)} L${n(p1.x)} ${n(p1.y)} A${n(r)} ${n(r)} 0 ${large} 1 ${n(p2.x)} ${n(p2.y)} Z`
       svg.path(d, paint)
     }
-    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / (o.total ?? round) }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
+    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / (o.total ?? round) }, '\n') : undefined
     if (label) {
       const pos = label.settings.pos
       const out = outside || pos === 'outEnd'
-      const lr = out ? r * 1.15 : pos === 'inEnd' ? r * 0.8 : rin ? (r + rin) / 2 : r * 0.65
+      const lr = out ? r * LABEL_AT : pos === 'inEnd' ? r * 0.8 : rin ? (r + rin) / 2 : r * 0.65
       const p = at(lr, mid)
       const anchor = out ? (Math.cos(mid) >= 0 ? 'start' : 'end') : 'middle'
       // the slice's room where the label stands: its chord there, and the ring's width
       const on = out ? undefined : { ...slice, w: 2 * lr * Math.sin(Math.min(sweep, Math.PI) / 2), h: r - rin }
-      o.labels.push({ label, place: { x: p.x, y: p.y, anchor, on } })
+      o.labels.push({ label, place: { x: p.x, y: p.y, anchor, on, ...(out ? { edge: Math.sin(mid) } : {}) } })
     }
     a += sweep
   })
@@ -713,6 +752,7 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     else lb = { x: area.x + area.w - ls.w, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
     drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
     if (!m.legend.overlay) {
+      legendBoxes.set(svg, lb)
       if (pos === 't') area = { ...area, y: area.y + ls.h + 6, h: area.h - ls.h - 6 }
       else if (pos === 'b') area = { ...area, h: area.h - ls.h - 6 }
       else if (pos === 'l') area = { ...area, x: area.x + ls.w + 8, w: area.w - ls.w - 8 }
@@ -813,7 +853,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const [before, after] = (['backward', 'forward'] as const).map((side) =>
     Math.min(MAX_FORECAST, Math.ceil(highest([0, ...catGroups.flatMap((g) => g.series.flatMap((s) => (s.trends ?? []).map((t) => (t.type === 'movingAvg' ? 0 : t[side]))))]))),
   )
-  const span = byDate ? Math.max(1, Math.min(100_000, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
+  const span = byDate ? Math.max(1, Math.min(MAX_DAYS, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
   const units = before + span + after
   const bandOf = (k: number) => {
     const d = byDate ? dates![k] : null
@@ -898,7 +938,10 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the table of values under the plot takes the place of the category labels: its first row is them
   const table = m.table && !horizontal && !scatter && cats.length ? tableLayout(m, groups, cats.length, area) : undefined
   const levels = showCats && !table && !catAxis?.oneLevel ? (catGroups[0]?.series[0]?.catLevels ?? []) : []
-  const catTextW = showCats ? highest(cats.map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
+  // (beside horizontal bars a date axis has names of dates between the points too)
+  const dateFormat = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
+  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => fmt(t.date, dateFormat, m.date1904)) : []
+  const catTextW = showCats ? highest([...cats, ...between].map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
   const catW = showCats ? Math.min(area.w * 0.35, catTextW) + 6 : 0
   const levelW = levels.map((l) => Math.min(area.w * 0.2, highest(l.map((c) => textWidth(c.slice(0, 200), catT.size, catT.bold)))) + 8)
   // category labels at the angle the file gives; else flat where they fit, wrapped at their spaces where that makes
@@ -910,7 +953,6 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const every = (space: number, of: number) => catAxis?.skip ?? (Math.max(1, Math.ceil(space / Math.max(1e-6, of))) || 1)
   // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
   const dateLabels = (band: number, space: number): { i: number; text: string }[] => {
-    const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
     const major = catAxis?.major !== undefined && catAxis.major >= 1 ? Math.floor(catAxis.major) : undefined
     let stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
     let step = major ?? every(space, band)
@@ -924,7 +966,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
     const k = major && ticks.length > 1 ? every(space, (ticks[1].i - ticks[0].i) * band) : 1
-    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, f, m.date1904) }))
+    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, dateFormat, m.date1904) }))
   }
   const wide = (lines: string[]) => highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
   // (two that touch by less than half a pixel are two still)
@@ -1155,14 +1197,31 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const up = catSide.dir > 0
     const axisY = acrossY(catSide.lab)
     const axisX = acrossX(catSide.lab)
+    // beside a plot that the file places, names have the room up to the chart's edge or the axis' title, and up to the
+    // legend where it stands beside them
+    const outer = levelW.reduce((a, b) => a + b, 0)
+    const title = titleRoom(edge(catSide, false))
+    const nameRoom = (end: number) => (fixed && horizontal ? Math.min(catTextW + 6, Math.max((end - axisX) * catSide.dir - (title && title + PAD) - 2 - outer, catT.size * 2)) : catW)
+    const legend = legendBoxes.get(svg)
+    const legendEnd = legend && (up ? legend.x : legend.x + legend.w)
+    const toEdge = nameRoom(up ? chartSize.w : 0)
+    const toLegend = legendEnd !== undefined && (legendEnd - axisX) * catSide.dir > 0 ? Math.min(toEdge, nameRoom(legendEnd)) : toEdge
+    // (the outer names of several levels go over many rows: one room for all)
+    const atLegend = (y: number, half: number) => legend !== undefined && y + half > legend.y && y - half < legend.y + legend.h
+    const nameW = outer && shown.some((c) => atLegend(unitMid(c.i), catT.size / 2)) ? toLegend : toEdge
+    const nameLines = (text: string, max: number, band: number): string[] => {
+      const lines = textWidth(text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [text] : wrap([text.slice(0, 1000)], max, catT.size, catT.bold)
+      return lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5) ? lines : [ellipsis(text, max, catT.size, catT.bold)]
+    }
     let last: { x: number; w: number } | undefined
     for (const c of shown) {
       const mid = unitMid(c.i)
       if (horizontal) {
-        const max = catW - 6
-        const lines = textWidth(c.text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [c.text] : wrap([c.text.slice(0, 1000)], max, catT.size, catT.bold)
-        const fits = lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5)
-        words.text(axisX + catSide.dir * 4, mid, fits ? lines : ellipsis(c.text, max, catT.size, catT.bold), { ...o, anchor: up ? 'start' : 'end' })
+        let lines = nameLines(c.text, nameW - 6, band)
+        const half = ((lines.length - 1) * catLh + catT.size) / 2
+        const reach = 4 + highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
+        if (nameW > toLegend && reach > toLegend - 2 && atLegend(mid, half)) lines = nameLines(c.text, toLegend - 6, band)
+        words.text(axisX + catSide.dir * 4, mid, lines, { ...o, anchor: up ? 'start' : 'end' })
       } else if (angle) {
         // turned about its end next to the axis: a label turned back (counterclockwise) ends there, one turned
         // forward starts there
@@ -1182,7 +1241,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     // the outer levels, each name over the categories it spans, lines between the groups
     const rule = { stroke: m.axisColor }
-    let off = horizontal ? catW : catH
+    let off = horizontal ? nameW : catH
     for (let l = 0; l < levels.length; l++) {
       const thick = horizontal ? levelW[l] : levelH
       for (const span of levelSpans(levels, l, Math.min(n, levels[l].length))) {
@@ -1287,18 +1346,22 @@ function within(s: Scale, from: number, to: number): [number, number] | undefine
   return a === b ? undefined : [a, b]
 }
 
-/** the base unit Excel picks for dates left to it: years where they all fall on one day of the year, months where they
- *  all fall on one day of the month, else days */
-function baseUnitOf(dates: number[], date1904: boolean): 'days' | 'months' | 'years' {
-  const ds = dates.slice(0, 1000).map((d) => serialToDate(d, date1904))
-  if (ds.some((d) => !Number.isFinite(d.getTime()))) return 'days'
-  const day = ds[0].getUTCDate()
-  if (ds.length < 2 || ds.some((d) => d.getUTCDate() !== day)) return 'days'
-  return ds.every((d) => d.getUTCMonth() === ds[0].getUTCMonth()) ? 'years' : 'months'
+/**
+ * The base unit Excel picks for dates left to it, by the smallest distance between two of them: days, or months where
+ * they are all a month or more apart (the shortest one has 28 days, whatever days of the month they are), or years.
+ * Never one in which two of them would stand on one spot, as the 1st and the 30th of a month.
+ */
+function baseUnitOf(dates: number[], date1904: boolean): TimeUnit {
+  const ds = [...new Set(dates.map(Math.floor))].sort((a, b) => a - b)
+  const least = lowest(ds.slice(1).map((d, k) => d - ds[k]))
+  const apart = (unit: TimeUnit) => ds.every((d, k) => !k || unitOf(d, unit, date1904) !== unitOf(ds[k - 1], unit, date1904))
+  return ds.length < 2 || least < 28 || !apart('months') ? 'days' : least < 365 || !apart('years') ? 'months' : 'years'
 }
 
 /** the size of the chart a picture is of, for labels moved by fractions of it */
 const chartSizes = new WeakMap<Svg, Size>()
+/** where its legend stands, for names beside it */
+const legendBoxes = new WeakMap<Svg, Box>()
 type Size = { w: number; h: number }
 type Edge = keyof Room
 
@@ -1336,22 +1399,19 @@ interface Geo {
 const joined = <T>(values: T[], seq: number[] | undefined): [T, number][] =>
   seq ? seq.filter((k) => k < values.length).map((k) => [values[k], k]) : values.map((v, k) => [v, k])
 
-/** draws point `k`'s label, where it shows one */
-function label(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: number, y: number, anchor: 'start' | 'middle' | 'end' = 'middle') {
-  const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
-  if (l) drawLabel(labelLayers.get(svg) ?? svg, m, l, { x, y, anchor }, chartSizes.get(svg)!)
-}
-
 /** draws the label of a point at `x`, `y` (with a marker or bubble of radius `r`): where the file says, else above it */
 function pointLabelAt(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: number, y: number, r = 0) {
-  const l = labelShown(s, k) ? labelsAt(s, k) : undefined
-  if (!l) return
-  const off = r + lineHeight((l.text?.size ?? m.fontSize) * PX) * 0.8
-  if (l.pos === 'ctr') label(svg, m, s, k, x, y)
-  else if (l.pos === 'b') label(svg, m, s, k, x, y + off)
-  else if (l.pos === 'l') label(svg, m, s, k, x - r - 6, y, 'end')
-  else if (l.pos === 'r') label(svg, m, s, k, x + r + 6, y, 'start')
-  else label(svg, m, s, k, x, y - off)
+  const shown = labelShown(s, k) ? pointLabel(m, s, k) : undefined
+  if (!shown) return
+  const { pos } = shown.settings
+  const draw = (x: number, y: number, anchor: 'start' | 'middle' | 'end' = 'middle') => drawLabel(labelLayers.get(svg) ?? svg, m, shown, { x, y, anchor }, chartSizes.get(svg)!)
+  const line = lineHeight(shown.size)
+  const off = r + line * 0.8 + (labelSize(shown).h - line) / 2
+  if (pos === 'ctr') draw(x, y)
+  else if (pos === 'b') draw(x, y + off)
+  else if (pos === 'l') draw(x - r - 6, y, 'end')
+  else if (pos === 'r') draw(x + r + 6, y, 'start')
+  else draw(x, y - off)
 }
 
 /** where bars and areas start: zero, or the axis bound nearest to it when the axis does not reach zero (a log axis: its minimum) */
@@ -1403,10 +1463,12 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const pt = s.points[k]
       const own = pointFill(s, k)
       // (no fill is none for a negative value too)
-      const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
-      const fill = inverted ? '#ffffff' : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
+      const inverted = raw < 0 && inverts(s, k) && own.fill !== null
+      const chosen = invertFill(s, k)
+      const turned = chosen ?? '#ffffff'
+      const fill = inverted ? turned : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
       const edge = pointLine(s, k)
-      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted && !chosen ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
@@ -1419,7 +1481,7 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
         const box = labelSize(l)
         const half = horizontal ? box.w / 2 : box.h / 2
         const at = pos === 'outEnd' ? b + dir * (pad + half) : pos === 'inEnd' ? b - dir * (pad + half) : pos === 'inBase' ? a + dir * (pad + half) : (a + b) / 2
-        const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: '#ffffff' } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
+        const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: turned } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
         const place = horizontal ? { x: at, y: c0 + w / 2, on } : { x: c0 + w / 2, y: at, on }
         drawLabel(labelLayers.get(svg) ?? svg, m, l, place, chartSizes.get(svg)!)
       }
@@ -1455,7 +1517,10 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
     if (cut) svg.raw('</g>')
     below = vals
     // a label at the top of each point's value
-    if (s.labels) s.values.forEach((v, k) => v !== null && label(svg, m, s, k, catMid(k), valPos(p, vals[k]) - lineHeight((s.labels!.text?.size ?? m.fontSize) * PX) * 0.6))
+    if (s.labels) s.values.forEach((v, k) => {
+        const l = v !== null && labelShown(s, k) ? pointLabel(m, s, k) : undefined
+        if (l) drawLabel(labelLayers.get(svg) ?? svg, m, l, { x: catMid(k), y: valPos(p, vals[k]) - lineHeight(l.size) * 0.6 - (labelSize(l).h - lineHeight(l.size)) / 2 }, chartSizes.get(svg)!)
+      })
   }
   if (g.dropLines) drawDropLines(svg, g, p, geo)
 }

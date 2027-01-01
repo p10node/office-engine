@@ -173,6 +173,8 @@ function presetDef(name: string): GeomDef | undefined {
   const text = Object.hasOwn(PRESETS, name) ? PRESETS[name] : name === 'upArrow' ? UP_ARROW : undefined
   if (text === undefined) return undefined
   def = unpackDef(text)
+  // (the table has the top and the right of this text rectangle in each other's place: Office's stands in the ellipse)
+  if (name === 'pie') def.rect = ['il', 'it', 'ir', 'ib']
   if (LINES_LAST.has(name)) def.paths.sort((a, b) => Number(a.fill === 'none') - Number(b.fill === 'none'))
   defs.set(name, def)
   return def

@@ -5,7 +5,7 @@ import { beside, spaceOf } from '../../core/docx/spacing'
 import { anchorComes, bandsOf, belowSolid, rides, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { columnWidths } from '../../core/docx/table-fit'
 import { encodeStrips } from './beside'
-import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../../core/docx/keep-rows'
+import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage } from '../../core/docx/keep-rows'
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
 import { tableLeft, withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
@@ -781,7 +781,7 @@ function cutPages(
         }
       }
       // a page break comes before the next block anyway
-      if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
+      if (b.t === 'sect' || (m > kept && (b.t === 'p' ? b.pb : startsPage(b)))) return { need: 0, end: m }
       // (of every paragraph but the one that asks: after a table, the first one after it counts too, as in the PDF. It is
       // taken as it is with nothing beside it: measured beside its own floats, it has their room in its height already)
       const plain = m > kept && setup && b.t === 'p' && !(uneven && setup.widths) ? wraps?.plain(b) : undefined
@@ -917,7 +917,7 @@ function cutPages(
       continue
     }
     if (b.t === 'p' && b.br?.col) breakColumn(pend[0]?.i ?? i)
-    else if (b.t === 'p' && b.pb && cur.end > cur.start) newPage(pend[0]?.i ?? i, 0)
+    else if ((b.t === 'p' ? b.pb : startsPage(b)) && cur.end > cur.start) newPage(pend[0]?.i ?? i, 0)
     // the endnotes begin below a separator of their own, which goes where their first block does
     lead = 0
     if (footnotes && i === footnotes.ends) {
@@ -967,7 +967,8 @@ function cutPages(
     pushDown(b)
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)
-    const free = !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
+    const breaks = b.t === 'tbl' && !b.fl ? breakRows(b) : []
+    const free = !breaks.some((r) => r > 0) && !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
     // (its lines are looked at only when the space after it may not fit)
     const bys = free && bh > bottom() - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b))?.ys : undefined
     const bInk = !bys || bys.length < 2 ? bh : bys[bys.length - 1]
@@ -991,12 +992,12 @@ function cutPages(
     const rows = b.t === 'tbl' && n === b.rows.length && !setup?.widths ? s.l?.rows : undefined
     /** the break row `k` goes on from, when a page cut it */
     let at: RowBreak | undefined
-    /** goes on in the next column or page, with line / row `k` (0: all of it there) */
-    const next = (k: number) => {
+    /** goes on in the next column or page (`page`: in the next page), with line / row `k` (0: all of it there) */
+    const next = (k: number, page = false) => {
       const was = colW()
       // (none of the block is left behind: its separator goes along)
       if (!k) (y -= lead), (ink -= lead)
-      advance(k ? i : (pend[0]?.i ?? i), k)
+      ;(page ? newPage : advance)(k ? i : (pend[0]?.i ?? i), k)
       if (!k) (y += lead), (ink = y)
       else lead = 0
       // (a block moved on whole takes its floats along; what goes on of one keeps its lines, as in the PDF)
@@ -1070,12 +1071,20 @@ function cutPages(
       }
       return j
     }
+    const begins = (r: number) => breaks.includes(r) && b.t === 'tbl' && n === b.rows.length && !s.keep?.has(r)
     for (let k = 0; ; ) {
       // (a note that goes on has the rest of the page)
       if (fp.full) {
         next(k)
         continue
       }
+      // a row that begins a page (rows not measured one by one are not cut, nor those of a merged cell kept whole)
+      if (k && !at && begins(k) && cur.end > cur.start) {
+        next(k, true)
+        continue
+      }
+      /** where the part from `k` ends at the latest */
+      const stop = breaks.find((r) => r > k && begins(r)) ?? n
       const room = bottom() - y
       // a paragraph kept with the next one starts the next page (or column) when they do not fit together here
       if (k === 0 && i >= loose && s.ps?.keepNext) {
@@ -1098,20 +1107,23 @@ function cutPages(
         const above = apart ? pieceH(k, k) - (h - ys[n]) + apart / 2 : k > 0 ? headH : 0
         const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, atTop(), after)
         // (not after the header rows alone)
-        if (upto !== undefined && (upto === k || (upto <= s.heads && !atTop()))) {
+        if (upto !== undefined && upto < stop && (upto === k || (upto <= s.heads && !atTop()))) {
           next(k)
           continue
         }
-        if (upto !== undefined && cuts(s, upto) && fits(k, upto, room)) {
+        if (upto !== undefined && upto < stop && cuts(s, upto) && fits(k, upto, room)) {
           place(k, upto)
           next(upto)
           k = upto
           continue
         }
       }
-      if (fits(k, n, room)) {
-        place(k, n)
-        break
+      if (fits(k, stop, room)) {
+        place(k, stop)
+        if (stop === n) break
+        at = undefined
+        k = stop
+        continue
       }
       // the most lines / rows that fit
       let j = best(k, room, (x) => cuts(s, x) && kept(s, k, x))

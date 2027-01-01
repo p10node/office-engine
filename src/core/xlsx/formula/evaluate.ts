@@ -28,6 +28,8 @@ interface ListRecord {
   i: number
   /** the parts of the criterion that are the same for every record (`AVERAGE($B$2:$B$9)`), with what they gave once worked out */
   still: Map<Ast, Val | undefined>
+  /** those of them whose value is that of an argument left out (see `Evaluator.filled`) */
+  left: Set<Ast>
 }
 
 /** a name of LET or a parameter of LAMBDA, and what it stands for (undefined: an argument left out) */
@@ -71,6 +73,20 @@ function map2(a: Operand, b: Operand, f: (x: Value, y: Value) => Value): Val {
 }
 
 export { binop }
+
+/**
+ * Functions that take text, or tell what a value is: an argument left out that IF and the like hand on (`IF(TRUE,,1)`)
+ * is an empty value to them, as to `&` and `=`. To all others it is the number 0.
+ */
+const TAKE_EMPTY = new Set(
+  ('ARRAYTOTEXT ASC CLEAN CODE CONCAT CONCATENATE DBCS ENCODEURL EXACT FIND FINDB JIS JOIN LEFT LEFTB LEN LENB LOWER MID MIDB PROPER REGEXEXTRACT ' +
+    'REGEXMATCH REGEXREPLACE REGEXTEST REPLACE REPLACEB REPT RIGHT RIGHTB SEARCH SEARCHB SUBSTITUTE T TEXT TEXTJOIN TRIM UNICODE UPPER VALUETOTEXT ' +
+    'ISBLANK ISNONTEXT ISNUMBER ISTEXT').split(' '),
+)
+/** the functions whose value is that of the argument they evaluate last, left out if that is (see `Evaluator.filled`) */
+const GIVES_LEFT = new Set(['IF', 'CHOOSE', 'IFERROR', 'IFNA', 'LET', 'ARRAYFORMULA'])
+/** what an argument left out is to them, where no empty value: a number that counts, no factor (as an empty cell of a range) */
+const LEFT_OUT = new Map<string, Val>([['COUNT', 0], ['PRODUCT', new ArrayV([[null]])]])
 
 export class Evaluator implements Ev {
   readonly provider: CellProvider
@@ -139,11 +155,25 @@ export class Evaluator implements Ev {
     return this.operand(v, top || this.intersects())
   }
 
+  /** of an empty value `evaluate` gave last: whether it is that of an argument left out, not of a cell */
+  private left = false
+
+  /** the value of `ast`; an argument left out that IF and the like hand on is the number 0 to what asks here */
+  filled(ast: Ast, top: boolean): Val {
+    const v = this.evaluate(ast, top)
+    return v === null && this.left ? 0 : v
+  }
+
   evaluate(ast: Ast, top: boolean): Val {
-    const still = this.record?.still
+    this.left = ast.type === 'missing'
+    const { still, left } = this.record ?? {}
     if (!still?.has(ast)) return this.evaluated(ast, top)
     let v = still.get(ast)
-    if (v === undefined) still.set(ast, (v = guard(() => this.evaluated(ast, top))))
+    if (v !== undefined) this.left = left!.has(ast)
+    else {
+      still.set(ast, (v = guard(() => this.evaluated(ast, top))))
+      if (this.left) left!.add(ast)
+    }
     return v
   }
 
@@ -205,7 +235,7 @@ export class Evaluator implements Ev {
 
   /** the values of the arguments of a function value (one left out is undefined) */
   private args(args: Ast[]): (Val | undefined)[] {
-    return args.map((a) => (a.type === 'missing' ? undefined : this.evaluate(a, false)))
+    return args.map((a) => (a.type === 'missing' ? undefined : this.filled(a, false)))
   }
 
   private bound(name: string): Scope | undefined {
@@ -383,9 +413,9 @@ export class Evaluator implements Ev {
       if (def.kind === 'lazy') return def.fn(args.map((v): Ast => (v === undefined ? { type: 'missing' } : { type: 'value', value: v })), this, false)
       return def.fn(args.map((v, i) => {
         if (v !== undefined) return v
-        return def.omittedAsNA?.includes(i) ? ERR.NA : null
+        return def.omittedAsTrue?.includes(i) ? true : def.omittedAsNA?.includes(i) ? ERR.NA : null
       }), this, false)
-    }, FUNCTIONS[name].min, FUNCTIONS[name].max)
+    }, FUNCTIONS[name].min, FUNCTIONS[name].max, name)
   }
 
   /**
@@ -424,7 +454,7 @@ export class Evaluator implements Ev {
         const n = a[i]
         if (n.type !== 'name' || n.sheet !== undefined || n.name.includes('[')) return ERR.VALUE
         // (each value sees the names before it)
-        const value = this.evaluate(a[i + 1], false)
+        const value = a[i + 1].type === 'missing' ? null : this.filled(a[i + 1], false)
         this.scope = { name: local(n.name), value, parent: this.scope }
       }
       return this.evaluate(a[a.length - 1], top)
@@ -458,7 +488,7 @@ export class Evaluator implements Ev {
       this.legacy = false
       try {
         // (written in a text without dates, it reads those it is given as the formula that calls it does)
-        return this.reading(own, own() ?? getDayFirst(), () => this.evaluate(body, false))
+        return this.reading(own, own() ?? getDayFirst(), () => this.filled(body, false))
       } finally {
         this.scope = saved
         this.legacy = legacy
@@ -553,7 +583,7 @@ export class Evaluator implements Ev {
     if (a.sheet !== undefined && !this.hasSheet(a.sheet)) {
       const span = this.span(a.sheet)
       if (!span) return ERR.REF
-      return new UnionV(span.map((s) => new RangeV(s, a.r0, a.c0, a.r1, a.c1)))
+      return new UnionV(span.map((s) => new RangeV(s, a.r0, a.c0, a.r1, a.c1)), true)
     }
     // past Excel's last row only a sheet read from a large text file has such rows: no row there, no cell (a name, as in Excel)
     if (a.r1 > MAX_ROW && a.r1 >= (this.provider.bounds?.(a.sheet ?? this.sheet).rows ?? 0)) return ERR.NAME
@@ -595,15 +625,18 @@ export class Evaluator implements Ev {
         return guard(() => def.fn(args, this, top))
       } finally {
         this.arrays = arrays
+        if (!GIVES_LEFT.has(name)) this.left = false
       }
     }
     let refs = false
     const vals = args.map((a, i) => {
+      if (a.type === 'missing' && def.omittedAsTrue?.includes(i)) return true
       if (a.type === 'missing' && def.omittedAsNA?.includes(i)) return ERR.NA
       const arrays = takesArrays(name, i, args) ? 1 : 0
       this.arrays += arrays
       try {
         const v = this.evaluate(a, def.scalarArgs && top)
+        if (v === null && this.left) return a.type === 'missing' ? (LEFT_OUT.get(name) ?? null) : TAKE_EMPTY.has(name) ? null : 0
         if (v instanceof RefsV) refs = true
         return v
       } finally {
@@ -618,6 +651,7 @@ export class Evaluator implements Ev {
     } finally {
       this.arrays -= list
     }
+    this.left = false
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
     return out
   }
@@ -634,7 +668,7 @@ export class Evaluator implements Ev {
     const ctx: EvalContext = { provider: this.provider, sheet: cell.sheet, r: cell.r0, c: cell.c0, strict: this.strict, legacy: f.legacy }
     const own = orderOf(f.ast, ctx)
     const ev = new Evaluator(ctx, f.ast, own)
-    const record: ListRecord = { rows: records, labels, i: 0, still: new Map() }
+    const record: ListRecord = { rows: records, labels, i: 0, still: new Map(), left: new Set() }
     ev.record = record
     if (ev.isStill(f.ast)) record.still.set(f.ast, undefined)
     const value = () => ev.reading(own, () => !!own(), () => ev.scalar(ev.evaluate(f.ast, f.legacy)))

@@ -1,7 +1,7 @@
 /** Where a handle and a turn put a shape (#229) */
 import { describe, expect, test } from 'bun:test'
 import type { Box } from '../src/core/pptx/types'
-import { aligned, distributed, alongBox, resizeBox, turnBox, type Handle } from '../src/react/pptx/shapes'
+import { aligned, distributed, alongBox, extentOf, resizeBox, turnBox, type Handle } from '../src/react/pptx/shapes'
 
 /** where the point (`u`, `v`) of the box, -1 to 1 from its centre, is on the slide */
 function corner(b: Box, u: number, v: number): [number, number] {
@@ -67,6 +67,21 @@ describe('a handle (#229)', () => {
   })
 })
 
+test('the end of a level line pulled straight stays level, an upright one upright (#1744)', () => {
+  const level = { x: 100, y: 200, w: 100, h: 0 }, upright = { x: 100, y: 200, w: 0, h: 100 }
+  expect(resizeBox(level, 'se', 50, 0, false, true)).toEqual({ x: 100, y: 200, w: 150, h: 0 })
+  expect(resizeBox(level, 'nw', 50, 0, false, true)).toEqual({ x: 150, y: 200, w: 50, h: 0 })
+  expect(resizeBox(level, 'se', -150, 0, false, true)).toEqual({ x: 50, y: 200, w: 50, h: 0, flipH: true })
+  expect(resizeBox(upright, 'se', 0, 50, false, true)).toEqual({ x: 100, y: 200, w: 0, h: 150 })
+  // with Shift it is held so; without, it goes where it is pulled
+  expect(resizeBox(level, 'se', 50, 3, true, true)).toEqual({ x: 100, y: 200, w: 150, h: 0 })
+  expect(resizeBox(upright, 'ne', 3, -50, true, true)).toEqual({ x: 100, y: 150, w: 0, h: 150 })
+  expect(resizeBox(level, 'se', 50, 3, false, true)).toEqual({ x: 100, y: 200, w: 150, h: 3 })
+  // (turned: its other end stays where it is)
+  const turned = resizeBox({ ...level, rot: 90 }, 'se', ...alongBox(90, 0, 50), false, true)
+  expect([turned.w, turned.h, turned.x + turned.w / 2, turned.y - turned.w / 2]).toEqual([150, 0, 150, 150])
+})
+
 describe('align and distribute (#383)', () => {
   const slide = { x: 0, y: 0, w: 1000, h: 500 }
   const a = { x: 10, y: 10, w: 100, h: 50 }
@@ -86,5 +101,29 @@ describe('align and distribute (#383)', () => {
     // (from 110 to 600, less the 20 that b takes: 235 on either side of it)
     expect(out[2].x + 30).toBe(345)
     expect(distributed([a, c], 'x')).toEqual([a, c])
+  })
+
+  test('they are in the order of their centers: a long shape over small ones is between them (#1742)', () => {
+    // (as PowerPoint puts them: the bar and the box in the middle move, by equal overlaps)
+    const [bar, one, two, three] = [[60, 800], [100, 60], [200, 60], [700, 60]].map(([x, w]) => ({ x, y: 0, w, h: 60 }))
+    expect(distributed([bar, one, two, three], 'x').map((b) => Math.round(b.x * 100) / 100)).toEqual([6.67, 100, 53.33, 700])
+    const turn = (b: Box): Box => ({ x: b.y, y: b.x, w: b.h, h: b.w })
+    expect(distributed([bar, one, two, three].map(turn), 'y').map((b) => Math.round(b.y * 100) / 100)).toEqual([6.67, 100, 53.33, 700])
+  })
+
+  test('at random: the outermost by their centers stay, the others keep their order and have the same gap', () => {
+    let seed = 1742
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let k = 0; k < 500; k++) {
+      const side = k % 2 ? 'y' : 'x', size = k % 2 ? 'h' : 'w'
+      const all: Box[] = Array.from({ length: 3 + rnd(6) }, () => ({ x: rnd(900), y: rnd(500), w: rnd(3) ? rnd(100) : rnd(900), h: rnd(3) ? rnd(100) : rnd(500), ...(rnd(4) ? {} : { rot: rnd(360) }) }))
+      const seen = all.map(extentOf)
+      const mid = seen.map((e) => e[side] + e[size] / 2)
+      const order = mid.map((_, i) => i).sort((i, j) => mid[i] - mid[j])
+      const out = distributed(all, side).map(extentOf)
+      for (const i of [order[0], order.at(-1)!]) expect(out[i][side]).toBeCloseTo(seen[i][side], 6)
+      const gaps = order.slice(1).map((i, n) => out[i][side] - out[order[n]][side] - out[order[n]][size])
+      for (const g of gaps) expect(g).toBeCloseTo(gaps[0], 6)
+    }
   })
 })

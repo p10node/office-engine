@@ -250,6 +250,32 @@ describe('xlsx charts: model', () => {
   })
 })
 
+describe('xlsx charts: the legend of horizontal bars (#1724)', () => {
+  const BARS = CLUSTERED.replace('<c:barDir val="col"/>', '<c:barDir val="bar"/>')
+  const TREND = '<c:trendline><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline>'
+  /** the names of the legend from the left, or from the top */
+  const legend = async (plot: string, change: (m: ChartModel) => void = () => {}) => {
+    const { model } = await modelOf(await withChart(plot))
+    change(model!)
+    const at = [...renderChart(model!, 500, 300).matchAll(/<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>(Sales|Cost|Linear \(\w+\))<\/text>/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), t: m[3] }))
+    return at.sort((a, b) => a.y - b.y || a.x - b.x).map((t) => t.t)
+  }
+
+  test('is from the top bar of a cluster down, wherever it stands', async () => {
+    for (const pos of ['t', 'b', 'r', 'l', 'tr'] as const) expect(await legend(BARS, (m) => (m.legend!.pos = pos))).toEqual(['Cost', 'Sales'])
+    expect(await legend(BARS.replace('<c:catAx><c:axId val="1"/>', '<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="maxMin"/></c:scaling>'))).toEqual(['Sales', 'Cost'])
+    // (a value axis from right to left leaves the bars where they are)
+    expect(await legend(BARS.replace('<c:valAx><c:axId val="2"/>', '<c:valAx><c:axId val="2"/><c:scaling><c:orientation val="maxMin"/></c:scaling>'))).toEqual(['Cost', 'Sales'])
+  })
+
+  test('columns, stacked bars and trend lines are as they were; an entry taken out is that of its series', async () => {
+    expect(await legend(CLUSTERED)).toEqual(['Sales', 'Cost'])
+    for (const g of ['stacked', 'percentStacked']) expect(await legend(BARS.replace('<c:grouping val="clustered"/>', `<c:grouping val="${g}"/><c:overlap val="100"/>`))).toEqual(['Sales', 'Cost'])
+    expect(await legend(BARS.replaceAll('<c:cat>', `${TREND}<c:cat>`))).toEqual(['Cost', 'Sales', 'Linear (Sales)', 'Linear (Cost)'])
+    expect(await legend(BARS, (m) => (m.legend!.deleted = [0]))).toEqual(['Cost'])
+  })
+})
+
 describe('xlsx charts: looks', () => {
   const colored = (spPr: string) => CLUSTERED.replace('<c:tx>', `<c:spPr>${spPr}</c:spPr><c:tx>`).replace(`${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]))}`, ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]), `<c:spPr>${spPr}</c:spPr>`))
 

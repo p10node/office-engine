@@ -31,7 +31,7 @@ import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type 
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
-import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
+import { facingBorder, givenBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span, boxState } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
@@ -223,6 +223,8 @@ interface Row {
   cells: Map<number, CellOut>
   /** the cells that stop text (`textrun.ts`: with a value or a formula), by column, in order */
   filled: number[]
+  /** the places among `cells` that are none of the sheet's: a conditional format shows there */
+  made?: Set<number>
   /** the row's own format (`RowOut.s`) */
   s?: number
 }
@@ -529,8 +531,8 @@ export class SheetDrawer {
             // (an error printed as nothing is still a value, as is a formula's empty text: text does not run over them)
             if (occupied(c)) filled.push(c[0])
           }
-          if (row.cf) this.applyLooks(row, cells)
-          this.rowCache.set(row.r, { cells, filled, ...(row.s ? { s: row.s } : {}) })
+          const made = row.cf && this.applyLooks(row, cells)
+          this.rowCache.set(row.r, { cells, filled, ...(made?.size ? { made } : {}), ...(row.s ? { s: row.s } : {}) })
         }
       }
       from = -1
@@ -549,11 +551,13 @@ export class SheetDrawer {
    * Puts what the conditional formats make of a row on its cells, each with a format of its own made for it: fills,
    * fonts and borders are then drawn as any. What stops text (`filled`) is as without them.
    */
-  private applyLooks(row: RowOut, cells: Map<number, CellOut>) {
+  private applyLooks(row: RowOut, cells: Map<number, CellOut>): Set<number> {
+    const made = new Set<number>()
     const edge = Math.min(MAX_COL - 1, Math.max(0, this.d.maxCol) + EMPTY_COLS)
     for (const [c0, c1, look] of row.cf!) {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
+        if (!had) made.add(c)
         const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
         // (a formula shown is not hidden or written over by a rule, nor given an icon)
         const rule: typeof look = this.asFormulas ? { css: look.css, bar: look.bar } : look
@@ -569,6 +573,7 @@ export class SheetDrawer {
         if (rule.bar || rule.icon) this.looks.set(row.r * MAX_COL + c, rule)
       }
     }
+    return made
   }
 
   private row(r: number): Row {
@@ -1112,8 +1117,12 @@ export class SheetDrawer {
       const rr = r >= 0 && c >= 0 ? this.rowCache.get(r) : undefined
       return rr && lineOf(this.styles[styleAt(c, rr)], side)
     }
+    const held = (r: number, c: number) => {
+      const rr = this.rowCache.get(r)
+      return !!rr?.cells.has(c) && !rr.made?.has(c)
+    }
     /** what a place gives to the side it turns to the row or column `next`; nothing where its row is not read */
-    const given = (r: number, c: number, side: Side, next: number): BorderLine | undefined => (r >= 0 && c >= 0 && this.rowCache.has(r) ? facingBorder(r, c, side, next, covered.get(key(r, c)), sideAt) : undefined)
+    const given = (r: number, c: number, side: Side, next: number): BorderLine | undefined => (r >= 0 && c >= 0 && this.rowCache.has(r) ? facingBorder(r, c, side, next, covered.get(key(r, c)), sideAt, held) : undefined)
     // the shown column (row) before and after one: a hidden one has no edge. Each is walked to once
     const walked = new Map<number, number>()
     const beside = (axis: SizeAxis, i: number, step: -1 | 1): number => {
@@ -1129,7 +1138,8 @@ export class SheetDrawer {
     /**
      * The line a place draws on its side `mine`, over (`down`) or beside the edge. The place across that edge takes part
      * where it is drawn in this block too. At the block's own edge (a page break, the end of the repeated rows) a cell
-     * draws the border it has, as Excel prints it; a table's line, which gives way to a cell's, asks what stands there
+     * draws the border it has, as Excel prints it, but for one a conditional format's has the better of on the page; a
+     * table's line, which gives way to a cell's, asks what stands there
      * on the page, and where nothing does, what the sheet has there: that line is then drawn from this side.
      */
     const lineAt = (own: BorderLine | undefined, r: number, c: number, mine: Side): BorderLine | undefined => {
@@ -1140,9 +1150,10 @@ export class SheetDrawer {
       const next = beside(down ? this.rowAxis : this.colAxis, here, step)
       const inside = down ? next >= b.r0 && next <= b.r1 : next >= b.c0 && next <= b.c1
       const paper = inside ? next : mine === 'borderTop' ? near.above : mine === 'borderBottom' ? near.below : mine === 'borderLeft' ? near.left : near.right
-      if (!inside && !own.weak) return own
+      if (!inside && !own.weak && paper === undefined) return own
       const at = paper ?? next
       const other = down ? given(at, c, FACING[mine], here) : given(r, at, FACING[mine], here)
+      if (!inside && !own.weak && !own.rule && !other?.rule) return own
       if (paper === undefined) return other && !other.weak ? other : own
       return sharedBorder(own, other, step > 0)
     }
@@ -1212,11 +1223,7 @@ export class SheetDrawer {
       if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, left + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
-      const sideOf = (r: number, c: number, side: Side) => {
-        const rr = this.rowCache.get(r)
-        const css2 = rr ? this.styles[styleAt(c, rr)] : undefined
-        return either(lineOf(css2, side), lineOf(css, side))
-      }
+      const sideOf = (r: number, c: number, side: Side) => givenBorder(r, c, side, m, sideAt, held)
       for (const c of this.colAxis.shown(Math.max(m.c0, b.c0 - 1), Math.min(m.c1, b.c1 + 1))) {
         edge(lineAt(sideOf(m.r0, c, 'borderTop'), m.r0, c, 'borderTop'), X(c), y, X(c + 1), y)
         edge(lineAt(sideOf(m.r1, c, 'borderBottom'), m.r1, c, 'borderBottom'), X(c), y + h, X(c + 1), y + h)

@@ -261,3 +261,10 @@ test('the steps a formula may take are those of all its records: past them it is
   const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(list) }] }))
   expect([await shown(o, 'C6'), await shown(o, 'C7')]).toEqual(['#NUM!', '10'])
 }, 30_000)
+
+test('a part that is the same for every record is an argument left out for each of them', async () => {
+  // ($H$1 is empty, so IF hands on the argument left out: the number 0 to COUNT, empty to a text, see #1704)
+  for (const [criterion, count] of [['COUNT(IF($H$1,1,),B2)=2', '6'], ['COUNT(,B2)=2', '6'], ['IF($H$1,1,)&B2="20"', '1'], ['LEN(IF($H$1,1,))=0', '6']]) {
+    expect([criterion, await shown(await open(sheet([['x'], [f(criterion)]], COUNT)))]).toEqual([criterion, count])
+  }
+})

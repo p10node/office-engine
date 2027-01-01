@@ -266,5 +266,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { CSV_REV, DATES_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
+export { CSV_REV, DATES_REV, DIAGRAM_REV, DRAWN_REV, HTML_REV, MARKDOWN_HTML_REV, MARKDOWN_ITEM_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

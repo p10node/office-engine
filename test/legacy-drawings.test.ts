@@ -3,11 +3,13 @@ import type { Block, DocxMeta, Paragraph } from '../src/core/docx/types'
 import { Cfb } from '../src/core/legacy/cfb'
 import { colorRef, P, Props, shapeColors } from '../src/core/legacy/art/props'
 import { docToDocx } from '../src/core/legacy/doc'
+import { convertRtf } from '../src/core/legacy'
 import { rtfToDocx } from '../src/core/legacy/rtf'
 import { FIT_LEAST } from '../src/core/ooxml'
 import { Engine } from '../src/core/worker/engine'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
+import { writeZip } from '../src/core/zipwrite'
 import { DocBuilder, type ShapeSpec } from './doc-builder'
 
 /** a 2x2 red PNG */
@@ -680,5 +682,74 @@ describe('freeforms without segment information (#1164)', () => {
     expect(curve).toContain('<a:cubicBezTo>')
     const shut = await drawn({ shapePath: 1, pVertices: points([0, 100], [50, 0], [100, 100]) })
     expect(shut).toContain(at('lnTo', 100, 100) + '<a:close/></a:path>')
+  })
+})
+
+describe('the shapes newer than the format, as Word writes them (#1549)', () => {
+  const star = '8;4;(500,1000);(0,300);(500,200);(1000,300)'
+  const path = { geoRight: 1000, geoBottom: 1000, pSegmentInfo: '2;4;16384;3;24577;32768' }
+  const shp = (props: Record<string, string | number>, more = '') => `{\\shp{\\*\\shpinst${place}${sp(props)}${more}}}`
+  const drawn = async (props: Record<string, string | number>, more?: string) => (await rtf(`\\pard${shp(props, more)}\\par`)).drawn[0]
+  const start = '<a:moveTo><a:pt x="500" y="1000"/></a:moveTo><a:lnTo><a:pt x="0" y="300"/></a:lnTo><a:lnTo><a:pt x="500" y="200"/></a:lnTo><a:lnTo><a:pt x="1000" y="300"/></a:lnTo><a:close/>'
+
+  test('are drawn from their vertices, under the name Word gives these', async () => {
+    for (const shapeType of [0, 100]) expect(await drawn({ shapeType, ...path, pVerticies: star })).toContain(start)
+    // (and under the name the format has for them)
+    expect(await drawn({ shapeType: 0, ...path, pVertices: star })).toContain(start)
+  })
+
+  test('turned, flipped and with a text', async () => {
+    const x = await drawn({ shapeType: 0, rotation: 1966080, fFlipH: 1, ...path, pVerticies: star }, '{\\shptxt\\pard Inside\\par}')
+    expect(x).toContain(start)
+    expect(x).toContain('<a:xfrm rot="19800000" flipH="1">')
+    expect(x).toContain('>Inside</w:t>')
+  })
+
+  test('in a group, where flips have names of their own', async () => {
+    const at = { relLeft: 0, relTop: 0, relRight: 100, relBottom: 100 }
+    const kid = (flip: Record<string, number>) => `{\\shp{\\*\\shpinst${sp({ ...at, ...flip, shapeType: 0, ...path, pVerticies: star })}}}`
+    const group = `{\\shpgrp{\\*\\shpinst${place}${sp({ groupLeft: 0, groupTop: 0, groupRight: 200, groupBottom: 100 })}${kid({ fRelFlipH: 1 })}${kid({ fRelFlipV: 1 })}${kid({ fRelFlipH: 0 })}}}`
+    const out = (await rtf(`\\pard${group}\\par`)).drawn
+    for (const x of out) expect(x).toContain(start)
+    expect(out.map((x) => /<a:xfrm([^>]*)>/.exec(x)![1])).toEqual([' flipH="1"', ' flipV="1"', ''])
+  })
+
+  test('guides and the text rectangle, which Word writes as bytes', async () => {
+    // one guide: 700; the text from (100, 200) to (900, guide 0)
+    const x = await drawn({ shapeType: 0, ...path, pVerticies: star, pGuides: '8;1;0100010008000000bc0200000000', pInscribe: '16;1;01000100100064000000c80000008403000000000080' })
+    expect(x).toContain('<a:gd name="il" fmla="*/ w 2160 21600"/><a:gd name="it" fmla="*/ h 4320 21600"/><a:gd name="ir" fmla="*/ w 19440 21600"/><a:gd name="ib" fmla="*/ h 15120 21600"/>')
+  })
+
+  test('the text stands where that of the preset does which Word names beside the outline', async () => {
+    const shape = '<wps:wsp><wps:spPr><a:prstGeom prst="frame"><a:avLst><a:gd name="adj1" fmla="val 25000"/></a:avLst></a:prstGeom></wps:spPr></wps:wsp>'
+    const zip = hex(new Uint8Array(await (await writeZip(new Map([['drs/e2oDoc.xml', shape]]))).arrayBuffer()))
+    // (in lines, as Word breaks its bytes)
+    const blob = (text: string) => `{\\sp{\\sn metroBlob}{\\sv {\\*\\svb ${text.replace(/.{128}/g, '$&\r\n')}}}}`
+    const insets = async (more: string) => [...(await drawn({ shapeType: 0, ...path, pVerticies: star }, more)).matchAll(/fmla="\*\/ [wh] (\d+) 21600"/g)].map((m) => Number(m[1]))
+    // (of a frame 3000 by 1500 twips: a quarter of its height on each side)
+    expect(await insets(blob(zip))).toEqual([2700, 5400, 18900, 16200])
+    for (const other of ['', blob(zip.slice(0, 80)), blob('xyz'), `{\\sp{\\sn other}{\\sv {\\*\\svb ${zip}}}}`]) expect(await insets(other)).toEqual([])
+  })
+
+  test('adjust values below 0 are read', async () => {
+    // (the point of a callout to the left of it)
+    const of = async (v: number) => /name="adj1" fmla="val (-?\d+)"/.exec(await drawn({ shapeType: 61, adjustValue: v, adjust2Value: -4000 }))![1]
+    expect(await of(-10800)).toBe('-100000')
+    const second = (await drawn({ shapeType: 61, adjustValue: 1400, adjust2Value: -10800 })).match(/name="adj2" fmla="val (-?\d+)"/)![1]
+    expect(second).toBe('-100000')
+  })
+
+  test('the save says so when one cannot be drawn', async () => {
+    const lost = async (body: string) => (await convertRtf(new TextEncoder().encode(`{\\rtf1\\pard x${body}\\par}`))).lost
+    expect(await lost(shp({ shapeType: 0, ...path, pVerticies: star }))).toBeUndefined()
+    // a control without its picture, and vertices that cannot be read
+    expect(await lost(shp({ shapeType: 0, ...path, pVerticies: '3;1;x' }))).toContain('drawings')
+    expect(await lost(shp({ shapeType: 201 }))).toContain('drawings')
+    // an object of the time before shapes, of a kind that is not drawn
+    expect(await lost(String.raw`{\*\do\dobxcolumn\dobypara\dparc\dpx0\dpy0\dpxsize900\dpysize900}`)).toContain('drawings')
+    // what shows nothing in Word, or stands there as its fallback, is not missed
+    expect(await lost(shp({ shapeType: 0 }))).toBeUndefined()
+    expect(await lost(shp({ shapeType: 201, fHidden: 1 }))).toBeUndefined()
+    expect(await lost(`{\\shp{\\*\\shpinst${place}${sp({ shapeType: 201 })}}{\\shprslt\\pard y\\par}}`)).toBeUndefined()
   })
 })

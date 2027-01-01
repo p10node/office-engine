@@ -768,10 +768,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     return x.length - y.length
   }
 
-  /** where typing starts in a document just opened: the first paragraph outside tables, else the first in one */
+  /** where typing starts in a document just opened: its first paragraph, also in a table, or a long table at its start would be scrolled past */
   textStart(): Pos | undefined {
-    const i = this.st.blocks.findIndex((_, i) => this.takesCaret(String(i)))
-    const pa = i >= 0 ? String(i) : this.endPa(1)
+    const pa = this.endPa(1)
     return pa === undefined ? undefined : { pa, o: 0 }
   }
 

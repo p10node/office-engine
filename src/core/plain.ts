@@ -383,11 +383,17 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   })
 }
 
-/** Markdown: the document of the blocks the Markdown reader finds (`titles` is told those of its links and pictures, see markdown/titles); the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
-export function markdownParas(md: string, titles?: (of: Record<string, string>) => void): ImportPara[] {
+/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), and that an item of a list has a heading for its text (see `OpenResult.itemHeads`) */
+export interface MarkdownSays {
+  titles?: Record<string, string>
+  itemHeads?: true
+}
+
+/** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
+export function markdownParas(md: string, says?: (of: MarkdownSays) => void): ImportPara[] {
   const read = unitsOfSource(heldText(md).text)
-  const of = titles && titlesOf(read.marked)
-  if (of) titles(of)
+  const titles = says && titlesOf(read.marked)
+  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}) })
   return markdownDocument(read)
 }
 
@@ -471,7 +477,7 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void, dates?: DateColumns): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, says?: (of: MarkdownSays) => void, dates?: DateColumns): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
@@ -482,7 +488,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
       return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
-      return parasToDocx(markdownParas(text, titles))
+      return parasToDocx(markdownParas(text, says))
     case 'html':
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)

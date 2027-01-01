@@ -2,6 +2,7 @@
 import { isLineType } from '../art/geometry'
 import { patternBmp, rotationOf, turned } from '../art/paint'
 import { P, Props } from '../art/props'
+import { outlineRoom } from '../art/path'
 import { colors, drawable, drawingXml, frameOf, groupGraphic, isHidden, isInline, isWordArt, placed, shapeGraphic, watermarkXml, type Anchor, type Content, type Graphic } from '../art/word'
 import { placeable, readPicf, type Blip, type Fspa, type Shape } from './art'
 import type { Chp } from './props'
@@ -40,6 +41,7 @@ export class Pictures {
   private shapesAgain = 0
   private weights = new WeakMap<Shape, number>()
   private plains = new WeakMap<Shape, Shape>()
+  private outlines = outlineRoom()
   /** the text boxes' texts written, their length, and what was written for copies of them */
   private written = new Set<string>()
   private textLength = 0
@@ -262,7 +264,7 @@ export class Pictures {
 
   /** the graphic of a shape: its picture, its fill's picture and the text of its text box */
   private graphic(s: Shape, f: ReturnType<typeof frameOf>, kind: StoryKind, grouped = false, bare = false): Graphic | undefined {
-    const content: Content = { bare, pictureName: 'Picture' }
+    const content: Content = { bare, pictureName: 'Picture', outlines: this.outlines }
     const dr = this.w.m.drawings
     const pib = s.props.get(P.pib)
     const own = pib ? dr?.blip(pib) : undefined

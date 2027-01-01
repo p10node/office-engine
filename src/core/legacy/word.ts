@@ -97,6 +97,50 @@ export function tblHeadXml(pos: TablePos | undefined, bidi: boolean): string {
   return bidi ? x + '<w:bidiVisual/>' : x
 }
 
+export interface Ruby {
+  /** the properties of the run it stands in */
+  rPr: string
+  align: string
+  /** the sizes of the guide text and of the text below it, and how far the one is raised, in half points */
+  hps: number
+  size: number
+  raise: number
+  lid: string
+  /** the runs of the guide text and of the text below it */
+  rt: string
+  base: string
+}
+
+/** the run of a phonetic guide (furigana, pinyin) over its text */
+export const rubyRun = (r: Ruby): string =>
+  `<w:r>${r.rPr}<w:ruby><w:rubyPr><w:rubyAlign w:val="${r.align}"/><w:hps w:val="${r.hps}"/><w:hpsRaise w:val="${r.raise}"/><w:hpsBaseText w:val="${r.size}"/><w:lid w:val="${escAttr(r.lid)}"/></w:rubyPr>` +
+  `<w:rt>${r.rt}</w:rt><w:rubyBase>${r.base}</w:rubyBase></w:ruby></w:r>`
+
+/** `w:tblCellSpacing` (twips): half the room between two cells, as `.doc` and RTF say it too */
+export const spacingXml = (half: number): string => `<w:tblCellSpacing w:w="${Math.max(0, Math.min(15840, half))}" w:type="dxa"/>`
+
+/**
+ * Whether a table row is a tracked change: the mark at its end says so. Word marks that end alone where a whole row was
+ * put in or taken out. Where some of its cells are marked and others are not, the row is not one: rejecting it would take
+ * text away that was never tracked.
+ */
+export class RowMarks {
+  private cells = 0
+  private marked = { ins: 0, del: 0 }
+
+  /** the mark at the end of the next cell */
+  cell(end: { ins?: boolean; del?: boolean }) {
+    this.cells++
+    if (end.ins) this.marked.ins++
+    if (end.del) this.marked.del++
+  }
+
+  /** whether a row whose own end has the mark is a tracked one */
+  whole(kind: 'ins' | 'del'): boolean {
+    return !this.marked[kind] || this.marked[kind] === this.cells
+  }
+}
+
 /** `w:textDirection` of a table cell, by the binary formats' TextFlow number (RTF names its directions) */
 export const CELL_FLOW: Record<number, string | undefined> = { 1: 'tbRl', 3: 'btLr', 4: 'lrTbV', 5: 'tbRlV' }
 

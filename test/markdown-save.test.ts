@@ -1497,6 +1497,52 @@ describe('the first block of an item, written anew', () => {
     })
 })
 
+describe('a heading that is a list item (#1764)', () => {
+  const MD = '- Bread\n- Vegetables\n- Milk\n'
+  type Edit = (d: Doc) => unknown
+  /** the edits in the paragraphs that hold these words, one after the other; saved, it reads as the page shows it */
+  const edited = async (md: string, ...edits: [string, Edit][]) => {
+    const d = await open(md)
+    for (const [word, edit] of edits) {
+      const sel = at(find(d, word)[0], 1)
+      d.ed.input.sel = () => sel
+      d.ed.input.lastSel = sel
+      await edit(d)
+      await d.settled()
+    }
+    const out = await save(md, d)
+    expect(unitsOfSource(out.text).units.map((u) => key(u))).toEqual(unitsOfDoc(d.st.blocks).map((u) => key(u)))
+    d.client.destroy()
+    return out
+  }
+  const h2: Edit = (d) => d.ed.applyCanon('h2')
+  const normal: Edit = (d) => d.ed.applyCanon('normal')
+  const bullets: Edit = (d) => d.ed.toggleList('bullet')
+  const type: Edit = (d) => opInsert(d.ed, d.ed.input.sel()!, '!')
+
+  const rows: [string, string, [string, Edit][], string][] = [
+    ['an item made a heading', MD, [['Veg', h2]], '- Bread\n- ## Vegetables\n- Milk\n'],
+    ['each of a numbered list goes on', '1. one\n2. two\n3. three\n', [['two', h2]], '1. one\n2. ## two\n3. three\n'],
+    ['a nested one', '- Bread\n  - Rye\n- Milk\n', [['Rye', h2]], '- Bread\n  - ## Rye\n- Milk\n'],
+    ['one with a task box', '- [ ] Bread\n- [x] Milk\n', [['Milk', h2]], '- [ ] Bread\n- [x] ## Milk\n'],
+    ['one with a paragraph below it', '- Bread\n\n  of rye\n- Milk\n', [['Bread', h2]], '- ## Bread\n\n  of rye\n- Milk\n'],
+    ['a heading made an item', 'Buy:\n\n## Vegetables\n\nToday.\n', [['Veg', bullets]], 'Buy:\n\n- ## Vegetables\n\nToday.\n'],
+    ['made normal text again', '- Bread\n- ## Vegetables\n- Milk\n', [['Veg', normal]], MD],
+    ['taken out of its list', '- ## Vegetables\n\nToday.\n', [['Veg', bullets]], '## Vegetables\n\nToday.\n'],
+    ['text typed in it', '- Bread\n- ## Vegetables ##\n- Milk\n', [['Veg', type]], '- Bread\n- ## V!egetables ##\n- Milk\n'],
+    ['text typed in one that is underlined', '- Bread\n- Vegetables\n  ---\n- Milk\n', [['Veg', type]], '- Bread\n- V!egetables\n  ---\n- Milk\n'],
+  ]
+  for (const [name, md, edits, text] of rows)
+    test(name, async () => {
+      expect(await edited(md, ...edits)).toEqual({ text, lost: [] })
+    })
+
+  test('it opens as one paragraph, with its bullet or number', () => {
+    expect(markdownParas('- Bread\n- ## Vegetables\n\n  of the week\n').map((p) => [p.heading ?? 0, p.list ?? '', p.runs.map((r) => r.text).join('')])).toEqual([[0, 'bullet', 'Bread'], [2, 'bullet', 'Vegetables'], [0, '', 'of the week']])
+    expect(markdownParas('1. # one\n2. two\n').map((p) => [p.heading ?? 0, p.list])).toEqual([[1, 'number'], [0, 'number']])
+  })
+})
+
 describe('the look of the document', () => {
   test('a link is blue and underlined', async () => {
     const d = await open('[words](http://a.com) end\n')

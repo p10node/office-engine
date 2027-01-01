@@ -1,19 +1,20 @@
 /** the formula of a rule (a conditional format, a validation) whose first cells are deleted: see `shiftRuleFormula` (#535) */
 import { describe, expect, test } from 'bun:test'
 import { originOf } from '../src/core/xlsx/cond-area'
-import { deletedBy, lost, outside, shiftRuleFormula, type Shift } from '../src/core/xlsx/follow'
-import { shiftFormula, translateFormula } from '../src/core/xlsx/formula'
+import { deletedBy, lost, outside, shiftRuleFormula, shiftSqref, type Shift } from '../src/core/xlsx/follow'
+import { refsIn, shiftFormula, translateRule } from '../src/core/xlsx/formula'
 import type { Range } from '../src/core/xlsx/types'
-import { parseSqref, shiftValidations, type DataValidation } from '../src/core/xlsx/validation'
+import { parseSqref, shiftValidations, sqrefOf, type DataValidation } from '../src/core/xlsx/validation'
 import { Rng } from './collab-fuzz-lib'
 
 const cells = (ref: string): Range[] => parseSqref(ref)
-/** the formula of a rule on `sqref` after rows or columns were deleted; undefined: no cell of it is left */
-function after(sqref: string, text: string, s: Shift): string | undefined {
-  const list = cells(sqref)
-  const left = list.flatMap((g) => outside(g, deletedBy(s)!))
-  return left.length ? shiftRuleFormula(text, originOf(list), originOf(left), left, s, 'S', 'S') : undefined
+/** the formula of a rule on `list` after rows or columns were inserted or deleted; undefined: no cell of it is left */
+function shifted(list: Range[], text: string, s: Shift): string | undefined {
+  const gone = deletedBy(s)
+  const left = gone ? list.flatMap((g) => outside(g, gone)) : list
+  return left.length ? shiftRuleFormula(text, list, left, originOf(parseSqref(shiftSqref(sqrefOf(list), [s], true)!)), s, 'S', 'S') : undefined
 }
+const after = (sqref: string, text: string, s: Shift) => shifted(cells(sqref), text, s)
 const rowsGone = (at: number, n: number): Shift => ({ axis: 'row', at, delta: -n })
 const colsGone = (at: number, n: number): Shift => ({ axis: 'col', at, delta: -n })
 
@@ -35,7 +36,6 @@ describe('the formula of a rule after its first cells are deleted', () => {
 
   test('stays #REF! where every cell loses it', () => {
     expect(after('A2:A6', 'A2>$B$5', rowsGone(4, 1))).toBe('A2>#REF!')
-    expect(after('A2:A6', 'A2<>A1', rowsGone(0, 1))).toBe('A1<>#REF!')
     // one reference of all cells is lost, the other is not that of the first cell any more
     expect(after('A2:A6', 'AND(A2<>A1,A2>$B$5)', rowsGone(4, 1))).toBe('AND(A2<>A1,A2>#REF!)')
   })
@@ -43,6 +43,8 @@ describe('the formula of a rule after its first cells are deleted', () => {
   test('is found wherever a search of every cell finds one', () => {
     const rng = new Rng(535)
     const seen = { kept: 0, lost: 0 }
+    // (what a cell reads round the end of the sheet does not say what the others read: another cell is asked)
+    const round = (text: string) => refsIn(text).some((a) => a.r1 > 1000 || a.c1 > 1000)
     for (let k = 0; k < 1500; k++) {
       const s = (rng.chance(0.7) ? rowsGone : colsGone)(rng.int(8), rng.range(1, 5))
       const ref = () => {
@@ -59,7 +61,7 @@ describe('the formula of a rule after its first cells are deleted', () => {
       if (!left.length) continue
       const [origin, first] = [originOf(list), originOf(left)]
       const at = (r: number, c: number) => {
-        const was = translateFormula(text, r - origin.r0, c - origin.c0)
+        const was = translateRule(text, r - origin.r0, c - origin.c0)
         return { was, now: shiftFormula(was, { sheet: 'S', formulaSheet: 'S', ...s }) }
       }
       const moved = (i: number, axis: Shift['axis']) => (axis === s.axis && i >= s.at ? i + s.delta : i)
@@ -68,14 +70,14 @@ describe('the formula of a rule after its first cells are deleted', () => {
         for (let r = g.r0; r <= g.r1; r++)
           for (let c = g.c0; c <= g.c1; c++) {
             const { was, now } = at(r, c)
-            const next = translateFormula(now, moved(first.r0, 'row') - moved(r, 'row'), moved(first.c0, 'col') - moved(c, 'col'))
-            if (!lost(was, now) && !lost(text, next)) all.add(next)
+            const next = translateRule(now, moved(first.r0, 'row') - moved(r, 'row'), moved(first.c0, 'col') - moved(c, 'col'))
+            if (!lost(was, now) && !round(was)) all.add(next)
           }
-      const got = shiftRuleFormula(text, origin, first, left, s, 'S', 'S')
+      const got = shifted(list, text, s)!
       const own = at(first.r0, first.c0)
-      if (!lost(own.was, own.now)) expect(got).toBe(own.now)
+      if (!lost(own.was, own.now) && !round(own.was)) expect(got).toBe(own.now)
       else if (all.size) expect([...all]).toContain(got)
-      else expect(got).toBe(own.now)
+      else if (!round(own.was)) expect(got).toBe(own.now)
       if (lost(own.was, own.now)) seen[all.size ? 'kept' : 'lost']++
     }
     expect(seen.kept).toBeGreaterThan(50)

@@ -5,120 +5,10 @@
  */
 import { ellipseParam } from '../../pptx/geometry'
 import { PRESETS } from '../../pptx/presets'
+import { fillsFirst, outlineRoom, PathBuilder, pathsXml, type SubPath, whole } from '../art/path'
 import { children, toPt, type ONode } from './common'
 import { emu } from './odp-style'
 import { dict } from '../../dict'
-
-// ---------------------------------------------------------------- paths
-
-interface SubPath {
-  d: string
-  fill: boolean
-  stroke: boolean
-  /** shading of the fill: darken, darkenLess, lighten, lightenLess */
-  shade?: string
-}
-
-/** DrawingML path commands from source coordinates mapped into the shape's box (EMU) */
-class PathBuilder {
-  paths: SubPath[] = []
-  private cur: SubPath = { d: '', fill: true, stroke: true }
-  /** current point and subpath start, in source coordinates */
-  x = 0
-  y = 0
-  private sx = 0
-  private sy = 0
-  private closed = false
-  /** a subpath not closed (drawn as a line, not filled) */
-  unclosed = false
-  private started = false
-
-  constructor(private map: (x: number, y: number) => [number, number]) {}
-
-  private pt(x: number, y: number): string {
-    const [X, Y] = this.map(x, y)
-    if (!Number.isFinite(X) || !Number.isFinite(Y)) throw new Error('bad point')
-    return `<a:pt x="${Math.round(X)}" y="${Math.round(Y)}"/>`
-  }
-
-  moveTo(x: number, y: number) {
-    if (this.started && !this.closed) this.unclosed = true
-    this.cur.d += `<a:moveTo>${this.pt(x, y)}</a:moveTo>`
-    this.x = this.sx = x
-    this.y = this.sy = y
-    this.started = true
-    this.closed = false
-  }
-
-  lineTo(x: number, y: number) {
-    if (!this.started) return this.moveTo(x, y)
-    this.cur.d += `<a:lnTo>${this.pt(x, y)}</a:lnTo>`
-    this.x = x
-    this.y = y
-  }
-
-  cubic(x1: number, y1: number, x2: number, y2: number, x: number, y: number) {
-    if (!this.started) this.moveTo(this.x, this.y)
-    this.cur.d += `<a:cubicBezTo>${this.pt(x1, y1)}${this.pt(x2, y2)}${this.pt(x, y)}</a:cubicBezTo>`
-    this.x = x
-    this.y = y
-  }
-
-  quad(x1: number, y1: number, x: number, y: number) {
-    if (!this.started) this.moveTo(this.x, this.y)
-    this.cur.d += `<a:quadBezTo>${this.pt(x1, y1)}${this.pt(x, y)}</a:quadBezTo>`
-    this.x = x
-    this.y = y
-  }
-
-  close() {
-    if (!this.started) return
-    this.cur.d += '<a:close/>'
-    this.x = this.sx
-    this.y = this.sy
-    this.closed = true
-  }
-
-  /** an elliptical arc as cubic Béziers: center, radii, start parameter and sweep (radians, y down) */
-  arc(cx: number, cy: number, rx: number, ry: number, t0: number, dt: number, move: boolean) {
-    const at = (t: number): [number, number] => [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]
-    const [x0, y0] = at(t0)
-    if (move) this.moveTo(x0, y0)
-    else this.lineTo(x0, y0)
-    if (!rx || !ry || !dt) return
-    const n = Math.min(16, Math.max(1, Math.ceil(Math.abs(dt) / (Math.PI / 2) - 1e-9)))
-    const d = dt / n
-    const k = (4 / 3) * Math.tan(d / 4)
-    for (let i = 0; i < n; i++) {
-      const a = t0 + i * d
-      const b = a + d
-      const [ax, ay] = at(a)
-      const [bx, by] = at(b)
-      this.cubic(ax - k * rx * Math.sin(a), ay + k * ry * Math.cos(a), bx + k * rx * Math.sin(b), by - k * ry * Math.cos(b), bx, by)
-    }
-  }
-
-  /** ends the current path (draw:enhanced-path N) */
-  end() {
-    if (this.cur.d) this.paths.push(this.cur)
-    if (this.started && !this.closed) this.unclosed = true
-    this.cur = { d: '', fill: true, stroke: true }
-    this.started = false
-    this.closed = false
-  }
-
-  noFill() {
-    this.cur.fill = false
-  }
-
-  noStroke() {
-    this.cur.stroke = false
-  }
-
-  shade(mode: string) {
-    this.cur.shade = mode
-  }
-}
 
 export interface Geom {
   /** a:prstGeom or a:custGeom */
@@ -144,25 +34,36 @@ function ooxmlPreset(type: string): string | undefined {
 
 const prst = (name: string, adj = '') => `<a:prstGeom prst="${name}"><a:avLst>${adj}</a:avLst></a:prstGeom>`
 export const RECT = prst('rect')
+/** a shape as a rectangle, whatever it is: its outline cannot be read, or the file has no more room for outlines */
+const BOX: Geom = { xml: RECT, flipH: false, flipV: false, open: false }
 
 function custGeom(paths: SubPath[], W: number, H: number): string {
   const w = Math.max(1, Math.round(W))
   const h = Math.max(1, Math.round(H))
   const rect = '<a:rect l="l" t="t" r="r" b="b"/>'
-  const list = paths.map((p) => `<a:path w="${w}" h="${h}"${p.fill ? (p.shade ? ` fill="${p.shade}"` : '') : ' fill="none"'}${p.stroke ? '' : ' stroke="0"'}>${p.d}</a:path>`).join('')
-  return `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>${rect}<a:pathLst>${list}</a:pathLst></a:custGeom>`
+  return `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>${rect}<a:pathLst>${pathsXml(paths, w, h)}</a:pathLst></a:custGeom>`
 }
 
 // ---------------------------------------------------------------- enhanced geometry
 
 const CONST = new Set(['pi', 'left', 'top', 'right', 'bottom', 'xstretch', 'ystretch', 'hasstroke', 'hasfill', 'width', 'height', 'logwidth', 'logheight'])
 
+/**
+ * the adjust values of a draw:enhanced-geometry (Word writes them with the decimal comma of the computer it runs on);
+ * undefined: one that is no number
+ */
+const modifiers = (eg: ONode) =>
+  (eg.attrs['draw:modifiers'] ?? '').trim().split(/\s+/).filter(Boolean).map((v) => {
+    const n = Number(v.replace(',', '.'))
+    return Number.isFinite(n) ? n : undefined
+  })
+
 /** the equations and modifiers of a draw:enhanced-geometry */
 class Equations {
   private formulas = new Map<string, string>()
   private values = new Map<string, number>()
   private busy = new Set<string>()
-  private mods: number[]
+  private mods: (number | undefined)[]
   private steps = 0
 
   constructor(
@@ -170,7 +71,7 @@ class Equations {
     private env: Record<string, number>,
   ) {
     for (const e of children(eg, 'draw:equation')) if (e.attrs['draw:name']) this.formulas.set(e.attrs['draw:name'], e.attrs['draw:formula'] ?? '0')
-    this.mods = (eg.attrs['draw:modifiers'] ?? '').trim().split(/\s+/).filter(Boolean).map(Number)
+    this.mods = modifiers(eg)
   }
 
   /** a parameter: number, ?equation, $modifier or constant */
@@ -290,7 +191,7 @@ class Equations {
 }
 
 /** custom shape types that are DrawingML presets exactly (adjustments converted) */
-function exactPreset(type: string, mods: number[], w: number, h: number): string | undefined {
+function exactPreset(type: string, mods: (number | undefined)[], w: number, h: number): string | undefined {
   const pct = (v: number, of = 21600) => Math.round((v / of) * 100000)
   switch (type) {
     case 'rectangle':
@@ -332,7 +233,7 @@ const BY_NAME: Record<string, string> = dict({
   moon: 'moon', lightning: 'lightningBolt', 'rectangular-callout': 'wedgeRectCallout', 'round-rectangular-callout': 'wedgeRoundRectCallout',
   'round-callout': 'wedgeEllipseCallout', 'cloud-callout': 'cloudCallout', 'block-arc': 'blockArc', frame: 'frame', paper: 'foldedCorner',
   'vertical-scroll': 'verticalScroll', 'horizontal-scroll': 'horizontalScroll', 'quad-bevel': 'bevel', forbidden: 'noSmoking',
-  'bracket-pair': 'bracketPair', 'brace-pair': 'bracePair', 'left-bracket': 'leftBracket', 'right-bracket': 'rightBracket', 'left-brace': 'leftBrace',
+  cloud: 'cloud', square: 'rect', 'round-square': 'roundRect', 'bracket-pair': 'bracketPair', 'brace-pair': 'bracePair', 'left-bracket': 'leftBracket', 'right-bracket': 'rightBracket', 'left-brace': 'leftBrace',
   'right-brace': 'rightBrace', 'flowchart-decision': 'flowChartDecision', 'flowchart-terminator': 'flowChartTerminator',
   'flowchart-alternate-process': 'flowChartAlternateProcess', 'flowchart-data': 'flowChartInputOutput', 'flowchart-document': 'flowChartDocument',
   'flowchart-connector': 'flowChartConnector', 'flowchart-magnetic-disk': 'flowChartMagneticDisk', 'mso-spt202': 'rect', 'mso-spt1': 'rect',
@@ -424,22 +325,7 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
       case 'W':
       case 'V': {
         const [x1, y1, x2, y2, x3, y3, x4, y4] = p
-        const cx = (x1 + x2) / 2
-        const cy = (y1 + y2) / 2
-        const rx = Math.abs(x2 - x1) / 2
-        const ry = Math.abs(y2 - y1) / 2
-        if (!rx || !ry) {
-          b.lineTo(x4, y4)
-          break
-        }
-        const ts = Math.atan2((y3 - cy) / ry, (x3 - cx) / rx)
-        const te = Math.atan2((y4 - cy) / ry, (x4 - cx) / rx)
-        let dt = te - ts
-        const cw = cmd === 'W' || cmd === 'V'
-        if (cw) {
-          if (dt <= 0) dt += 2 * Math.PI
-        } else if (dt >= 0) dt -= 2 * Math.PI
-        b.arc(cx, cy, rx, ry, ts, dt, cmd === 'B' || cmd === 'V')
+        b.arcBetween(x1, y1, x2, y2, x3, y3, x4, y4, cmd === 'W' || cmd === 'V', cmd === 'B' || cmd === 'V')
         break
       }
       case 'X':
@@ -447,12 +333,7 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
         // a quarter ellipse from the current point, starting along x (X) or y (Y); the direction alternates
         const along = (cmd === 'X') === (quadrant % 2 === 0)
         quadrant++
-        const [x, y] = p
-        const x0 = b.x
-        const y0 = b.y
-        const k = 0.5522847498
-        if (along) b.cubic(x0 + k * (x - x0), y0, x, y + k * (y0 - y), x, y)
-        else b.cubic(x0, y0 + k * (y - y0), x + k * (x0 - x), y, x, y)
+        b.quadrant(p[0], p[1], along)
         break
       }
       case 'G': {
@@ -473,13 +354,13 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
 }
 
 /** a draw:custom-shape's geometry in a w × h (pt) box */
-export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
-  if (!eg) return { xml: RECT, flipH: false, flipV: false, open: false }
+export function customGeom(eg: ONode | undefined, w: number, h: number, room = outlineRoom()): Geom {
+  if (!eg) return BOX
   const a = eg.attrs
   const type = a['draw:type'] ?? ''
   const mirrorH = a['draw:mirror-horizontal'] === 'true'
   const mirrorV = a['draw:mirror-vertical'] === 'true'
-  const mods = (a['draw:modifiers'] ?? '').trim().split(/\s+/).filter(Boolean).map(Number)
+  const mods = modifiers(eg)
   const turn = mirrorH !== mirrorV
   const exact = exactPreset(type, mods, w, h)
   if (exact) return { xml: exact, flipH: mirrorH, flipV: mirrorV, open: false, turn }
@@ -500,11 +381,13 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
     // coordinates: the view box, the sizes of the paths (shapes from Office Open XML), else 1/100 mm
     const sub = (a['drawooo:sub-view-size'] ?? '').trim().split(/\s+/).filter(Boolean).map(Number)
     let section = 0
+    // (the text area is worked out from the shape's size, whatever its paths are measured in)
+    let ofText = false
     const scale = (): [number, number, number, number] => {
       if (vw > 0 && vh > 0) return [vl, vt, W / vw, H / vh]
       const sw = sub[section * 2] ?? sub[0]
       const sh = sub[section * 2 + 1] ?? sub[1]
-      if (sw > 0 && sh > 0) return [0, 0, W / sw, H / sh]
+      if (!ofText && sw > 0 && sh > 0) return [0, 0, W / sw, H / sh]
       return [0, 0, lw ? W / lw : 0, lh ? H / lh : 0]
     }
     const map = (x: number, y: number): [number, number] => {
@@ -513,7 +396,7 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
       const Y = (y - oy) * ky
       return [mirrorH ? W - X : X, mirrorV ? H - Y : Y]
     }
-    const b = new PathBuilder(map)
+    const b = new PathBuilder(map, room)
     const end = b.end.bind(b)
     b.end = () => {
       end()
@@ -521,7 +404,7 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
     }
     try {
       if (runEnhanced(path, eq, b)) {
-        section = 0
+        ofText = true
         // the text area: as insets, so that every reader places the text alike
         let textArea: [number, number, number, number] | undefined
         const areas = (a['draw:text-areas'] ?? '').trim().split(/\s+/).filter(Boolean)
@@ -530,13 +413,14 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
           const [l, t] = map(v[0], v[1])
           const [r, bt] = map(v[2], v[3])
           const k = 1 / 12700
-          const area = [Math.min(l, r) * k, Math.min(t, bt) * k, (W - Math.max(l, r)) * k, (H - Math.max(t, bt)) * k]
+          const area = [Math.min(l, r), Math.min(t, bt), W - Math.max(l, r), H - Math.max(t, bt)].map((v) => whole(v) * k)
           if (area.every((x) => Number.isFinite(x) && x >= 0) && area[0] + area[2] < w && area[1] + area[3] < h) textArea = area as [number, number, number, number]
         }
         const open = b.paths.every((p) => !p.fill)
-        return { xml: custGeom(b.paths, W, H), flipH: false, flipV: false, open, turn, textArea }
+        return { xml: custGeom(fillsFirst(b.paths), W, H), flipH: false, flipV: false, open, turn, textArea }
       }
     } catch {
+      if (room.left < 0) return BOX
       // unreadable path: the preset by name below
     }
   }
@@ -707,16 +591,16 @@ export function svgPathBounds(d: string): [number, number, number, number] | und
 }
 
 /** draw:path (svg:d in its svg:viewBox) as a custom geometry; `origin` overrides the view box origin */
-export function svgPathGeom(el: ONode, w: number, h: number, origin?: [number, number, number, number]): Geom | undefined {
+export function svgPathGeom(el: ONode, w: number, h: number, room = outlineRoom(), origin?: [number, number, number, number]): Geom | undefined {
   const { W, H, map } = origin
     ? { W: emu(w), H: emu(h), map: (x: number, y: number): [number, number] => [((x - origin[0]) / (origin[2] || 1)) * emu(w), ((y - origin[1]) / (origin[3] || 1)) * emu(h)] }
     : boxMap(el, w, h)
-  const b = new PathBuilder(map)
+  const b = new PathBuilder(map, room)
   try {
     runSvgPath(el.attrs['svg:d'] ?? '', b)
     b.end()
   } catch {
-    return undefined
+    return room.left < 0 ? BOX : undefined
   }
   if (!b.paths.length) return undefined
   const open = b.unclosed
@@ -725,15 +609,19 @@ export function svgPathGeom(el: ONode, w: number, h: number, origin?: [number, n
 }
 
 /** draw:polygon / draw:polyline (draw:points in the svg:viewBox) */
-export function polyGeom(el: ONode, w: number, h: number, closed: boolean): Geom | undefined {
+export function polyGeom(el: ONode, w: number, h: number, closed: boolean, room = outlineRoom()): Geom | undefined {
   const { W, H, map } = boxMap(el, w, h)
   const pts = (el.attrs['draw:points'] ?? '').trim().split(/\s+/).slice(0, 100000).map((p) => p.split(',').map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite))
   if (pts.length < 2) return undefined
-  const b = new PathBuilder(map)
-  pts.forEach(([x, y], k) => (k ? b.lineTo(x, y) : b.moveTo(x, y)))
-  if (closed) b.close()
-  else b.noFill()
-  b.end()
+  const b = new PathBuilder(map, room)
+  try {
+    pts.forEach(([x, y], k) => (k ? b.lineTo(x, y) : b.moveTo(x, y)))
+    if (closed) b.close()
+    else b.noFill()
+    b.end()
+  } catch {
+    return room.left < 0 ? BOX : undefined
+  }
   return { xml: custGeom(b.paths, W, H), flipH: false, flipV: false, open: !closed }
 }
 
@@ -758,13 +646,15 @@ export function ellipseGeom(el: ONode, w: number, h: number): Geom {
 }
 
 /** draw:regular-polygon: a polygon or star with draw:corners corners */
-export function regularGeom(el: ONode, w: number, h: number): Geom {
+export function regularGeom(el: ONode, w: number, h: number, room = outlineRoom()): Geom {
+  // (at most 200 points)
+  if (room.left < 20_000) return BOX
   const n = Math.min(100, Math.max(3, Number(el.attrs['draw:corners'] ?? 5) || 5))
   const star = el.attrs['draw:concave'] === 'true'
   const sharp = Math.min(1, Math.max(0, parseFloat(el.attrs['draw:sharpness'] ?? '50') / 100 || 0.5))
   const W = emu(w)
   const H = emu(h)
-  const b = new PathBuilder((x, y) => [x * W, y * H])
+  const b = new PathBuilder((x, y) => [x * W, y * H], room)
   const count = star ? n * 2 : n
   for (let i = 0; i < count; i++) {
     const t = -Math.PI / 2 + (i * 2 * Math.PI) / count

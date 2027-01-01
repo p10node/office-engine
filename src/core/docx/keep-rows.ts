@@ -1,6 +1,6 @@
 /**
- * "Keep with next" in tables, by one rule for the PDF (`layout/flow.ts`) and the view (`react/docx/paginate.ts`), each
- * with the heights it measured. A row keeps with the next when the first paragraph of its first cell does (as
+ * "Keep with next" and "Page break before" in tables, by one rule for the PDF (`layout/flow.ts`) and the view
+ * (`react/docx/paginate.ts`), each with the heights it measured. A row keeps with the next when the first paragraph of its first cell does (as
  * LibreOffice reads Word's tables; other cells' paragraphs do not count).
  */
 import { gone, goneRow } from './hidden'
@@ -16,6 +16,41 @@ export function rowKeepsNext(t: Table, r: number): boolean {
   return first?.t === 'p' && !!first.ps.keepNext
 }
 
+const breaks = new WeakMap<Table, number[]>()
+
+/**
+ * The rows that begin a page, in order: those with a cell whose first paragraph has "Page break before", as in Word. Not
+ * a header row after the first, which is not parted from the one above it. 0: the table begins one (rows above that are
+ * not there go with it).
+ */
+export function breakRows(t: Table): number[] {
+  let rows = breaks.get(t)
+  if (!rows) {
+    let head = 0
+    while (t.rows[head]?.header) head++
+    if (head === t.rows.length) head = 0
+    /** no row is shown above */
+    let first = true
+    rows = t.rows.flatMap((row, r) => {
+      if (isHidden(row) || goneRow(t, r)) return []
+      const top = first
+      first = false
+      if (!top && r < head) return []
+      const begins = row.cells.some(({ blocks }) => {
+        const p = blocks.find((_, i) => !gone(blocks, i))
+        // (as edited, else as the file has it: `pb` is said of a break inside the text too)
+        return p?.t === 'p' && !!(p.pd?.pageBreak ?? p.ps.pageBreakBefore)
+      })
+      return begins ? [top ? 0 : r] : []
+    })
+    breaks.set(t, rows)
+  }
+  return rows
+}
+
+/** whether a page begins before the table (a floating one stands where it is placed) */
+export const startsPage = (t: Table): boolean => !t.fl && breakRows(t)[0] === 0
+
 /**
  * Of each row, whether it keeps with what comes after it. Rows that keep together, with the row after them, and are
  * higher than `limit` (a page) are let go. `tied`: rows that are not cut from the next one anyway (a merged cell).
@@ -24,6 +59,8 @@ export function keptRows(t: Table, h: (r: number) => number, limit: number, tied
   const keeps: boolean[] = []
   // (a row that is not there goes with the one before it)
   for (let r = 0; r < t.rows.length; r++) keeps.push(goneRow(t, r) || isHidden(t.rows[r]) ? !!keeps[r - 1] : rowKeepsNext(t, r) || !!tied?.(r))
+  // (none keeps with a row that begins a page)
+  for (const r of breakRows(t)) if (r) keeps[r - 1] = false
   // (rows after the header rows have those above them on a page they begin)
   let head = 0
   let headH = 0

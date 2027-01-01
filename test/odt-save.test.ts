@@ -11,6 +11,8 @@ import { paraSpec } from '../src/core/docx/spec'
 import type { Paragraph } from '../src/core/docx/types'
 import { differsAt, unsound } from '../src/core/legacy/odf/odt-check'
 import { docxToOdt } from '../src/core/legacy/odf/odt-write'
+import { drawingOf } from '../src/core/legacy/odf/odt-write-inline'
+import { parseRaw, rootEl } from '../src/core/raw'
 import { DocumentClient } from '../src/core/worker/client'
 import { parseXml } from '../src/core/xml'
 import { DocxEditor } from '../src/react/docx/DocxEditor'
@@ -1479,6 +1481,57 @@ describe('pictures', () => {
     const d = await open(file)
     opEnter(d.ed, { a: { pa: '0', o: 2 }, f: { pa: '0', o: 2 } })
     expect((await check(d, await contentOf(file))).content).toContain(`${frame}${P('A')}${P(' paragraph').replace('> ', '><text:s/>')}`)
+  })
+
+  test('shapes with fills and paths, alone and in a group: kept as they are beside an edit, deleted alone (#1550)', async () => {
+    const auto = `<style:style style:name="S" style:family="graphic"><style:graphic-properties draw:stroke="solid" draw:fill="bitmap" draw:fill-image-name="I"/></style:style><style:style style:name="O" style:family="graphic"><style:graphic-properties draw:stroke="solid" draw:fill="none"/></style:style>`
+    const styles = STYLES.replace('<office:styles>', '<office:styles><draw:fill-image draw:name="I" xlink:href="Pictures/a.png" xlink:type="simple"/>')
+    const heart = (n: number, style: string) => `<draw:custom-shape draw:name="s${n}" draw:style-name="${style}" text:anchor-type="as-char" svg:width="1in" svg:height="1in"><draw:enhanced-geometry svg:viewBox="0 0 10 10" draw:type="heart" draw:modifiers="1 2" draw:enhanced-path="M 0 0 L 5 $0 10 10 Z N"/></draw:custom-shape>`
+    const group = `<draw:g text:anchor-type="as-char">${heart(2, 'S')}${heart(3, 'O')}</draw:g>`
+    const file = await odtFile({ body: P(`one${heart(1, 'S')}!`) + P(`two${group}!`), auto, styles, files })
+    const was = await contentOf(file)
+    // the same bytes, unedited
+    expect(await bytesOf((await (await open(file)).save()).blob)).toEqual(await bytesOf(file))
+    // text beside them
+    let d = await open(file)
+    opInsert(d.ed, d.select('one', 0), 'x')
+    opInsert(d.ed, d.select('two', 3), 'y')
+    expect((await check(d, was)).content).toBe(was.replace('>one<', '>xone<').replace('>two<', '>twoy<'))
+    // one of the group: the picture that fills it is still what a style shows
+    d = await open(file)
+    opDelete(d.ed, d.select('two', 3, 4))
+    const out = await check(d, was)
+    expect(out.content).toBe(was.replace(heart(2, 'S'), ''))
+    expect(out.zip.has('Pictures/a.png')).toBe(true)
+    // the one that is only an outline is there to be deleted as well
+    d = await open(file)
+    opDelete(d.ed, d.select('two', 4, 5))
+    expect((await check(d, was)).content).toBe(was.replace(heart(3, 'O'), ''))
+    // cut off with its paragraph's end
+    d = await open(file)
+    opEnter(d.ed, d.select('one', 3))
+    expect((await check(d, was)).content).toContain(heart(1, 'S'))
+  })
+
+  test('another picture for a shape that is filled with one: said to be not written, another size is (#1550)', async () => {
+    const auto = '<style:style style:name="S" style:family="graphic"><style:graphic-properties draw:fill="bitmap" draw:fill-image-name="I"/></style:style>'
+    const styles = STYLES.replace('<office:styles>', '<office:styles><draw:fill-image draw:name="I" xlink:href="Pictures/a.png" xlink:type="simple"/>')
+    const file = await odtFile({ body: P(`one<draw:rect draw:style-name="S" text:anchor-type="as-char" svg:width="1in" svg:height="1in"/>!`), auto, styles, files })
+    let d = await open(file)
+    d.select('one', 3, 4)
+    await d.ed.replaceImage(new Blob([PNG.map((v, k) => (k === PNG.length - 1 ? v ^ 1 : v))], { type: 'image/png' }))
+    await d.settle()
+    expect((await d.save()).content).toBe(await contentOf(file))
+    expect(d.warnings.join()).toContain('A change to a drawing could not be written')
+    d = await open(file)
+    d.select('one', 3, 4)
+    d.ed.resizeImage(0.5)
+    await d.settle()
+    expect((await d.save()).content).toContain('svg:width="36pt" svg:height="36pt"')
+    expect(d.warnings).toEqual([])
+    // (the picture of a fill is not one that stands in the text)
+    const run = rootEl(parseRaw('<w:r><w:drawing><wp:inline><wp:extent cx="12700" cy="25400"/><a:blipFill><a:blip r:embed="rId7"/></a:blipFill></wp:inline></w:drawing></w:r>'))!
+    expect(drawingOf(run)).toMatchObject({ w: '1pt', h: '2pt', rid: undefined, fill: 'rId7' })
   })
 
   test('another size and description', async () => {

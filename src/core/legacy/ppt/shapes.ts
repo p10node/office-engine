@@ -8,9 +8,11 @@ import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
 import { artLines, artSize, warpXml } from '../art/wordart'
 import { geomXml, isLineType } from '../art/geometry'
+import { packageOf } from '../art/metro'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
 import { P, Props, readFopt, shapeColors, type Prop } from '../art/props'
 import type { BlipStore } from './escher'
+import type { PackedShape, PackedShapes } from './packed'
 import { paragraphsXml, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { ppt9, readStyle9, readText, type TextBlock } from './text'
@@ -109,6 +111,10 @@ export interface DrawCtx {
   media: (pib: number) => Promise<string | undefined>
   /** media file name of a pattern bitmap in two colors */
   pattern: (pib: number, fore: string, back: string) => Promise<string | undefined>
+  /** reads the shapes the file holds a second time, whole */
+  packed: PackedShapes
+  /** the colors of the file's theme (undefined: it has none) */
+  theme: () => Promise<Record<string, string> | undefined>
   part: Part
   env: TextEnv
   /** the slide's text list (OutlineTextRefAtom indexes into it) */
@@ -218,6 +224,29 @@ function spaceOf(grp: Rec, at: Rect, f: Box): Space {
   // (a group of one upright or level line has no width or height to tell the scale by: the other way's is taken)
   const [sx, sy] = [at[2] && w / at[2], at[3] && h / at[3]]
   return { unit: most * SLIDE.unit <= MAX / 2 ? SLIDE.unit : Math.min(1, MAX / 2 / most), sx: sx || sy || 1, sy: sy || sx || 1 }
+}
+
+/**
+ * The frame of a shape from that of its picture (moved, sized and turned since, where another program did): the picture
+ * is larger, by the room PowerPoint says it left on each side. One turned in the shape and not in the .ppt was drawn
+ * turned: its picture is as large as the turned shape takes, around the same middle.
+ */
+function unpictured(f: Box, { rot, flipH, flipV, size: [w, h], room }: PackedShape): Box {
+  const flips = { flipH: f.flipH !== flipH, flipV: f.flipV !== flipV }
+  const [cx, cy] = [f.x + f.w / 2, f.y + f.h / 2]
+  if (rot && !f.rot) {
+    const [sin, cos] = [Math.abs(Math.sin((rot * Math.PI) / 180)), Math.abs(Math.cos((rot * Math.PI) / 180))]
+    if (!w && !h) return { ...f, ...flips, rot }
+    const scale = f.w / (w * cos + h * sin)
+    return { ...f, ...flips, rot, x: cx - (w * scale) / 2, y: cy - (h * scale) / 2, w: w * scale, h: h * scale }
+  }
+  if (!room) return { ...f, ...flips }
+  const [l, t, r, b] = room
+  const [ow, oh] = [f.w / (1 - l + r), f.h / (1 - t + b)]
+  // how far the middle of the picture is from the shape's, turned with it
+  const [dx, dy] = [((l + r) / 2) * ow, ((t + b) / 2) * oh]
+  const [sin, cos] = [Math.sin((f.rot * Math.PI) / 180), Math.cos((f.rot * Math.PI) / 180)]
+  return { ...f, ...flips, x: cx - (dx * cos - dy * sin) - ow / 2, y: cy - (dx * sin + dy * cos) - oh / 2, w: ow, h: oh }
 }
 
 /** the bodyPr of WordArt: its warp, and no room taken from the frame */
@@ -368,6 +397,10 @@ export class DrawingWriter {
     const ph = phXml(s.ph)
     const pib = p.get(P.pib)
     if (pib) {
+      // (a shape with text of its own is what it says; the copy of it may be older)
+      const blob = s.textbox ? undefined : packageOf(p, P.pib)
+      const whole = blob && (await this.c.packed.read(blob, this.c.theme))
+      if (whole) return this.packedShape(s, f, whole)
       const pic = await this.picture(s, f, pib)
       if (pic) return pic
     }
@@ -379,14 +412,14 @@ export class DrawingWriter {
     const hasText = /<a:(r|fld)[ >]/.test(body)
 
     const fill = s.spt >= 136 && s.spt <= 175 && wordArt && !(block && block.text.length) ? undefined : await this.fill(p)
-    const geom = geomXml(s.spt, p, f.w, f.h, !!fill)
+    const geom = () => geomXml(s.spt, p, f.w, f.h, !!fill, this.c.doc.outlines)
     // WordArt: the fill and line color the letters, not the frame
     const glyphs = !!wordArt && !(block && block.text.length)
     const ln = glyphs ? undefined : this.line(p)
     const line = isLineType(s.spt) && !hasText
     if (line) {
       if (!ln) return ''
-      return `<p:cxnSp>${this.nv('CxnSp', s, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${frameXml(f)}${geom}${ln}${this.shadow(p)}</p:spPr></p:cxnSp>`
+      return `<p:cxnSp>${this.nv('CxnSp', s, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${frameXml(f)}${geom()}${ln}${this.shadow(p)}</p:spPr></p:cxnSp>`
     }
     if (!ph && !hasText && !fill && !ln) return ''
     const art = glyphs ? warpXml(s.spt, p, f.w, f.h) : ''
@@ -395,9 +428,17 @@ export class DrawingWriter {
     const locks = ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${hasText && !fill && !ln ? ' txBox="1"' : ''}/>`
     const kind = ph ? 'Placeholder' : hasText ? 'TextBox' : 'Shape'
     return (
-      `<p:sp>${this.nv('Sp', s, kind, locks, nvPr)}<p:spPr>${frameXml(f)}${geom}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr>` +
+      `<p:sp>${this.nv('Sp', s, kind, locks, nvPr)}<p:spPr>${frameXml(f)}${geom()}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr>` +
       `${txBody}</p:sp>`
     )
+  }
+
+  /** a shape the file has a picture of and holds as a package: where the picture is, called as it is */
+  private packedShape(s: ShapeInfo, f: Box, whole: PackedShape): string {
+    const ph = phXml(s.ph)
+    const locks = ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${whole.txBox ? ' txBox="1"' : ''}/>`
+    const nv = this.nv('Sp', s, ph ? 'Placeholder' : 'TextBox', locks, ph ? `<p:nvPr>${ph}</p:nvPr>` : '<p:nvPr/>')
+    return `<p:sp${whole.bgFill ? ' useBgFill="1"' : ''}>${nv}${whole.xml(frameXml(unpictured(f, whole)), (type, target, external) => this.c.part.rel(type, target, external))}</p:sp>`
   }
 
   /** a text body's bodyPr from the shape's text properties */

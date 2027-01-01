@@ -229,7 +229,7 @@ describe('complex numbers', () => {
   test('parsing and errors', () => {
     expect(ev('IMABS("abc")')).toEqual(E('#NUM!'))
     expect(ev('IMABS("3+4k")')).toEqual(E('#NUM!'))
-    expect(ev('IMABS("3 + 4i")')).toEqual(E('#NUM!'))
+    expect(ev('IMABS("3 4i")')).toEqual(E('#NUM!'))
     expect(ev('IMABS(TRUE)')).toEqual(E('#VALUE!'))
     expect(ev('IMREAL("1E2+3e-1i")')).toBe(100)
     expect(ev('IMAGINARY("1E2+3e-1i")')).toBe(0.3)
@@ -343,7 +343,7 @@ describe('complex numbers', () => {
     expect(ev('IMSUM(C1:C2)')).toEqual(E('#NUM!'))
     expect(ev('IMSUM("1+i",M1)')).toBeInstanceOf(FormulaError)
     expect(ev('IMPRODUCT("2")')).toBe('2')
-    expect(ev('IMSUM(IMDIV(A1:A2,"1"))')).toBe('8+i')
+    expect(ev('IMSUM(IMDIV(+A1:A2,"1"))')).toBe('8+i')
   })
   test('lifted over arrays', () => {
     expect(ev('SUM(IMABS({"3+4i","5+12i"}))')).toBe(18)

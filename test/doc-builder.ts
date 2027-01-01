@@ -194,6 +194,8 @@ export interface Cell {
   flow?: number
   /** the cell definition's four borders, 4 bytes each */
   brc?: number[]
+  /** character sprms of the mark at its end */
+  mark?: number[]
   /** nested table (written after the paragraphs) */
   table?: TableSpec
 }
@@ -204,6 +206,8 @@ export interface TableSpec {
   borders?: boolean
   header?: boolean
   rowHeight?: number
+  /** character sprms of the mark at the end of each row */
+  rowMarks?: number[][]
   /** further table sprms of every row */
   tap?: number[]
 }
@@ -484,7 +488,7 @@ export class DocBuilder {
         cell.paras.forEach((para, k) => {
           const last = k === cell.paras.length - 1 && !cell.table
           const mark = last ? (inner ? '\r' : '\u0007') : '\r'
-          this.p(para, 0, [...tableP, ...(last && inner ? P.innerCell() : [])], mark)
+          this.p(para, 0, [...tableP, ...(last && inner ? P.innerCell() : [])], mark, last ? cell.mark : undefined)
         })
         if (cell.table) {
           this.table(cell.table, depth + 1)
@@ -507,7 +511,7 @@ export class DocBuilder {
       if (row.some((c) => c.shd)) tap.push(...sprm(0xd612, shd))
       tap.push(...(t.tap ?? []))
       tap = [...tableP, ...(inner ? P.innerTtp() : P.ttp()), ...tap]
-      this.p('', 0, tap, inner ? '\r' : '\u0007')
+      this.p('', 0, tap, inner ? '\r' : '\u0007', t.rowMarks?.[t.rows.indexOf(row)])
     }
   }
 

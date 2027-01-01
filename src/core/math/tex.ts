@@ -58,6 +58,9 @@ export function enclosed(body: MNode, sides: Side[], strikes: Strike[]): MNode {
   return el('mrow', [body], { class: names.join(' '), style: css.join(';') }, { lines: { sides, strikes } })
 }
 
+/** `columnspacing` of aligned pairs: none inside a pair, room before the next (and before the numbers) */
+const PAIRS = '0em 2em'
+
 /** what a table's cell is styled with: its alignment, the room between columns (`columnspacing`) and its rules */
 export function cellStyle(align: string, column: number, spacing: string | undefined, rules: [Side, string][] = []): Record<string, string> | undefined {
   const css: string[] = []
@@ -67,7 +70,7 @@ export function cellStyle(align: string, column: number, spacing: string | undef
     css.push(...declarations)
   }
   if (align !== 'center') add(`tex-${align}`, `text-align:${align}`)
-  if (spacing === '0em 2em') {
+  if (spacing === PAIRS) {
     const wide = column && align === 'right'
     add(wide ? 'tex-pl-2' : 'tex-pl-0', `padding-left:${wide ? '2em' : '0'}`)
     add('tex-pr-0', 'padding-right:0')
@@ -82,6 +85,9 @@ interface HRule {
   from: number
   to: number
 }
+
+/** the \tag of each row that has one */
+type Tags = (MNode | undefined)[]
 
 /** what the column spec of an array says: the alignment of each column, and the bars before it (and after the last) */
 interface Spec {
@@ -168,6 +174,8 @@ interface Env {
   spec?: boolean
   /** a number as the first argument (alignat) */
   count?: boolean
+  /** each row is a formula with a number of its own (\tag) */
+  tags?: boolean
 }
 const ENV: Record<string, Env> = dict({
   matrix: {}, pmatrix: { open: '(', close: ')' }, bmatrix: { open: '[', close: ']' }, Bmatrix: { open: '{', close: '}' },
@@ -175,12 +183,12 @@ const ENV: Record<string, Env> = dict({
   'matrix*': {}, 'pmatrix*': { open: '(', close: ')' }, 'bmatrix*': { open: '[', close: ']' }, 'Bmatrix*': { open: '{', close: '}' },
   'vmatrix*': { open: '|', close: '|' }, 'Vmatrix*': { open: '‖', close: '‖' },
   cases: { open: '{', align: ['left'] }, dcases: { open: '{', align: ['left'], display: true }, rcases: { close: '}', align: ['left'] },
-  aligned: { pairs: true, display: true }, align: { pairs: true, display: true }, 'align*': { pairs: true, display: true },
-  alignat: { pairs: true, display: true, count: true }, 'alignat*': { pairs: true, display: true, count: true }, alignedat: { pairs: true, display: true, count: true },
-  split: { pairs: true, display: true }, flalign: { pairs: true, display: true }, 'flalign*': { pairs: true, display: true },
-  gathered: { display: true }, gather: { display: true }, 'gather*': { display: true }, multline: { display: true }, 'multline*': { display: true },
+  aligned: { pairs: true, display: true }, align: { pairs: true, display: true, tags: true }, 'align*': { pairs: true, display: true, tags: true },
+  alignat: { pairs: true, display: true, count: true, tags: true }, 'alignat*': { pairs: true, display: true, count: true, tags: true }, alignedat: { pairs: true, display: true, count: true },
+  split: { pairs: true, display: true }, flalign: { pairs: true, display: true, tags: true }, 'flalign*': { pairs: true, display: true, tags: true },
+  gathered: { display: true }, gather: { display: true, tags: true }, 'gather*': { display: true, tags: true }, multline: { display: true }, 'multline*': { display: true },
   equation: { display: true }, 'equation*': { display: true },
-  eqnarray: { align: ['right', 'center', 'left'], display: true }, 'eqnarray*': { align: ['right', 'center', 'left'], display: true },
+  eqnarray: { align: ['right', 'center', 'left'], display: true, tags: true }, 'eqnarray*': { align: ['right', 'center', 'left'], display: true, tags: true },
   array: { spec: true }, subarray: { spec: true, small: true },
 })
 
@@ -212,8 +220,8 @@ class Parser {
   private font: Font | null = null
   /** display style where the parser is (limits of big operators go under / over) */
   private dstyle: boolean
-  /** \tag{…} */
-  tag?: string
+  /** the \tag{…} of the row being read */
+  private tag?: MNode
   /** commands not known, for the error message */
   readonly unknown: string[] = []
 
@@ -313,13 +321,11 @@ class Parser {
 
   /** the whole formula: rows when it has \\ or & at the top */
   top(): MNode {
-    const rows = this.rows(() => false)
+    const tags: Tags = []
+    const rows = this.rows(() => false, [], tags)
     if (this.i < this.s.length) throw new TexError(`Unexpected ${this.peek()}`)
-    let body: MNode
-    if (rows.length === 1 && rows[0].length === 1) body = rows[0][0]
-    else body = this.table(rows, { pairs: rows.some((r) => r.length > 1), display: this.dstyle })
-    if (this.tag !== undefined) body = el('mrow', [body, space(2), mtext(this.tag)])
-    return body
+    if (rows.length > 1 || rows[0].length > 1) return this.table(rows, { pairs: rows.some((r) => r.length > 1), display: this.dstyle }, undefined, [], tags)
+    return tags[0] ? el('mrow', [rows[0][0], space(2), tags[0]]) : rows[0][0]
   }
 
   /** items up to `stop` (or the end of the group / text), the switches (\displaystyle, \color…) applied to what follows them */
@@ -381,9 +387,14 @@ class Parser {
   }
 
   /** cells and rows (& and \\) up to `end`; `rules[r]`: the rules above row r (after the last row: below it) */
-  private rows(end: (t: string) => boolean, rules: HRule[][] = []): MNode[][] {
+  /** `tags`: takes the \tag of each row; without, that of the last one is the one of what these rows stand in */
+  private rows(end: (t: string) => boolean, rules: HRule[][] = [], tags?: Tags): MNode[][] {
     const rows: MNode[][] = []
     let cells: MNode[] = []
+    const add = () => {
+      if (tags) (tags[rows.length] = this.tag), (this.tag = undefined)
+      rows.push(cells)
+    }
     for (;;) {
       for (let t = this.peek(); t === '\\hline' || t === '\\hdashline' || t === '\\cline'; t = this.peek()) {
         this.take()
@@ -401,23 +412,24 @@ class Parser {
         this.take()
         ROW_GAP.lastIndex = this.i
         if (ROW_GAP.test(this.s)) this.i = ROW_GAP.lastIndex
-        rows.push(cells)
+        add()
         cells = []
         continue
       }
-      rows.push(cells)
+      add()
       break
     }
     // a last \\ does not start a row
     const last = rows[rows.length - 1]
-    if (rows.length > 1 && last.length === 1 && last[0].t === 'mrow' && !last[0].k?.length) rows.pop()
+    if (rows.length > 1 && last.length === 1 && last[0].t === 'mrow' && !last[0].k?.length && !tags?.[rows.length - 1]) rows.pop()
     return rows
   }
 
-  private table(rows: MNode[][], env: Env, spec?: Spec, rules: HRule[][] = []): MNode {
+  /** `tags`: they are a further column at the right, each in its row */
+  private table(rows: MNode[][], env: Env, spec?: Spec, rules: HRule[][] = [], tags: Tags = []): MNode {
     const cols = Math.max(...rows.map((r) => r.length))
     const alignOf = (c: number) => (spec ? spec.align[c] ?? 'center' : env.pairs ? (c % 2 ? 'left' : 'right') : env.align ? env.align[c % env.align.length] : 'center')
-    const spacing = env.pairs ? '0em 2em' : env.align?.[0] === 'left' && cols > 1 ? '1em' : undefined
+    const spacing = env.pairs ? PAIRS : env.align?.[0] === 'left' && cols > 1 ? '1em' : undefined
     let ruled = false
     /** the lines of the rules above row r that cross column c */
     const across = (r: number, c: number) => (rules[r] ?? []).filter((x) => c + 1 >= x.from && c + 1 <= x.to).map((x) => (x.dashed ? 'dashed' : 'solid'))
@@ -425,11 +437,11 @@ class Parser {
       const of: [Side, string[] | undefined][] = [['top', across(r, c)], ['bottom', r === rows.length - 1 ? across(rows.length, c) : undefined], ['left', spec?.bars[c]], ['right', c === cols - 1 ? spec?.bars[cols] : undefined]]
       return of.flatMap(([side, lines]): [Side, string][] => (lines?.length ? [[side, ruleCss(lines)]] : []))
     }
+    const tagged = tags.some(Boolean)
     const trs = rows.map((r, at) =>
       this.node(
-        el(
-          'mtr',
-          Array.from({ length: cols }, (_, c) => {
+        el('mtr', [
+          ...Array.from({ length: cols }, (_, c) => {
             let cell = r[c] ?? el('mrow', [])
             // the right half of an aligned pair starts with a relation spaced as one (TeX puts {} there)
             if (env.pairs && c % 2 && r[c]) cell = el('mrow', [el('mi', []), ...(cell.t === 'mrow' && !cell.n ? cell.k ?? [] : [cell])])
@@ -439,13 +451,14 @@ class Parser {
             const a = { ...(align !== 'center' ? { columnalign: align } : {}), ...cellStyle(align, c, spacing, lines) }
             return this.node(el('mtd', [cell], Object.keys(a).length ? a : undefined, lines.length ? { lines: { sides: lines.map((l) => l[0]), strikes: [] } } : undefined))
           }),
-        ),
+          ...(tagged ? [this.node(el('mtd', [tags[at] ?? el('mrow', [])], { columnalign: 'right', ...cellStyle('right', cols, PAIRS) }))] : []),
+        ]),
       ),
     )
     const a: Record<string, string> = {}
     if (env.display) a.displaystyle = 'true'
     if (env.small) a.scriptlevel = '1'
-    const aligns = Array.from({ length: cols }, (_, c) => alignOf(c))
+    const aligns = [...Array.from({ length: cols }, (_, c) => alignOf(c)), ...(tagged ? ['right'] : [])]
     if (aligns.some((x) => x !== 'center')) a.columnalign = aligns.join(' ')
     if (spacing) a.columnspacing = spacing
     if (env.small) a.rowspacing = '0.1em'
@@ -775,7 +788,7 @@ class Parser {
       case 'tag': {
         const star = this.star()
         const v = this.raw()
-        this.tag = star ? v : `(${v})`
+        this.tag = this.text(star ? v : `(${v})`)
         return null
       }
       case 'label':
@@ -836,6 +849,7 @@ class Parser {
         else if (cmd === 'quad' || cmd === 'qquad') buf += cmd === 'quad' ? '\u2003' : '\u2003\u2003'
         else if (cmd === 'textbackslash') buf += '\\'
         else if (cmd === '\\') buf += ' '
+        else if (ORD[cmd] || UPRIGHT[cmd] || OP[cmd]) buf += ORD[cmd] ?? UPRIGHT[cmd] ?? OP[cmd]
         // \textbf{…} and the like inside: their text
       } else if (c === '$') {
         const e = src.indexOf('$', j + 1)
@@ -865,12 +879,16 @@ class Parser {
     const saved = this.dstyle
     this.dstyle = !!env.display
     const rules: HRule[][] = []
-    const rows = this.rows((t) => t === '\\end', rules)
+    const tags: Tags | undefined = env.tags ? [] : undefined
+    const outer = this.tag
+    if (tags) this.tag = undefined
+    const rows = this.rows((t) => t === '\\end', rules, tags)
+    if (tags) this.tag = outer
     this.dstyle = saved
     this.expect('\\end')
     const end = this.raw().trim()
     if (end !== name) throw new TexError(`\\begin{${name}} ended by \\end{${end}}`)
-    const t = this.table(rows, env, spec, rules)
+    const t = this.table(rows, env, spec, rules, tags)
     if (!env.open && !env.close) return t
     const fence = (c: string) => mo(c, { fence: 'true', stretchy: 'true', symmetric: 'true' })
     return this.node(el('mrow', [...(env.open ? [fence(env.open)] : []), t, ...(env.close ? [fence(env.close)] : [])], undefined, { fence: [env.open ?? '', env.close ?? ''] }))

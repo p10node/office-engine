@@ -22,11 +22,14 @@ const NUMBERS = [
   'lineDashing', 'lineStartArrowhead', 'lineEndArrowhead', 'lineStartArrowWidth', 'lineStartArrowLength', 'lineEndArrowWidth', 'lineEndArrowLength',
   'posh', 'posrelh', 'posv', 'posrelv', 'pctHR', 'alignHR', 'dxHeightHR', 'dxWidthHR',
 ] as const
-const SIGNED = new Set(['rotation', 'cropFromTop', 'cropFromBottom', 'cropFromLeft', 'cropFromRight', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'shapePath', 'adjustValue', 'fillAngle', 'fillFocus'])
+const SIGNED = new Set<string>(['rotation', 'cropFromTop', 'cropFromBottom', 'cropFromLeft', 'cropFromRight', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'shapePath', 'adjustValue', 'fillAngle', 'fillFocus'])
 const IDS: [string, number][] = NUMBERS.map((n) => [n, P[n]])
 IDS.push(['WrapText', P.wrapText])
 // (the further adjust values: adjust2Value … adjust8Value)
-for (let k = 2; k <= 8; k++) IDS.push([`adjust${k}Value`, P.adjustValue + k - 1])
+for (let k = 2; k <= 8; k++) {
+  IDS.push([`adjust${k}Value`, P.adjustValue + k - 1])
+  SIGNED.add(`adjust${k}Value`)
+}
 
 /** boolean properties: the set that holds each, and its bit */
 const BOOLEANS: [string, number, number][] = [
@@ -37,6 +40,13 @@ const BOOLEANS: [string, number, number][] = [
 
 const STRINGS: [string, number][] = [['gtextUNICODE', P.gtextUNICODE], ['gtextFont', P.gtextFont], ['wzDescription', P.description]]
 
+/** the points of a freeform: the format's description says the first, Word writes the second */
+const POINTS = ['pVertices', 'pVerticies']
+/** array properties */
+const ARRAYS: [string, number][] = [
+  ...POINTS.map((name): [string, number] => [name, P.pVertices]), ['pSegmentInfo', P.pSegmentInfo], ['pGuides', P.pGuides], ['pInscribe', P.pInscribe], ['fillShadeColors', P.fillShadeColors],
+]
+
 const utf16 = (s: string) => {
   const out = new Uint8Array(s.length * 2)
   for (let i = 0; i < s.length; i++) {
@@ -46,12 +56,17 @@ const utf16 = (s: string) => {
   return out
 }
 
+/** bytes in hexadecimal */
+const bytes = (hex: string) => Uint8Array.from({ length: hex.length >> 1 }, (_, i) => parseInt(hex.substr(2 * i, 2), 16))
+
 /**
  * An array property, written `size;count;element;element…` with a pair as `(a,b)`, as the bytes the binary formats
- * hold: a header (count, count, element size) and the elements.
+ * hold: a header (count, count, element size) and the elements. Elements that are neither numbers nor pairs Word
+ * writes as those bytes, in hexadecimal.
  */
 function array(v: string): Uint8Array | undefined {
   const [sizeText, , ...elems] = v.split(';')
+  if (elems.length === 1 && /^[0-9a-f]{12,}$/i.test(elems[0])) return bytes(elems[0])
   const size = Number(sizeText)
   if (size !== 2 && size !== 4 && size !== 8) return undefined
   const n = Math.min(0xffff, elems.length)
@@ -94,13 +109,17 @@ export function artShape(named: Map<string, string>, spt: number): ArtShape {
     const v = named.get(name)
     if (v) map.set(id, { value: 0, complex: utf16(v) })
   }
-  for (const [name, id] of [['pVertices', P.pVertices], ['pSegmentInfo', P.pSegmentInfo], ['fillShadeColors', P.fillShadeColors]] as const) {
+  for (const [name, id] of ARRAYS) {
     const v = named.get(name)
-    const bytes = v ? array(v) : undefined
-    if (bytes) map.set(id, { value: 0, complex: bytes })
+    const complex = v ? array(v) : undefined
+    if (complex) map.set(id, { value: 0, complex })
   }
+  const metro = named.get('metroBlob')
+  if (metro) map.set(P.metroBlob, { value: 0, complex: bytes(metro) })
   const type = Number(named.get('shapeType') ?? spt)
-  return { spt: Number.isInteger(type) && type >= 0 && type < 0x1000 ? type : spt, flipH: named.get('fFlipH') === '1', flipV: named.get('fFlipV') === '1', props: new Props(map) }
+  // (a shape in a group has the names of its flips with `Rel`)
+  const flip = (axis: string) => named.get(`fFlip${axis}`) === '1' || named.get(`fRelFlip${axis}`) === '1'
+  return { spt: Number.isInteger(type) && type >= 0 && type < 0x1000 ? type : spt, flipH: flip('H'), flipV: flip('V'), props: new Props(map) }
 }
 
 const describe = (s: ArtShape) => s.props.str(P.description) || undefined
@@ -242,7 +261,11 @@ export function shapeEnd(r: RtfReader, sh: Shape) {
   }
   const s = shapeOf(sh)
   // (a picture frame whose picture cannot be read, a control: `\shprslt` stands for them)
-  if (!sh.img && sh.txt === undefined && !isWordArt(s) && !drawable(s)) return
+  if (!sh.img && sh.txt === undefined && !isWordArt(s) && !drawable(s)) {
+    // (one without a type and without points shows nothing anywhere)
+    if (!sh.result && !isHidden(s.props) && (s.spt !== 0 || POINTS.some((name) => sh.props.has(name)))) r.lostShapes = true
+    return
+  }
   // (a hidden shape with a text or a picture is kept, as it always was)
   if (isHidden(s.props) && !sh.img && sh.txt === undefined) return
   let top = sh
@@ -258,7 +281,7 @@ export function shapeEnd(r: RtfReader, sh: Shape) {
   if (!box || (!line && !(w > 0))) w = sh.img?.w ?? 1440
   if (!box || (!line && !(h > 0))) h = sh.img?.h ?? 720
 
-  const content: Content = sh.img ? pictureContent(r, story, s, sh.img) : {}
+  const content: Content = sh.img ? pictureContent(r, story, s, sh.img) : { outlines: r.outlines }
   if (!sh.img) {
     const fill = sh.fillImg
     if (fill && s.props.num(P.fillType, 0) >= 1 && s.props.num(P.fillType, 0) <= 3) content.fill = () => story.part.rel('image', 'media/' + r.media.name(fill))

@@ -189,6 +189,22 @@ describe('Markdown math in the document', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('the numbers of a block stand each beside its own row, one below the other (#1664)', async () => {
+    const v = await openMd('# Moving a box\n\n$$\n\\begin{align}\nF &= m a \\tag{1} \\\\\nW &= F s \\tag{2} \\\\\nP &= \\frac{W}{t} \\tag{3}\n\\end{align}\n$$\n\nFrom (1) and (2) we get the work, and from (3) the power.\n')
+    const { page } = v
+    if (process.env.MATH_SHOTS) await page.locator('.de-page').first().screenshot({ path: `${process.env.MATH_SHOTS}/numbers.png` })
+    const rows = await page.locator('.de-pages math mtr').evaluateAll((all) =>
+      all.map((tr) => {
+        const box = (e: Element) => e.getBoundingClientRect()
+        const number = [...tr.querySelectorAll('mtext')].at(-1)!
+        const left = tr.querySelector('mtd')!
+        return { number: number.textContent, beside: box(number).top >= box(tr).top - 1 && box(number).bottom <= box(tr).bottom + 1 && box(number).left > box(left).right + 20, right: Math.round(box(number).right) }
+      }),
+    )
+    expect(rows).toEqual(['(1)', '(2)', '(3)'].map((number) => ({ number, beside: true, right: rows[0].right })))
+    expect(v.errors).toEqual([])
+  })
+
   test('TeX that tries to be markup stays text', async () => {
     const v = await openMd('A $<img src=x onerror="window.__hit=1">$ and $\\href{javascript:alert(2)}{x}$ and $\\color{red;background:url(https://example.com/x)}{y}$.\n')
     const { page } = v

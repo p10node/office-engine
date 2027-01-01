@@ -1,6 +1,7 @@
 /** Math functions. */
-import { A, eachNum, INF, nums, opt, S, total, visit, type Ev, type FnDef } from './fn'
+import { A, eachNum, INF, nums, ofRanges, opt, S, total, visit, type Ev, type FnDef } from './fn'
 import { roundHalf } from './format'
+import { power } from './ops'
 import { ERR, FormulaError, type Value } from './types'
 import { decimals, int, num, str, toNum, whole, type Val } from './values'
 
@@ -40,7 +41,7 @@ function gcd2(a: number, b: number): number {
   return a
 }
 
-/** the integers of GCD / LCM: an empty cell is 0, text that is not a number (even in a range) is #VALUE! */
+/** the integers of GCD / LCM: an empty cell is passed over (#1682), text that is not a number (even in a range) and TRUE are #VALUE! */
 function intArgs(args: Val[], ev: Ev): number[] {
   const out: number[] = []
   const add = (v: Value) => {
@@ -49,7 +50,8 @@ function intArgs(args: Val[], ev: Ev): number[] {
     if (n < 0) throw ERR.NUM
     out.push(Math.trunc(n))
   }
-  for (const a of args) visit(a, ev, (v) => (typeof v === 'boolean' ? add(ERR.VALUE) : add(v)), add)
+  const one = (v: Value) => add(typeof v === 'boolean' ? ERR.VALUE : v)
+  for (const a of args) visit(a, ev, (v) => v !== null && one(v), one)
   return out
 }
 
@@ -81,7 +83,7 @@ export const MATH: Record<string, FnDef> = {
     const e = num(y)
     if (b === 0 && e === 0) throw ERR.NUM
     if (b === 0 && e < 0) throw ERR.DIV0
-    const r = Math.pow(b, e)
+    const r = power(b, e)
     if (Number.isNaN(r)) throw ERR.NUM
     return finite(r)
   }),
@@ -165,9 +167,10 @@ export const MATH: Record<string, FnDef> = {
     return n < 0 ? -v : v
   }),
   GCD: A(1, INF, (a, ev) => intArgs(a, ev).reduce((g, n) => gcd2(g, n), 0)),
-  LCM: A(1, INF, (a, ev) =>
-    finite(intArgs(a, ev).reduce((l, n) => (l === 0 || n === 0 ? 0 : (l / gcd2(l, n)) * n), 1)),
-  ),
+  LCM: A(1, INF, (a, ev) => {
+    const xs = intArgs(a, ev)
+    return xs.length ? finite(xs.reduce((l, n) => (l === 0 || n === 0 ? 0 : (l / gcd2(l, n)) * n), 1)) : 0
+  }),
 
   // ---------------------------------------------------------------- trigonometry
   SIN: S(1, 1, ([x]) => Math.sin(angle(x))),
@@ -288,8 +291,10 @@ export const MATH: Record<string, FnDef> = {
     return n.toString(radix).toUpperCase().padStart(len, '0')
   }),
   DECIMAL: S(2, 2, ([t, r]) => {
-    const text = str(t).trim().toUpperCase()
+    let text = str(t).trim().toUpperCase()
     const radix = Math.trunc(num(r))
+    // (`0x1F`, `x1F` and `1Fh`, as programs write such a number, #1682; an H is no digit of it)
+    if (radix === 16) text = text.replace(/^0?X/, '').replace(/H$/, '')
     if (radix < 2 || radix > 36 || text.length > 255) throw ERR.NUM
     let n = 0
     for (const ch of text) {
@@ -306,9 +311,9 @@ export const MATH: Record<string, FnDef> = {
     eachNum(a, ev, (n) => (s += n * n))
     return finite(s)
   }),
-  SUMX2MY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => x * x - y * y)),
-  SUMX2PY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => x * x + y * y)),
-  SUMXMY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => (x - y) * (x - y))),
+  SUMX2MY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => x * x - y * y))),
+  SUMX2PY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => x * x + y * y))),
+  SUMXMY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => (x - y) * (x - y)))),
   SERIESSUM: A(4, 4, (a, ev) => {
     const x = num(ev.scalar(a[0]))
     const n = num(ev.scalar(a[1]))
@@ -335,14 +340,22 @@ export const MATH: Record<string, FnDef> = {
     return part / all
   }),
   COUNTUNIQUE: A(1, INF, (a, ev) => {
-    const seen = new Set<string>()
-    const add = (v: Value) => {
+    const all = distinct()
+    for (const x of a) visit(x, ev, all.add, all.add)
+    return all.count()
+  }),
+}
+
+/** counts different values; an empty cell and an empty text are none */
+export function distinct() {
+  const seen = new Set<string>()
+  return {
+    add(v: Value) {
       if (v === null || v === '') return
       seen.add(v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v}` : typeof v === 'number' ? `n${v}` : `b${v}`)
-    }
-    for (const x of a) visit(x, ev, add, add)
-    return seen.size
-  }),
+    },
+    count: () => seen.size,
+  }
 }
 
 /** an angle a trigonometric function takes: Excel has none past 2^27 */
@@ -372,7 +385,11 @@ function combin(n: number, k: number): number {
   k = Math.min(k, n - k)
   let r = 1
   // (each factor is 2 or more: past what a number holds within 1024 of them, whatever k is)
-  for (let i = 1; i <= k && r !== Infinity; i++) r = (r * (n - k + i)) / i
+  for (let i = 1; i <= k && r !== Infinity; i++) {
+    // (multiplied first the parts are whole numbers; where that is too large the result may still be none, #1682)
+    const next = r * (n - k + i)
+    r = next === Infinity ? r * ((n - k + i) / i) : next / i
+  }
   return r < 2 ** 53 ? Math.round(r) : r
 }
 

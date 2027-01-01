@@ -1,5 +1,5 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
-import { columnRenamer, renameSheetInFormula, shiftFormula, sortedFormula } from '../core/xlsx/formula'
+import { columnRenamer, growRanges, renameSheetInFormula, shiftFormula, sortedFormula, type GrowOp } from '../core/xlsx/formula'
 import { outerEdges } from '../core/xlsx/borders'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
@@ -44,7 +44,8 @@ export type XOp = Operation & { renamed?: HeaderRename[]; did?: Did }
  * sheet went by (`to`: a rename, the one it has now; `order` and `tables`: a sheet deleted, the sheets' names before and
  * the tables it held; `rows`: rows moved in a sheet longer than Excel's, its `rowLimit`). Written on the operation by
  * every copy that applies it (see `changeOf`). `kept`: rows were deleted but for the first, which a table emptied
- * keeps (see `XlsxEditResult.keptRow`).
+ * keeps (see `XlsxEditResult.keptRow`). `grows`: the tables that took the rows inserted in at their end, with the ranges
+ * over their columns (see `XlsxEditResult.grows`).
  */
 export interface Did {
   name: string
@@ -53,6 +54,7 @@ export interface Did {
   tables?: string[]
   rows?: number
   kept?: boolean
+  grows?: GrowOp[]
 }
 
 /** the rows / columns an insert or delete made come or go: where, and how many */
@@ -293,9 +295,9 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     return changed ? { ...op, op: { ...op.op, cells } } : op
   }
   if (op.t === 'sheet' && op.op.op === 'table' && typeof op.op.calc?.f === 'string') {
-    const { r, c, f } = op.op.calc
+    const { r, c, f, ...rest } = op.op.calc
     const g = fn(f, r, c)
-    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g } } }
+    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g, ...rest } } }
   }
   // the cells a list names
   if (op.t === 'sheet' && op.op.op === 'validate' && op.op.rule?.source !== undefined) {
@@ -371,7 +373,7 @@ function relocationOf(o: XOp): Relocation | undefined {
   }
   if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
   const cut = cutRange(o)
-  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc } : undefined
+  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc, over: true } : undefined
 }
 
 /**
@@ -437,7 +439,7 @@ export function changeOf(op: XOp): SheetChange | undefined {
   if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
     const o = { op: op.op.op, ...shiftOf(op) }
     if (!Number.isInteger(o.at) || !Number.isInteger(o.n)) return undefined
-    return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op), ...(did.rows === MAX_TEXT_ROWS ? { rows: MAX_TEXT_ROWS } : {}) }
+    return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op), ...(did.rows === MAX_TEXT_ROWS ? { rows: MAX_TEXT_ROWS } : {}), ...(did.grows?.length ? { grows: did.grows } : {}) }
   }
   if (op.t !== 'book') return undefined
   if (op.op.op === 'rename' && typeof did.to === 'string') return { kind: 'rename', path: op.op.path, name: did.name, to: did.to }
@@ -511,15 +513,19 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   const p = { op: prior.op.op, ...shiftOf(prior) }
   const axis = p.op.endsWith('Rows') ? 'row' : 'col'
   const n = p.op.startsWith('insert') ? p.n : -p.n
+  // (the ranges over a table that took the rows in, see `Did.grows`)
+  const grown = (f: string, home: string, r?: number, c?: number) => (prior.did?.grows ?? []).reduce((g, x) => growRanges(g, x, home, r === undefined || c === undefined ? undefined : { r, c }), f)
   if (op.sheet !== prior.sheet) {
     // on another sheet: its formulas that read the sheet by name follow the rows / columns that moved there
     const name = prior.name
-    return name === undefined ? op : mapFormulas(op, (f) => shiftFormula(f, { sheet: name, formulaSheet: '\u0000', axis, at: p.at, delta: n }))
+    return name === undefined ? op : mapFormulas(op, (f) => grown(shiftFormula(f, { sheet: name, formulaSheet: '\u0000', axis, at: p.at, delta: n }), '\u0000'))
   }
   // on the sheet itself: the tables whose columns it renames are where the rows / columns left them
   if (op.renamed) op = { ...op, renamed: renamesOf(op).map((x) => ({ ...x, area: shiftRange(x.area, axis, p.at, n) ?? x.area })) }
   // the references without a sheet too
-  op = mapFormulas(op, (f) => shiftFormula(f, prior.name === undefined ? { axis, at: p.at, delta: n } : { sheet: prior.name, formulaSheet: prior.name, axis, at: p.at, delta: n }))
+  op = mapFormulas(op, (f, r, c) =>
+    grown(shiftFormula(f, prior.name === undefined ? { axis, at: p.at, delta: n } : { sheet: prior.name, formulaSheet: prior.name, axis, at: p.at, delta: n }), prior.did?.name ?? '', r === undefined ? r : (shiftIdx(r, p.at, n) ?? r), c),
+  )
   switch (op.t) {
     case 'set': {
       const cells: CellInput[] = []

@@ -53,6 +53,8 @@ export interface RP {
   /** RRGGBB, or 'auto' for none */
   shd?: string
   va?: 'superscript' | 'subscript' | 'baseline'
+  /** w:em value: a mark at each letter */
+  em?: string
   lang?: string
   langEa?: string
   langCs?: string
@@ -106,6 +108,9 @@ function underline(a: Record<string, string>): string | undefined {
       return dbl ? 'double' : bold ? 'thick' : 'single'
   }
 }
+
+/** the marks of `style:text-emphasize` above the text, as w:em has them (another character of the file is a dot) */
+const EMPHASIS: Record<string, string> = dict({ dot: 'dot', disc: 'dot', accent: 'comma', circle: 'circle' })
 
 /**
  * The run properties a `style:text-properties` element sets. `base` is the font size a percentage size is relative to;
@@ -182,6 +187,9 @@ export function textProps(el: ONode | undefined, base: number, font: (name: stri
       else r.position = (p / 100) * (r.sz ?? base)
     }
   }
+  const em = a['style:text-emphasize']?.trim().split(/\s+/)
+  // (Word has one mark below the text)
+  if (em?.[0]) r.em = em[0] === 'none' ? 'none' : em[1] === 'below' ? 'underDot' : (EMPHASIS[em[0]] ?? 'dot')
   const spacing = a['fo:letter-spacing']
   if (spacing === 'normal') r.spacing = 0
   else if (spacing !== undefined) {
@@ -236,6 +244,7 @@ export function rPrXml(r: RP, rStyle?: string): string {
   if (r.bdr) x += bdrXml('bdr', r.bdr)
   if (r.shd) x += `<w:shd w:val="clear" w:color="auto" w:fill="${r.shd}"/>`
   if (r.va) x += `<w:vertAlign w:val="${r.va}"/>`
+  if (r.em) x += `<w:em w:val="${r.em}"/>`
   if (r.lang || r.langEa || r.langCs)
     x += `<w:lang${r.lang ? ` w:val="${escAttr(r.lang)}"` : ''}${r.langEa ? ` w:eastAsia="${escAttr(r.langEa)}"` : ''}${r.langCs ? ` w:bidi="${escAttr(r.langCs)}"` : ''}/>`
   return x ? `<w:rPr>${x}</w:rPr>` : ''

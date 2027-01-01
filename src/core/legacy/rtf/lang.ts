@@ -1,4 +1,5 @@
 /** `\\lang`: Windows language ids (LCID) → the language tags of w:lang */
+import { dict } from '../../dict'
 
 const TAGS =
   '1025 ar-SA,1026 bg-BG,1027 ca-ES,1028 zh-TW,1029 cs-CZ,1030 da-DK,1031 de-DE,1032 el-GR,1033 en-US,1034 es-ES,1035 fi-FI,1036 fr-FR,' +
@@ -27,3 +28,15 @@ const BY_TAG = new Map([...BY_ID].map(([id, tag]) => [tag, id]))
 export function lcidOf(language: string, country?: string): number | undefined {
   return BY_TAG.get(`${language}-${country}`) ?? [...BY_ID].find(([, tag]) => tag.startsWith(`${language}-`))?.[0]
 }
+
+/** the languages Word writes as complex script text, by the code page of their letters (0: they have none) */
+const COMPLEX: Record<string, number> = dict({
+  ar: 1256, fa: 1256, ur: 1256, he: 1255, th: 874, vi: 1258, dv: 0, hi: 0, bn: 0, pa: 0, gu: 0, or: 0, ta: 0, te: 0, kn: 0, ml: 0, as: 0, mr: 0, sa: 0, ne: 0, km: 0, lo: 0,
+})
+const complexOf = (tag: string | undefined): number | undefined => (tag === undefined ? undefined : COMPLEX[tag.split('-')[0]])
+
+/** (Vietnamese is written in Latin letters: complex script text only where a file says so) */
+export const isComplexLang = (tag: string | undefined): boolean => complexOf(tag) !== undefined && !tag!.startsWith('vi')
+
+/** the code page of complex script text in a language, undefined where the language has none */
+export const complexCp = (tag: string | undefined): number | undefined => complexOf(tag) || undefined

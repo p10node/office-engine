@@ -342,6 +342,20 @@ test('Align lines several shapes up with one another and one with the slide; Dis
   expect(v.errors).toEqual([])
 })
 
+test('Distribute with a long shape over small ones: the outermost by their centers stay (#1742)', async () => {
+  const v = await open(box(2, 60, 60, 800) + box(3, 100, 300) + box(4, 300, 300) + box(5, 700, 300))
+  await v.page.locator('.de-slide-frame[data-slide="1"] [data-top="3"]').waitFor()
+  await click(v, 170, 350)
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.locator('button[title="Align"]').first().click()
+  await v.page.getByRole('option', { name: 'Distribute horizontally' }).click()
+  // (800 and 3 times 150 in the 750 from 100 to 850: each overlaps the next by 500 / 3)
+  expect(whole(await saved(v)).map((x) => x[1])).toEqual([67, 100, 83, 700])
+  await v.page.keyboard.press('ControlOrMeta+z')
+  expect(whole(await saved(v)).map((x) => x[1])).toEqual([60, 100, 300, 700])
+  expect(v.errors).toEqual([])
+})
+
 const onSlide = async (v: Viewer, n: number) => {
   await v.page.locator('.de-thumb').nth(n - 1).click()
   await v.page.waitForFunction((n) => document.querySelector('.de-thumb[aria-current="true"] .de-thumb-n')?.textContent === String(n), n)
@@ -510,5 +524,44 @@ test('a new slide after a title slide has a title and content; a layout is picke
   await v.page.keyboard.press('ControlOrMeta+z')
   await v.page.waitForTimeout(500)
   expect(await layoutOf(2)).toBe('title')
+  expect(v.errors).toEqual([])
+})
+
+test('a line put in is level, and stays so when it is moved and made longer (#1744)', async () => {
+  const v = await open(box(2, 40, 40, 60, 60))
+  await v.pick('Insert', 'Line')
+  await frames(v).waitFor()
+  const line = async () => (await saved(v)).at(-1)!.box
+  const was = await line()
+  expect(was.h).toBe(0)
+  await v.page.keyboard.press('ArrowDown')
+  const moved = await line()
+  expect([moved.h, moved.w]).toEqual([0, was.w])
+  expect(moved.y).toBeGreaterThan(was.y)
+  await v.page.keyboard.press('Shift+ArrowRight')
+  const longer = await line()
+  expect([longer.h, longer.w > was.w]).toEqual([0, true])
+  // its end pulled straight, and with Shift held not quite straight
+  const pull = async (dx: number, dy: number, key = '') => {
+    const h = (await frames(v).locator('.de-h-se').boundingBox())!, x = h.x + h.width / 2, y = h.y + h.height / 2
+    if (key) await v.page.keyboard.down(key)
+    await v.page.mouse.move(x, y)
+    await v.page.mouse.down()
+    await v.page.mouse.move(x + dx, y + dy, { steps: 5 })
+    await v.page.mouse.up()
+    if (key) await v.page.keyboard.up(key)
+    return line()
+  }
+  const pulled = await pull(40, 0)
+  expect([pulled.h, pulled.w > longer.w]).toEqual([0, true])
+  const held = await pull(40, 6, 'Shift')
+  expect([held.h, held.w > pulled.w]).toEqual([0, true])
+  // (its end can still be taken down)
+  const end = (await frames(v).locator('.de-h-se').boundingBox())!
+  await v.page.mouse.move(end.x + end.width / 2, end.y + end.height / 2)
+  await v.page.mouse.down()
+  await v.page.mouse.move(end.x + 40, end.y + 50, { steps: 5 })
+  await v.page.mouse.up()
+  expect((await line()).h).toBeGreaterThan(20)
   expect(v.errors).toEqual([])
 })

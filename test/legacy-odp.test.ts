@@ -260,6 +260,34 @@ describe('OpenDocument presentation conversion', () => {
     expect(await part(`ppt/slideLayouts/${await layout(2)}`)).toContain('type="title"')
   })
 
+  test('text in columns: a box, a shape, the outline of a slide; shrunk to what they hold', async () => {
+    const style = (name: string, family: string, cols: string, g = '', parent = '') => `<style:style style:name="${name}" style:family="${family}"${parent}><style:graphic-properties draw:stroke="none" ${g}>${cols}</style:graphic-properties></style:style>`
+    const two = '<style:columns fo:column-count="2" fo:column-gap="1cm"/>'
+    const auto = style('g1', 'graphic', two) + style('g2', 'graphic', '', 'draw:fill="none"', ' style:parent-style-name="g1"') + style('g3', 'graphic', '<style:columns fo:column-count="40"/>') + style('g4', 'graphic', '<style:columns fo:column-count="1"/>') + style('pr1', 'presentation', '<style:columns fo:column-count="3" fo:column-gap="0.5cm"/>', '', ' style:parent-style-name="Default-outline1"')
+    const box = (s: string, text: string, y = 1) => `<draw:frame draw:style-name="${s}" svg:x="1cm" svg:y="${y}cm" svg:width="12cm" svg:height="2cm"><draw:text-box><text:p>${text}</text:p></draw:text-box></draw:frame>`
+    const { slides, part } = await open(
+      fodp({
+        auto,
+        body: page(
+          box('g1', 'two') + box('g2', 'inherited') + box('g3', 'many') + box('g4', 'one') +
+            '<draw:custom-shape draw:style-name="g1" svg:x="1cm" svg:y="9cm" svg:width="6cm" svg:height="3cm"><text:p>shape</text:p><draw:enhanced-geometry draw:type="rectangle"/></draw:custom-shape>' +
+            '<draw:frame presentation:style-name="pr1" svg:x="1cm" svg:y="5cm" svg:width="23cm" svg:height="12cm" presentation:class="outline"><draw:text-box><text:p>outline</text:p></draw:text-box></draw:frame>',
+        ),
+      }),
+    )
+    const cols = ['two', 'inherited', 'many', 'one', 'shape', 'outline'].map((t) => byText(slides[0], t).text!.cols)
+    expect(cols.map((c) => c?.n)).toEqual([2, 2, 16, undefined, 2, 3])
+    near(cols[0]!.spc, px(1))
+    near(cols[5]!.spc, px(0.5))
+    expect(await part('ppt/slides/slide1.xml')).toContain(' numCol="2" spcCol="360000" anchor=')
+    // the same text in one column and in two of half its width: as many lines, on half the height each
+    const long = 'Words that go on and on. '.repeat(30)
+    const shrunk = (c: string) => fodp({ auto: style('s', 'graphic', c, 'draw:fit-to-size="shrink-to-fit" fo:padding="0cm"'), body: page(box('s', long).replace('svg:height="2cm"', 'svg:height="6cm"')) })
+    const scale = async (c: string) => Number(/fontScale="(\d+)"/.exec((await (await open(shrunk(c))).part('ppt/slides/slide1.xml'))!)?.[1] ?? 100000)
+    const [one, both] = [await scale(''), await scale('<style:columns fo:column-count="2" fo:column-gap="0cm"/>')]
+    expect(Math.abs(one - both)).toBeLessThan(12000)
+  })
+
   test('shapes: transforms, mirrored custom shapes, arcs, polygons, paths, lines, groups, rounded rectangles, sections', async () => {
     const auto =
       '<style:style style:name="gr1" style:family="graphic" style:parent-style-name="standard"><style:graphic-properties draw:fill-color="#ff0000"/></style:style>' +
@@ -300,6 +328,40 @@ describe('OpenDocument presentation conversion', () => {
     expect(s[6].adj).toEqual({ adj: 25000 })
     near(s[7].box.x, px(15))
     expect(await part('ppt/slides/slide1.xml')).toContain('<p:grpSp>')
+  })
+
+  test('outlines: lines over the fills, an open path without a fill, adjust values that are no numbers', async () => {
+    const at = 'svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="4cm"'
+    const custom = (geometry: string) => `<draw:custom-shape ${at}><draw:enhanced-geometry svg:viewBox="0 0 9 9" ${geometry}/></draw:custom-shape>`
+    const { slides, part } = await open(
+      fodp({
+        body: page(
+          custom('draw:type="non-primitive" draw:enhanced-path="M 0 0 L 9 9 F N M 0 0 L 9 0 9 9 Z S N"') +
+            `<draw:path ${at} svg:viewBox="0 0 9 9" svg:d="M 0 0 L 9 0 L 9 9"/><draw:path ${at} svg:viewBox="0 0 9 9" svg:d="M 0 0 L 9 0 L 9 9 Z"/>` +
+            custom('draw:type="round-rectangle" draw:modifiers="NaN"'),
+        ),
+      }),
+    )
+    const xml = (await part('ppt/slides/slide1.xml'))!
+    // (the line of the first path would be under the fill of the second)
+    expect(xml.match(/<a:path [^>]*>/g)!.slice(0, 2).map((p) => /fill|stroke/.exec(p)![0])).toEqual(['stroke', 'fill'])
+    expect(shapes(slides[0]).slice(1, 3).map((e) => e.fill!.t)).toEqual(['none', 'solid'])
+    expect(xml).toContain('prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 16667"/>')
+  })
+
+  test('a very large drawing: its shapes are rectangles once the presentation holds as many outlines as it can', async () => {
+    const at = 'svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="4cm"'
+    const points = Array.from({ length: 50000 }, (_, i) => `${i % 1000},${(i * 7) % 1000}`).join(' ')
+    const big = `<draw:polygon ${at} svg:viewBox="0 0 1000 1000" draw:points="${points}"/>`
+    const { file } = await convertFlatOdf(new TextEncoder().encode(fodp({ body: page(big.repeat(6)) + page(big.repeat(6) + `<draw:regular-polygon ${at} draw:corners="5"/><draw:ellipse ${at}/>`) })))
+    const zip = await ZipArchive.open(new BlobSource(file))
+    const kinds = [...(await zip.text('ppt/slides/slide1.xml')).matchAll(/<a:(custGeom>|prstGeom prst="\w+")/g), ...(await zip.text('ppt/slides/slide2.xml')).matchAll(/<a:(custGeom>|prstGeom prst="\w+")/g)].map((m) => m[1])
+    expect(kinds).toHaveLength(14)
+    const drawn = kinds.indexOf('prstGeom prst="rect"')
+    expect(drawn).toBeGreaterThan(5)
+    expect(kinds.slice(0, drawn).every((k) => k === 'custGeom>')).toBe(true)
+    expect(kinds.slice(drawn, 12).every((k) => k === 'prstGeom prst="rect"')).toBe(true)
+    expect(kinds[13]).toBe('prstGeom prst="ellipse"')
   })
 
   test('text turned within its custom shape (draw:text-rotate-angle), alone and with a turned or mirrored shape', async () => {
@@ -515,6 +577,15 @@ describe('OpenDocument presentation conversion', () => {
     ])
     expect(tbl.rows[0].cells[0]).toMatchObject({ fill: { t: 'solid', c: '#cccccc' }, bl: { c: '#000000' } })
     expect(textOf(byText(slides[0], 'Object'))).toBe('Object')
+  })
+
+  test('the text of a table cell turned up or down', async () => {
+    const mode = (name: string, m: string) => `<style:style style:name="${name}" style:family="table-cell"><style:graphic-properties ${m}/></style:style>`
+    const auto = mode('up', 'style:writing-mode="page" loext:writing-mode="bt-lr"') + mode('down', 'style:writing-mode="tb-rl90"') + mode('flat', 'style:writing-mode="lr-tb"')
+    const cells = ['up', 'down', 'flat'].map((c) => `<table:table-cell table:style-name="${c}"><text:p>${c}</text:p></table:table-cell>`).join('')
+    const { slides } = await open(fodp({ auto, body: page(`<draw:frame svg:x="1cm" svg:y="5cm" svg:width="9cm" svg:height="3cm"><table:table><table:table-column table:number-columns-repeated="3"/><table:table-row>${cells}</table:table-row></table:table></draw:frame>`) }))
+    const tbl = slides[0].els.find((e) => e.t === 'table')!
+    expect(tbl.t === 'table' && tbl.rows[0].cells.map((c) => c.text?.vert)).toEqual(['vert270', 'vert', undefined])
   })
 
   test('shrink on overflow: a font scale for text that does not fit its frame', async () => {

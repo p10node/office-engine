@@ -64,6 +64,8 @@ export interface Ev {
   blanks: boolean
   /** the cells of the formula are asked for, not its values */
   readonly naming: boolean
+  /** as `evaluate`, but 0 for an argument left out, also one that IF and the like hand on */
+  filled(ast: Ast, top: boolean): Val
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
@@ -73,9 +75,9 @@ export type FnDef =
   /**
    * args evaluated first; `scalarArgs` => args inherit the caller's top-level (implicit intersection) context.
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
-   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value.
+   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value; `omittedAsTrue`: where it is TRUE.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[] }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAsTrue?: readonly number[] }
   /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
   | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
 
@@ -143,9 +145,15 @@ export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value, om
 }
 
 /** Function taking ranges/arrays as-is (args evaluated in array context). */
-export function A(min: number, max: number, fn: EagerFn): FnDef {
+export function A(min: number, max: number, fn: EagerFn, omittedAsTrue?: readonly number[]): FnDef {
   const single = (fn as Lifted).single
-  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single } : { kind: 'eager', min, max, scalarArgs: false, fn }
+  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single, omittedAsTrue } : { kind: 'eager', min, max, scalarArgs: false, fn, omittedAsTrue }
+}
+
+/** `fn`, whose first `n` arguments are ranges: one that is itself an error (the cells were deleted) is its result, not an array of one error */
+export const ofRanges = (n: number, fn: EagerFn): EagerFn => (args, ev, top) => {
+  for (let i = 0; i < n && i < args.length; i++) if (args[i] instanceof FormulaError) throw args[i]
+  return fn(args, ev, top)
 }
 
 type Lifted = EagerFn & { single?: (i: number, n: number) => boolean }
@@ -189,8 +197,9 @@ export function spread(ev: Ev, h: number, w: number, at: (i: number, j: number) 
  * VLOOKUP looks up): given an array where it takes one (`single` says which arguments), it computes once per
  * element and gives an array. `SUM(COUNTIF(r,{"x","y"}))` counts both, `SUMPRODUCT(1/COUNTIF(r,r))` each cell of r.
  * A range there is taken whole too, unless the formula's own cell picks one of it (the top level).
- * `whole` (INDEX, LOOKUP): an element keeps its own cell of what is many (see `spread`); and in a formula of the
- * older language they are not lifted at all, but take one value of a range or an array.
+ * Where an element gives many (a row of INDEX or XLOOKUP) the first of them is its result, as in Excel (#1579, #1705).
+ * `whole` (INDEX, LOOKUP): in a formula of the older language they are not lifted at all, but take one value of a range or
+ * an array.
  */
 export function lift(single: (i: number, n: number) => boolean, fn: EagerFn, whole = false): EagerFn {
   const lifted: Lifted = (args, ev, top) => {
@@ -208,12 +217,14 @@ export function lift(single: (i: number, n: number) => boolean, fn: EagerFn, who
       return d
     })
     if (!any) return fn(args, ev, top)
-    const at = (i: number, j: number) => guard(() => fn(args.map((a, k) => (data[k] ? pick(data[k], i, j) : a)), ev, top))
-    if (whole) return spread(ev, h, w, at)
+    const at = (i: number, j: number): Value => {
+      const v = fn(args.map((a, k) => (data[k] ? pick(data[k], i, j) : a)), ev, top)
+      return v instanceof RangeV ? ev.cell(v.sheet, v.r0, v.c0) : v instanceof ArrayV && v.h * v.w ? v.data[0][0] : ev.scalar(v)
+    }
     const out: Value[][] = []
     for (let i = 0; i < h; i++) {
       const row: Value[] = []
-      for (let j = 0; j < w; j++) row.push(guard(() => ev.scalar(at(i, j))))
+      for (let j = 0; j < w; j++) row.push(guard(() => at(i, j)))
       out.push(row)
     }
     return new ArrayV(out)

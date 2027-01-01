@@ -374,6 +374,45 @@ export class OdfStyles {
 
 export const ODF_PASSWORD_MESSAGE = 'Password-protected OpenDocument files are not supported'
 
+/** whether the columns of a table with these properties go from the right to the left */
+export const isRtl = (tp: Record<string, string>) => /^rl(-tb)?$/.test(tp['style:writing-mode'] ?? '')
+
+/**
+ * Text turned in its cell or box, by the values of `style:writing-mode`: the w:textDirection of a table cell, the `vert`
+ * of a text body. Word writes sideways-lr for the bt-lr of LibreOffice.
+ */
+const TURNED: Record<string, { cell: string; vert: string }> = dict({
+  tb: { cell: 'tbRl', vert: 'eaVert' },
+  'tb-rl': { cell: 'tbRl', vert: 'eaVert' },
+  'tb-lr': { cell: 'tbLrV', vert: 'eaVert' },
+  'tb-rl90': { cell: 'tbRl', vert: 'vert' },
+  'sideways-rl': { cell: 'tbRl', vert: 'vert' },
+  'bt-lr': { cell: 'btLr', vert: 'vert270' },
+  'sideways-lr': { cell: 'btLr', vert: 'vert270' },
+})
+
+/** the columns a `style:columns` element sets, two or more: of a page, a section or a box (`gap`: in points, where it says one) */
+export function columnsOf(cols: ONode | undefined): { n: number; gap?: number; sep: boolean } | undefined {
+  const n = Math.max(1, Math.min(45, Math.floor(Number(cols?.attrs['fo:column-count'] ?? 1)) || 1))
+  return n > 1 ? { n, gap: toPt(cols!.attrs['fo:column-gap']), sep: !!child(cols, 'style:column-sep') } : undefined
+}
+
+/** the `a:bodyPr` attributes for the columns of a box: Office has them of one width, 16 at most, and draws no line between them */
+export function boxColumns(cols: ONode | undefined): string {
+  const c = columnsOf(cols)
+  return c ? ` numCol="${Math.min(16, c.n)}" spcCol="${Math.round(Math.max(0, Math.min(1584, c.gap ?? 0)) * 12700)}"` : ''
+}
+
+/** how the text of a cell or box is turned: the first of its property groups to say so counts (undefined: not at all) */
+export function turned(...groups: Record<string, string>[]): { cell: string; vert: string } | undefined {
+  // (LibreOffice writes `page` where the format has no name for it, and the value beside it)
+  for (const g of groups) {
+    const mode = g['loext:writing-mode'] ?? g['style:writing-mode'] ?? g['draw:writing-mode']
+    if (mode !== undefined) return TURNED[mode]
+  }
+  return undefined
+}
+
 /** An OpenDocument file: its content, styles, settings and other parts. */
 export class OdfPackage {
   private constructor(
@@ -478,8 +517,13 @@ export class OdfPackage {
    * its own; others are read as XSL-FO says, the space beside the height.
    */
   get heightsIncludeSpace(): boolean {
-    const generator = child(child(this.meta, 'office:meta'), 'meta:generator')
-    return !!generator && /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(textContent(generator))
+    return /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(this.generator)
+  }
+
+  /** the program that wrote the file, as the file says ('' when it does not) */
+  get generator(): string {
+    const said = child(child(this.meta, 'office:meta'), 'meta:generator')
+    return said ? textContent(said) : ''
   }
 
   /** a config:config-item of settings.xml by name (the first found, for the first view) */

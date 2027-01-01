@@ -212,3 +212,20 @@ test('an operation that names no shape changes nothing: not the header of the sh
   await d.run({ op: 'xfrm', box } as ShapeOp, { op: 'delete' } as ShapeOp, { op: 'order', to: 'front' } as ShapeOp, { op: 'duplicate' } as ShapeOp)
   expect(await d.saved()).toBe(before)
 })
+
+test('a level line stays level, an upright one upright, when it is put in, moved and made longer (#1744)', async () => {
+  const line = (id: number, w: number, h: number) => cxn(id).replace(/cx="900000" cy="900000"/, `cx="${w}" cy="${h}"`)
+  const d = await open(line(2, 900000, 0) + line(3, 0, 900000) + line(4, 900000, 4000) + sp(5))
+  const ext = async (id: number, tag?: string) => /<a:ext cx="(\d+)" cy="(\d+)"/.exec(part(await d.saved(), id, tag))!.slice(1).map(Number)
+  const box = (m: SlideModel, id: number) => m.els.find((e) => e.top === id)!.box
+  const was = await d.model()
+  await d.run(...[2, 3, 4, 5].map((id): ShapeOp => ({ op: 'xfrm', top: id, box: { ...box(was, id), x: 50, y: 60 } })))
+  expect(await Promise.all([ext(2, 'p:cxnSp'), ext(3, 'p:cxnSp'), ext(4, 'p:cxnSp'), ext(5)])).toEqual([[900000, 0], [0, 900000], [900000, 4000], [900000, 900000]])
+  await d.run({ op: 'xfrm', top: 2, box: { x: 50, y: 60, w: 200, h: 0 } }, { op: 'xfrm', top: 3, box: { x: 50, y: 60, w: 0, h: 200, rot: 90 } })
+  expect(await Promise.all([ext(2, 'p:cxnSp'), ext(3, 'p:cxnSp')])).toEqual([[1905000, 0], [0, 1905000]])
+  // (it can be given a height, and any other shape is not made to vanish)
+  await d.run({ op: 'xfrm', top: 2, box: { x: 50, y: 60, w: 200, h: 30 } }, { op: 'xfrm', top: 5, box: { x: 50, y: 60, w: 0, h: -4 } })
+  expect(await Promise.all([ext(2, 'p:cxnSp'), ext(5)])).toEqual([[1905000, 285750], [9525, 9525]])
+  const m = await d.run({ op: 'insert', kind: 'line', box: { x: 10, y: 20, w: 300, h: 0 } })
+  expect(m.els.at(-1)!.box).toMatchObject({ x: 10, y: 20, w: 300, h: 0 })
+})

@@ -7,8 +7,7 @@
  * own, with the gap that brings the text after it to the stop before it: to the left of it, centered on it, ending at
  * it, or with its decimal symbol on it. Text at such a stop past the edge of the paragraph stays on its line, as in Word
  * (a page number at the margin, in a contents line whose text ends before it). Done on the elements as they are drawn (and as they are measured), again
- * after every change. A slide's paragraphs with tabs are laid out the same way, but that a tab whose stop is past the end
- * of its line begins the next line there, as in PowerPoint.
+ * after every change. A slide's paragraphs with tabs are laid out the same way, by PowerPoint's rules where they are others.
  */
 import { createElement, type ReactNode } from 'react'
 import { decimalAt } from '../../core/decimal'
@@ -22,15 +21,14 @@ type AbsTab = { a: string; indent?: boolean; ld?: string }
 /**
  * Text with each of its tabs an element of its own, given its width by `layoutTabs`. An absolute position tab says
  * where it goes: `ptab` is the first tab's, `tabs` each one's when there are several (null: a tab to the next stop).
- * `apart`: the text between them is in elements too. `breaks`: a line can end before a tab (a slide's; see `tabSteps`).
+ * `apart`: the text between them is in elements too.
  */
-export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[], apart = false, breaks = false): ReactNode {
+export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[], apart = false): ReactNode {
   if (!text.includes('\t')) return text
   const out: ReactNode[] = []
   text.split('\t').forEach((part, i) => {
     if (i > 0) {
       const abs = tabs ? tabs[i - 1] : i === 1 ? ptab : undefined
-      if (breaks) out.push(createElement('wbr', { key: `b${i}` }))
       out.push(createElement('span', { key: i, className: 'de-tabchar', 'data-ptab': abs?.a, 'data-rel': abs?.indent ? 'indent' : undefined, 'data-ld': abs?.ld }, '\t'))
     }
     if (part) out.push(apart ? createElement('span', { key: `t${i}` }, part) : part)
@@ -170,27 +168,6 @@ function brokenBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement): bo
   return false
 }
 
-/** whether text stands before the tab `t`, after the last line break */
-function textBefore(pel: HTMLElement, t: HTMLElement): boolean {
-  const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
-  let some = false
-  for (let n = walker.nextNode(); n && n !== t; n = walker.nextNode()) {
-    if (n.nodeName === 'BR') some = false
-    else if (n.nodeType === 3 && n.nodeValue && !n.parentElement!.closest('.de-bul')) some = !n.nodeValue.endsWith('\n')
-  }
-  return some
-}
-
-/** the place of the tab `t`: one that begins a line (`data-next`) has a box at the end of the line before as well */
-const tabBox = (t: HTMLElement): DOMRect => (t.dataset.next === undefined ? undefined : Array.from(t.getClientRects()).pop()) ?? t.getBoundingClientRect()
-
-/** the box of `pel` that `t` is in: a paragraph that goes on in the next column has one in each */
-function boxAt(pel: HTMLElement, t: DOMRect): DOMRect {
-  const all = pel.getClientRects()
-  const x = (t.left + t.right) / 2
-  return (all.length > 1 && Array.from(all).find((r) => x >= r.left - 1 && x <= r.right + 1)) || pel.getBoundingClientRect()
-}
-
 /** moves the elements `by` px to the right of where the line has them */
 function hold(els: HTMLElement[], by: number) {
   for (const el of els) {
@@ -228,7 +205,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       else delete t.dataset.dir
       t.style.setProperty('--docx-gap', '0px')
       if (t.style.marginLeft) t.style.marginLeft = ''
-      if (!doc) (delete t.dataset.wait, delete t.dataset.next)
+      t.dataset.turn = ''
     }
     if (early) tabs[0].style.marginLeft = `${-ROOM}px`
   }
@@ -258,31 +235,33 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   let shift = 0
   /** what the tab's gap is so far */
   let had = 0
-  // (a slide's tabs take no room until each has its turn: a word that ends the line is not to go to the next with one)
-  const bares = doc ? undefined : tabs.map((t) => t.getBoundingClientRect().width / ((full && boxAt(pel, t.getBoundingClientRect()).width / full) || 1))
-  if (bares) yield () => tabs.forEach((t) => (t.dataset.wait = ''))
+  // (a slide's tabs take no room until each has its turn: a word that just fits the line is not to go to the next with one)
+  const bares = doc ? undefined : tabs.map((t) => Array.from(t.getClientRects()).reduce((w, r) => w + r.width, 0) / ((full && boxAt(pel, tabBox(t)).width / full) || 1))
+  if (bares) yield () => tabs.forEach((t, i) => t.style.setProperty('--docx-gap', `${(-bares[i]).toFixed(2)}px`))
   for (const [i, t] of tabs.entries()) {
-    const own = t.getBoundingClientRect()
+    const own = tabBox(t)
     let box = doc ? pel.getBoundingClientRect() : boxAt(pel, own)
     const scale = full ? box.width / full : 1
     const bare = bares ? bares[i] : own.width / (scale || 1) - had
     had = 0
     // (the text moved is on the line above)
-    if (shift && (brokenBetween(pel, tabs[i - 1], t) || (own.top + own.bottom) / 2 > tabs[i - 1].getBoundingClientRect().bottom)) shift = 0
+    if (shift && (brokenBetween(pel, tabs[i - 1], t) || (own.top + own.bottom) / 2 > tabBox(tabs[i - 1]).bottom)) shift = 0
+    /** the next stop set; past the last one, the next default stop (they count from the text margin) */
+    const stopAfter = (x: number): Stop => {
+      let set = stops.find((s) => s.pos > x + 0.5)
+      if (set && clamps && set.a !== 'left' && set.pos > right + 0.5) set = { ...set, pos: right, a: 'right' }
+      // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
+      return x < indL - 0.5 && !(set && set.pos <= indL + 0.5) ? { pos: indL, a: 'left' } : (set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' })
+    }
     /** the place of the tab, and of its stop; `out`: how far the line has it to the left of where it is */
-    const place = (out: number) => {
-      const at = tabBox(t)
+    const place = (out: number, at = tabBox(t)) => {
       const x = (rtl ? box.right - at.right : at.left - box.left) / (scale || 1) - edge + out
       const abs = t.dataset.ptab
       if (abs) {
         const [a, b] = t.dataset.rel === 'indent' ? [indL, width - indR] : [0, width]
         return { x, stop: { pos: abs === 'center' ? (a + b) / 2 : abs === 'right' ? b : a, a: abs } as Stop, leader: undefined }
       }
-      // the next stop set; past the last one, the next default stop (they count from the text margin)
-      let set = stops.find((s) => s.pos > x + 0.5)
-      if (set && clamps && set.a !== 'left' && set.pos > right + 0.5) set = { ...set, pos: right, a: 'right' }
-      // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
-      const stop: Stop = x < indL - 0.5 && !(set && set.pos <= indL + 0.5) ? { pos: indL, a: 'left' } : (set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' })
+      const stop = stopAfter(x)
       return { x, stop, leader: stop.ld }
     }
     const next = tabs[i + 1]
@@ -323,21 +302,58 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         holds()
       }
     }
-    const over = at.x + w - right
-    if (clamps && over > -0.05) {
-      // (with no text after it, it makes no line and is no wider than the one it is on. In a line that does not begin at
-      // the side its text starts at it takes no room: the text would be moved by it, which it is not in the PDF)
-      if (over <= TAB_SLACK) w -= over + 0.05
-      else if (!hasInk(textBetween(pel, t, undefined))) w = !align || align === 'justify' || align === (rtl ? 'right' : 'left') ? w - over - 0.05 : 0
-      else if (at.x > indL + 0.5 && textBefore(pel, t)) {
-        yield () => (t.dataset.next = '')
+    // (after text past the edge there is no room but at a stop further out: the tab ends the line)
+    if (!held && shift) w = 0
+    // one that has no room begins the next line, and the text before it stays whole (where there is none either it ends this one)
+    let turn = false
+    if (clamps) {
+      const text = textBefore(pel, t)
+      const over = at.x + w - right
+      if ((over > TAB_SLACK || text === 'above') && !hasInk(textBetween(pel, t, undefined))) {
+        // (PowerPoint: with no text after it, it makes no line. Where the line does not begin at the side its text starts
+        // at it takes no room: the text would be moved by it, which it is not in the PDF)
+        w = text !== 'above' && (!align || align === 'justify' || align === (rtl ? 'right' : 'left')) ? w - over : 0
+      } else if (text === 'above') turn = true
+      else if (over > TAB_SLACK && text && at.x > indL + 0.5 && stopAfter(indL).pos <= right + TAB_SLACK) {
+        yield () => (t.dataset.turn = 'on')
+        turn = true
         box = boxAt(pel, tabBox(t))
         at = place(0)
         w = gapTo(at)[0]
       }
+      w -= Math.max(0, at.x + w - right + 0.05)
+    } else if (doc && !held && !shift) {
+      const text = textBefore(pel, t)
+      turn = text === 'above'
+      if (turn) {
+        // (the browser ends the line before the tab's space, which can be wider than the room up to a stop at the edge)
+        const up = place(0, t.getClientRects()[0])
+        const [gap, all] = gapTo(up)
+        if (up.x + gap <= right + 0.5 && (up.stop.a === 'left' || !all)) [at, w, turn] = [up, Math.max(0, Math.min(gap, right - 0.5 - up.x)), false]
+      }
+      const none = () => at.x + w > right + 0.5 && (at.stop.a === 'left' || !gapTo(at)[1])
+      if (text === 'same' && none()) {
+        // (a line stretched to the edge has its text further out than it is)
+        const stretched = pel.style.textAlign
+        if (stretched === 'justify') {
+          yield () => (pel.style.textAlign = 'start')
+          at = place(0)
+          w = gapTo(at)[0]
+        }
+        turn = none() && at.stop.a === 'left' && stopAfter(indL).pos <= right + 0.5
+        if (!turn && none()) w = Math.max(0, right - 0.5 - at.x)
+        if (turn || stretched === 'justify') {
+          yield () => {
+            if (turn) t.dataset.turn = 'on'
+            pel.style.textAlign = stretched
+          }
+        }
+        if (turn) {
+          at = place(0)
+          w = gapTo(at)[0]
+        }
+      }
     }
-    // (after text past the edge there is no room but at a stop further out: the tab ends the line)
-    if (!held && shift) w = 0
     const by = shift - margin
     shift = held ? by : 0
     // (and the next tab, which is not laid out yet, takes no room there: it would take the text before it along to the next line)
@@ -353,7 +369,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         else delete t.dataset.ld
       }
       t.style.setProperty('--docx-gap', gap)
-      if (!doc) delete t.dataset.wait
+      if (turn) t.dataset.turn = 'on'
+      else delete t.dataset.turn
       t.style.marginLeft = margin ? `${margin.toFixed(2)}px` : ''
       if (by > 0.01) hold([t, ...(held ?? [])], by)
       if (after) next.style.setProperty('--docx-gap', `${(-after).toFixed(2)}px`)
@@ -390,6 +407,40 @@ export function markAttr(ps: ParaStyle, hang: number): string {
   const stops = (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos, a: kind[t.a] ?? '' }))
   if (hang) stops.push({ pos: indL, a: '' })
   return `${+(indL + (ps.indFirst ?? 0)).toFixed(2)},${hang};${stops.sort((a, b) => a.pos - b.pos).map((x) => +x.pos.toFixed(2) + x.a).join(',')}`
+}
+
+/** the box of `pel` that `at` is in: a paragraph that goes on in the next column has one in each */
+function boxAt(pel: HTMLElement, at: DOMRect): DOMRect {
+  const all = pel.getClientRects()
+  const x = (at.left + at.right) / 2
+  return (all.length > 1 && Array.from(all).find((r) => x >= r.left - 1 && x <= r.right + 1)) || pel.getBoundingClientRect()
+}
+
+/** where a tab stands: one that a line ends before has a piece on that line too, of no width */
+export function tabBox(t: HTMLElement): DOMRect {
+  const all = t.getBoundingClientRect()
+  if (t.dataset.turn === undefined) return all
+  // (its space, its gap and the tab itself, of no width behind them, are pieces of their own)
+  const pieces = Array.from(t.getClientRects())
+  const line = pieces.at(-1)
+  // (by their middles: lines of an exact height reach into each other)
+  const on = line ? pieces.filter((r) => Math.abs(r.top + r.bottom - line.top - line.bottom) < line.height) : []
+  if (!line || on.length === pieces.length) return all
+  const left = Math.min(...on.map((r) => r.left))
+  return new DOMRect(left, line.top, Math.max(...on.map((r) => r.right)) - left, line.height)
+}
+
+/** whether the line of the text right before a tab ends there ('above'), or the tab is on it ('same'); undefined without such text, or after a line break */
+function textBefore(pel: HTMLElement, t: HTMLElement): 'same' | 'above' | undefined {
+  const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT)
+  walker.currentNode = t
+  let n = walker.previousNode()
+  while (n && (!n.nodeValue || afloat(n))) n = walker.previousNode()
+  // (the bullet of a slide's paragraph is not its text)
+  if (!n || n.nodeValue!.endsWith('\n') || n.parentElement!.closest('.de-bul')) return undefined
+  // (by its own two pieces: the text beside it can be of another size)
+  const at = t.getClientRects()
+  return at.length > 1 && at[at.length - 1].top > at[0].top + 0.5 ? 'above' : 'same'
 }
 
 /** the paragraph of a number's box */
@@ -489,6 +540,7 @@ function layoutMarkers(root: ParentNode) {
   for (const { tabs } of later) {
     for (const t of tabs) {
       t.dataset.on = ''
+      delete t.dataset.turn
       t.style.setProperty('--docx-gap', '0px')
     }
   }
@@ -543,41 +595,63 @@ function onOneLine(els: HTMLElement[]): { left: number; right: number } | undefi
  * is moved by a margin before its first element, so no line ends elsewhere for it and the text is as it was.
  */
 function layoutDecimals(root: ParentNode) {
+  const had = new Set(root.querySelectorAll<HTMLElement>('[data-decimal]'))
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-dec]')).filter((p) => p.closest('td, th, .de-tbox')?.matches('td, th'))
+  const read = paras.map((pel) => ({ pel, lines: brokenLines(pel) }))
+  const first = new Set(read.flatMap(({ lines }) => lines?.map((l) => l.els[0]) ?? []))
+  for (const el of had) if (!first.has(el)) undecimal(el)
   if (!paras.length) return
   // (the line before a line break is stretched in a justified paragraph: read as wide as its text is)
-  const stretched = paras.filter((p) => p.style.textAlign === 'justify')
+  const stretched = paras.filter((p) => p.style.textAlign === 'justify' && p.textContent!.includes('\n'))
   for (const p of stretched) p.style.textAlign = 'start'
+  // The margins of the time before stay while the lines are read, and most of them are right: a page of numbers is laid
+  // out again at every key only where one changed. (Text that grew may be on two lines for its margin: read without it.)
   const moves: { el: HTMLElement; line: HTMLElement[]; to: string }[] = []
-  for (const pel of paras) {
-    const width = pel.offsetWidth
-    const lines = width ? brokenLines(pel) : undefined
-    const cs = lines && (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
-    if (!lines || !cs || cs.writingMode !== 'horizontal-tb') continue
-    const px = (v: string) => parseFloat(v) || 0
-    const box = pel.getBoundingClientRect()
-    const scale = box.width / width || 1
-    const edge = px(cs.borderLeftWidth) - Math.min(0, px(cs.marginLeft))
-    const [indL, end] = [edge + px(cs.paddingLeft) + Math.min(0, px(cs.marginLeft)), box.width / scale - px(cs.borderRightWidth) - px(cs.paddingRight)]
-    const pos = parseFloat(pel.dataset.dec!) * PX + edge
-    // (a part of a paragraph cut by a page: whether it begins and ends where a line of the text does)
-    const [from, to] = [pel.dataset.dec!.includes('<') ? 1 : 0, lines.length - (pel.dataset.dec!.includes('>') ? 1 : 0)]
-    for (let i = from; i < to; i++) {
-      const { els, text } = lines[i]
-      const at = els.length ? onOneLine(els) : undefined
-      if (!at) continue
-      const x = (at.left - box.left) / scale
-      // (a hanging indent is a stop too: the text of the first line would go there)
-      if (pos <= x + 0.5 || (!i && x < indL - 0.5 && pos > indL + 0.5)) continue
-      const all = (at.right - at.left) / scale
-      const n = decimalAt(text, symbolOf(cs))
-      const seg = n < 0 ? all : widthOf(els, n) / scale
-      const by = Math.min(pos - x - seg, end - x - all)
-      // (never more than a line that got narrower has room for, as in a web page on a phone)
-      if (by > 0.05) moves.push({ el: els[0], line: els, to: `min(${by.toFixed(2)}px, max(0px, 100% - ${(all + x - indL + 0.05).toFixed(2)}px))` })
+  let again = read
+  for (const last of [false, true]) {
+    const wrapped = new Map<HTMLElement, (typeof read)[number]>()
+    for (const p of again) {
+      const { pel, lines } = p
+      const width = lines ? pel.offsetWidth : 0
+      const cs = width ? (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel) : undefined
+      if (!lines || !cs || cs.writingMode !== 'horizontal-tb') continue
+      const px = (v: string) => parseFloat(v) || 0
+      const box = pel.getBoundingClientRect()
+      const scale = box.width / width || 1
+      const edge = px(cs.borderLeftWidth) - Math.min(0, px(cs.marginLeft))
+      const [indL, end] = [edge + px(cs.paddingLeft) + Math.min(0, px(cs.marginLeft)), box.width / scale - px(cs.borderRightWidth) - px(cs.paddingRight)]
+      const pos = parseFloat(pel.dataset.dec!) * PX + edge
+      // (a part of a paragraph cut by a page: whether it begins and ends where a line of the text does)
+      const [from, to] = [pel.dataset.dec!.includes('<') ? 1 : 0, lines.length - (pel.dataset.dec!.includes('>') ? 1 : 0)]
+      const found: typeof moves = []
+      for (let i = from; i < to; i++) {
+        const { els, text } = lines[i]
+        const own = els.length && !last && had.has(els[0]) ? marginNow(els[0], end - indL) : 0
+        const at = els.length ? onOneLine(els) : undefined
+        if (!at) {
+          if (own) wrapped.set(pel, p)
+          continue
+        }
+        const x = (at.left - box.left) / scale - own
+        // (a hanging indent is a stop too: the text of the first line would go there)
+        if (pos <= x + 0.5 || (!i && x < indL - 0.5 && pos > indL + 0.5)) continue
+        const all = (at.right - at.left) / scale
+        const n = decimalAt(text, symbolOf(cs))
+        const seg = n < 0 ? all : widthOf(els, n) / scale
+        const by = Math.min(pos - x - seg, end - x - all)
+        // (never more than a line that got narrower has room for, as in a web page on a phone)
+        if (by > 0.05) found.push({ el: els[0], line: els, to: `min(${by.toFixed(2)}px, max(0px, 100% - ${(all + x - indL + 0.05).toFixed(2)}px))` })
+      }
+      if (!wrapped.has(pel)) moves.push(...found)
     }
+    again = [...wrapped.values()]
+    if (!again.length) break
+    for (const { lines } of again) for (const { els } of lines!) if (els.length) undecimal(els[0])
   }
+  const goes = new Set(moves.map((m) => m.el))
+  for (const el of had) if (!goes.has(el)) undecimal(el)
   for (const { el, to } of moves) {
+    if (hasMargin(el, to)) continue
     el.dataset.decimal = ''
     el.style.setProperty('--docx-decimal-at', to)
   }
@@ -585,6 +659,21 @@ function layoutDecimals(root: ParentNode) {
   // (beside a float the line has less room than the paragraph is wide: one that does not go there stays where it was)
   const beside = moves.filter((m) => m.el.closest('td, th')!.querySelector('.de-wrap, .de-flow-float') && !onOneLine(m.line))
   for (const m of beside) undecimal(m.el)
+}
+
+/** the numbers in what `layoutDecimals` writes: how far, 0, 100 (%), and what the line takes */
+const marginParts = (el: HTMLElement | string): number[] => ((typeof el === 'string' ? el : el.style.getPropertyValue('--docx-decimal-at')).match(/[\d.]+/g) ?? []).map(Number)
+
+/** the margin an element has by it in a paragraph `room` px wide (the style of an inline element does not say it in px) */
+const marginNow = (el: HTMLElement, room: number): number => {
+  const [by = 0, , , taken = 0] = marginParts(el)
+  return Math.min(by, Math.max(0, room - taken))
+}
+
+/** whether an element has this margin already, but for the rounding of what was measured */
+const hasMargin = (el: HTMLElement, to: string): boolean => {
+  const [m, n] = [marginParts(el), marginParts(to)]
+  return m.length === n.length && m.every((v, i) => Math.abs(v - n[i]) < 0.05)
 }
 
 /** the width of the first `n` characters of what is in `els`, px on screen */
@@ -623,7 +712,6 @@ export function layoutTabs(root: ParentNode | null | undefined) {
     el.style.removeProperty('--docx-held')
     if (el.style.marginLeft) el.style.marginLeft = ''
   }
-  for (const el of root.querySelectorAll<HTMLElement>('[data-decimal]')) undecimal(el)
   layoutMarkers(root)
   layoutDecimals(root)
   // (those of the page together; one in a table or a text box may move what is beside it)
@@ -664,7 +752,7 @@ export function flowTabs(root: ParentNode) {
     /** where the text after the tab before starts on this line, as a measure and as it is said */
     let last: { top: number; at: number; k: number; c: number } | undefined
     for (const [i, t] of tabs.entries()) {
-      const r = t.getBoundingClientRect()
+      const r = tabBox(t)
       const x = rtl ? box.right - pad[1] - r.right : r.left - box.left - pad[0]
       const gap = r.width
       const after = widthBetween(pel, t, tabs[i + 1])

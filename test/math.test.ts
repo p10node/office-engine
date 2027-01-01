@@ -247,6 +247,49 @@ describe('TeX → MathML: text, fonts, spaces, color, environments', () => {
 
   test('\\tag shows its label at the right', () => {
     expect(body('E = mc^2 \\tag{1}', true)).toContain('<mspace width="2em"/><mtext>(1)</mtext>')
+    expect(body('a \\tag*{A.1}', true)).toContain('<mspace width="2em"/><mtext>A.1</mtext>')
+    // (math and signs in it, as in \\text)
+    expect(body('a \\tag{$\\ast$}', true)).toContain('<mrow><mtext>(</mtext><mo>∗</mo><mtext>)</mtext></mrow>')
+    expect(body('a \\tag{\\dag}', true)).toContain('<mtext>(†)</mtext>')
+    expect(body('\\text{10 k\\Omega \\leq x}')).toBe('<mtext>10 kΩ ≤ x</mtext>')
+  })
+
+  describe('\\tag on the rows of a block (#1664)', () => {
+    /** the text of each row's number (undefined: the table has no column for them), and what stands beside the table */
+    const tags = (tex: string) => {
+      const drawn = body(tex, true)
+      const rows = [...drawn.matchAll(/<mtr>(.*?)<\/mtr>/g)].map((m) => /<mtd columnalign="right" style="text-align:right;padding-left:2em;padding-right:0">((?:(?!<mtd).)*)<\/mtd>$/.exec(m[1])?.[1].replace(/<[^>]*>/g, ''))
+      return [...rows, ...(/<mspace width="2em"\/>(.*)<\/mrow>$/.exec(drawn)?.[1].replace(/<[^>]*>/g, '').split('\n') ?? [])]
+    }
+
+    test.each(['gather', 'gather*', 'align', 'align*', 'flalign', 'flalign*', 'eqnarray', 'eqnarray*'])('%s: each stands at the right of its own row', (name) => {
+      expect(tags(`\\begin{${name}} a \\tag{1} \\\\ b \\tag{2} \\\\ c \\\\ d \\tag*{A} \\end{${name}}`)).toEqual(['(1)', '(2)', '', 'A'])
+      expect(tags(`\\begin{${name}} a \\\\ b \\end{${name}}`)).toEqual([undefined, undefined])
+    })
+
+    test('alignat; rows without an environment; a last row with nothing but a number', () => {
+      for (const name of ['alignat', 'alignat*']) expect(tags(`\\begin{${name}}{1} a &= b \\tag{1} \\\\ c &= d \\tag{2} \\end{${name}}`)).toEqual(['(1)', '(2)'])
+      expect(tags('a \\tag{1} \\\\ b \\tag{2}')).toEqual(['(1)', '(2)'])
+      expect(tags('a &= b \\tag{1} \\\\ &= c')).toEqual(['(1)', ''])
+      expect(tags('a \\\\ \\tag{2}')).toEqual(['', '(2)'])
+    })
+
+    test('the columns of the table say it too', () => {
+      expect(body('\\begin{align} a &= b \\tag{1} \\\\ c &= d \\end{align}', true)).toStartWith('<mtable displaystyle="true" columnalign="right left right" columnspacing="0em 2em">')
+      expect(body('\\begin{gather} a \\tag{1} \\\\ b \\end{gather}', true)).toStartWith('<mtable displaystyle="true" columnalign="center right">')
+    })
+
+    test('a block inside a formula has the one number of the formula, beside all of it', () => {
+      expect(tags('\\left[ \\begin{aligned} a \\tag{1} \\\\ b \\end{aligned} \\right]')).toEqual([undefined, undefined, '(1)'])
+      expect(tags('\\tag{0} \\begin{gather} a \\tag{1} \\end{gather}')).toEqual(['(1)', '(0)'])
+      expect(body('\\begin{equation} \\begin{split} a \\\\ b \\tag{1} \\end{split} \\end{equation}', true)).toEndWith('</mtable><mspace width="2em"/><mtext>(1)</mtext></mrow>')
+    })
+
+    test('in Word a matrix whose cells without a number show no empty square', () => {
+      const xml = (tex: string) => mathOmml({ tex, delim: '$$' })
+      expect(xml('\\begin{gather} a \\tag{1} \\\\ b \\end{gather}')).toContain('<m:m><m:mPr><m:plcHide m:val="1"/><m:mcs>')
+      expect(xml('\\begin{gather} a \\tag{1} \\\\ b \\tag{2} \\end{gather}')).not.toContain('plcHide')
+    })
   })
 })
 

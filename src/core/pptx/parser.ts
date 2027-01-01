@@ -8,7 +8,7 @@ import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from 
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { fitToText, shrinkText, type TextSize } from './fit'
-import { listCounter } from './numbering'
+import { isAutoType, isMark, listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
 import { adjValues, geomDef, geomPaths, type GeomDef, type GeomPath } from './geometry'
 import { patternMix } from './paint'
@@ -33,6 +33,7 @@ import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
+import { markLook } from './textframe'
 import { movedTo, paragraphText, paragraphsOf, retime, type Line } from './timing'
 import { dict, own } from '../dict'
 import { safeHref } from '../url'
@@ -203,7 +204,11 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
       setAttr(ppr, 'marL', String(lvl * LEVEL_STEP))
       setAttr(ppr, 'indent', '0')
     } else {
-      const node = spec.bullet === 'bullet' ? el(A + 'buChar', { char: '•' }) : el(A + 'buAutoNum', { type: 'arabicPeriod' })
+      const { type = 'arabicPeriod', startAt = 1 } = spec.auto ?? {}
+      const node =
+        spec.bullet === 'bullet'
+          ? el(A + 'buChar', { char: isMark(spec.mark) ? spec.mark : '•' })
+          : el(A + 'buAutoNum', { type: isAutoType(type) ? type : 'arabicPeriod', ...(Number.isInteger(startAt) && startAt > 1 && startAt <= 32767 ? { startAt: String(startAt) } : {}) })
       // the list's own font, for numbers the theme's: the font of the symbol before (on the paragraph, or inherited)
       // would draw the numbers as symbols
       removeKids(ppr, (l) => l === 'buFontTx')
@@ -220,6 +225,12 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   if (spec.lnPct) setOrdered(ppr, el(A + 'lnSpc', {}, [el(A + 'spcPct', { val: String(Math.round(spec.lnPct * 100000)) })]), 'lnSpc', PPR_KIDS)
   ppr.self = ppr.c.length === 0
 }
+
+/** the order the schema has the parts of a `p:sp` in */
+export const SP_ORDER = ['nvSpPr', 'spPr', 'style', 'txBody', 'extLst']
+
+/** a text of one empty paragraph: that of what the file gives none */
+const NO_TEXT: XEl = { n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }
 
 /** the languages with capitals of their own */
 const CASE_LANG = /^(tr|az|lt|el|nl)(-|$)/i
@@ -1176,7 +1187,7 @@ export class PptxPresentation {
       txBody = el((cell ? A : P) + 'txBody', {}, [el(A + 'bodyPr'), el(A + 'lstStyle')])
       // in a cell the text body comes before the cell properties
       if (cell) shape.c.unshift(txBody)
-      else shape.c.push(txBody)
+      else setOrdered(shape, txBody, 'txBody', SP_ORDER)
       shape.self = false
     }
     const had = serialize(kidsOf(txBody, 'p'))
@@ -2040,8 +2051,14 @@ class SlideRenderer {
         case 'buAutoNum':
           out.bu = { kind: 'auto', autoType: c.a.type ?? 'arabicPeriod', startAt: num(c.a.startAt, 1) }
           break
+        case 'buClrTx':
+          out.buClr = undefined
+          break
         case 'buClr':
           out.buClr = colorOf(c, this.cc())
+          break
+        case 'buFontTx':
+          out.buFont = undefined
           break
         case 'buFont':
           out.buFont = c.a.typeface
@@ -2147,8 +2164,9 @@ class SlideRenderer {
       const L = this.readLvl(pPr, lv[lvl])
       const runs: TRun[] = []
       let j = 0
-      // (the bullet follows the text's color where the first run is a link that states or inherits one)
-      let lead: string | undefined
+      // the look the bullet follows: that of the first text, or of a line break before it, not of a run without any
+      // characters. (A link's is the text's, not the color and the line it has as a link)
+      let lead: RunProps | undefined
       for (const c of readItems(p)) {
         const src: [number, number] | undefined = gm ? gm[pi]?.runs[j++] : [pi, j++]
         if (c.n === 'r' || c.n === 'fld') {
@@ -2160,7 +2178,7 @@ class SlideRenderer {
           const link = !!(click?.a['r:id'] && rels.get(click.a['r:id'])) || jump !== undefined || !!show
           // (a link may say to keep the text's color: `hlinkClr val="tx"`, in any of its extensions)
           const asText = kids(kid(click, 'extLst'), 'ext').some((e) => kid(e, 'hlinkClr')?.a.val === 'tx')
-          if (link && !runs.length) lead = rp.color
+          if (text || c.n === 'fld') lead ??= { ...rp }
           // (a link's own look is what its run says: an inherited gradient or lack of fill does not take its color)
           if (link && !asText && !this.readRun(kid(c, 'rPr')).color) rp.grad = rp.hollow = undefined
           runs.push({
@@ -2179,10 +2197,12 @@ class SlideRenderer {
           })
         } else if (c.n === 'br') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
+          lead ??= rp
           runs.push({ text: '', br: true, sz: (rp.sz ?? 18) * fontScale, src, ...sigOfProps(kid(c, 'rPr')) })
         } else {
           // an equation is one thing in the text, as a field is: it looks as the first run of its math says
           const rp = this.readRun(drawingRPr(c), { ...L.r })
+          lead ??= rp
           const math = ommlMathml(c)
           runs.push({ text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color, src, fld: true, ...(math ? { math } : {}) })
         }
@@ -2194,16 +2214,21 @@ class SlideRenderer {
       const numbered = count({ lvl, auto, plain: !L.bu || L.bu.kind === 'none', text: hasText })
       let marker: TPara['bullet']
       if (L.bu && L.bu.kind !== 'none') {
-        const sz = L.buSz?.pts !== undefined ? L.buSz.pts * fontScale : firstSz * (L.buSz?.pct ?? 1)
-        const color = L.buClr ?? lead ?? runs[0]?.color ?? L.r.color
+        // (with no text yet: as the text typed there will look)
+        const first = lead ?? endR
+        // (a size in points is not made smaller with the text that shrinks to fit)
+        const size = L.buSz?.pts !== undefined ? { sz: L.buSz.pts, pts: true as const } : { sz: (first.sz ?? 18) * (L.buSz?.pct ?? 1) * fontScale }
+        const look = { ...size, color: L.buClr ?? first.color, ...markLook(first, numbered !== undefined) }
         const char = L.bu.char ?? '•'
         const img = L.bu.kind === 'blip' ? this.bulletPicture(L.bu.blip, part) : undefined
-        marker = numbered !== undefined ? { text: numbered, sz, color } : img ? { text: char, sz, color, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
+        // (a number is in the text's font, whatever `buFont` says)
+        marker = numbered !== undefined ? { text: numbered, ...look, font: first.font } : img ? { text: char, ...look, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, ...look, font: L.buFont ? this.font(L.buFont) : first.font }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
         // (`l` and `r` are sides; a right-to-left paragraph that says none is at the right)
         algn: L.algn ?? (L.rtl ? 'right' : 'left'),
+        ...(sid !== undefined && pPr?.a.algn ? { algnOwn: true as const } : {}),
         ...(L.rtl ? { rtl: true } : {}),
         marL: L.marL ?? 0,
         ...(L.marR ? { marR: L.marR } : {}),
@@ -2373,7 +2398,9 @@ class SlideRenderer {
     const tinted = part.diagram && labelColor(part.diagram.drawing, part.diagram.colors, el.a.modelId)
     const color = tinted ? between(tinted, this.cc()) : colorOf(fontRef, this.cc())
     const look: RunProps | undefined = fontRef || tinted ? { ...some('color', color), ...some('font', this.font(face)) } : undefined
-    const text = el.n === 'sp' ? this.textBody(kid(el, 'txBody'), chain, ph, look, part, sid) : undefined
+    // (PowerPoint writes an empty placeholder for a picture, a chart, a table or a film without a text: it is as empty as one with)
+    const body = kid(el, 'txBody') ?? (ph && sid !== undefined ? NO_TEXT : undefined)
+    const text = el.n === 'sp' ? this.textBody(body, chain, ph, look, part, sid) : undefined
     // the slide's own title placeholder names the slide (outline, slide list)
     if (text && part === this.slide && this.title === undefined && (ph?.type === 'title' || ph?.type === 'ctrTitle')) {
       const t = plainTitle(text.paras.map((p) => p.runs.map((r) => r.br ? ' ' : r.text).join('')))
@@ -2627,7 +2654,7 @@ class SlideRenderer {
         const textEl = kid(tc, 'txBody')
         // an empty cell has a body too: it is edited in the slide's own table, and makes its row as high as a line
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
-        if (!text && !hidden) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
+        if (!text && !hidden) text = this.textBody(NO_TEXT, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
           const [l, r] = [emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marR, 91440))]
           text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]

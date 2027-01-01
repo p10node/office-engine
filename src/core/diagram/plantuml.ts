@@ -5,7 +5,7 @@
  */
 import type { TreeNode } from './charts'
 import { parseDot } from './dot'
-import { GraphBuilder, type GEdge, type Head, type Rendered, type Section, type Shape } from './graph'
+import { GraphBuilder, memberSection, type GEdge, type Head, type Member, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
 import { color, DiagramError, guillemets, labelText, withoutTags } from './svg'
@@ -95,7 +95,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
   const left = new Undrawn('PlantUML', (line) => raw[line - at])
   const expanded = preprocess({ lines: checked(raw), nums: raw.map((_, k) => at + k) }, left)
   checked(expanded.lines)
-  const { lines, nums, title, dir, separator } = clean(expanded, left)
+  const { lines, nums, title, dir, separator, elements, footer } = clean(expanded, left)
   const read = { lines, nums, left }
   // kinds PlantUML writes inside @startuml: they would otherwise be read as a description diagram and come out empty or bogus
   const inner =
@@ -111,11 +111,11 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
     default:
       throw new DiagramError(`PlantUML “${kind}” diagrams are not supported yet`)
   }
-  switch (umlKind(lines)) {
+  switch (umlKind(withoutNotes(lines), elements)) {
     case 'activity':
       return { t: 'graph', graph: { ...activity(read), title }, left }
     case 'sequence':
-      return { t: 'sequence', seq: { ...sequence(read), title }, left }
+      return { t: 'sequence', seq: { ...sequence(read), title, footer }, left }
     case 'state':
       return { t: 'graph', graph: { ...state(read, dir), title }, left }
     default:
@@ -340,6 +340,9 @@ function joined(raw: string[], k: number): { line: string; last: number } | null
   return null
 }
 
+/** of the lines `clean` leaves out, those PlantUML has no use for in a sequence diagram */
+const ELEMENTS_ONLY = /^(?:(?:left\s+to\s+right|top\s+to\s+bottom)\s+direction$|set\s+(?:namespaceSeparator|separator)\s|allow_?mixing$|(?:hide|show|remove|restore)\s+(?!footbox|unlinked|stereotype)[\w@$*<"])/i
+
 /**
  * Comments and what changes nothing in the drawing out; the title and the direction.
  *
@@ -348,10 +351,13 @@ function joined(raw: string[], k: number): { line: string; last: number } | null
  * `footer`, `caption`, `legend`, `mainframe` (words around the diagram), `sprite` (icons), `set`, `allowmixing`,
  * `autoactivate` (switches), every other `!` line of the preprocessor, and what `NO_PICTURE` and `unaddressed` take.
  */
-function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string } {
+function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
   const lines: string[] = []
   const at: number[] = []
   let title: string | undefined
+  /** a line that is left out is one that only diagrams of elements have, not those of messages */
+  let elements = false
+  let footer: boolean | undefined
   let dir: 'LR' | 'TB' | undefined
   let separator: string | undefined
   let skip: RegExp | null = null
@@ -456,6 +462,8 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     }
     const set = /^set\s+(?:namespaceSeparator|separator)\s+(\S+)/i.exec(t)
     if (set) separator = set[1]
+    if (ELEMENTS_ONLY.test(t)) elements = true
+    if (/^hide\s+footbox$/i.test(t)) footer = false
     if (/^(?:skinparam|hide|show|remove|restore|scale|page|newpage|ignore\s+newpage|caption|mainframe|sprite|set|allow_?mixing|autoactivate)(?![\w.-])(?!\s*(?:--|\.\.|<\||<-|\*-|o-|->|:))/i.test(t) || t.startsWith('!')) continue
     if (/^(?:(?:left|right|center)\s+)?(?:header|footer)\s/i.test(t) || /^legend\s*:/i.test(t) || NO_PICTURE.test(t)) continue
     if ((m = /^title(?![\w.-])(?!\s*(?:[-.<*|]|o[-.]))\s*:?\s*(.*)$/i.exec(t))) {
@@ -476,12 +484,78 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     at.push(nums[k])
     const whole = joined(raw, k)
     if (whole) k = whole.last
-    lines.push(unaddressed(unstyled(whole?.line ?? t)))
+    const styled = whole?.line ?? t
+    const line = unstyled(styled)
+    // (a message has no style after it, `A --> B #red;line.dashed`)
+    if (line !== styled && message(line)) elements = true
+    lines.push(unaddressed(line))
   }
-  return { lines, nums: at, title, dir, separator }
+  return { lines, nums: at, title, dir, separator, elements, footer }
 }
 
-function umlKind(lines: string[]): 'activity' | 'sequence' | 'state' | 'description' {
+/** the first line of a note, or of a `ref`, whose text is on the lines after it */
+const NOTE_BEGINS = /^(?:\/\s*)?(?:floating\s+)?[rh]?note\b(?:[^:"]|::)*$|^ref\s+over\b[^:]*$/i
+const NOTE_ENDS = /^end\s*(?:[rh]?note|ref)$/i
+
+/** the lines but for those in a note: what a note says tells nothing of the diagram around it */
+function withoutNotes(lines: string[]): string[] {
+  const ends = lines.flatMap((l, k) => (NOTE_ENDS.test(l) ? [k] : []))
+  if (!ends.length) return lines
+  const out: string[] = []
+  let next = 0
+  for (let k = 0; k < lines.length; k++) {
+    out.push(lines[k])
+    if (!NOTE_BEGINS.test(lines[k])) continue
+    while (next < ends.length && ends[next] <= k) next++
+    // (one that is never closed takes nothing with it)
+    if (next < ends.length) k = ends[next]
+  }
+  return out
+}
+
+/** a message with one end outside the diagram: `[-> A`, `A ->]`, `?-> A` (`[x-ray] --> A` links a component) */
+function oneEnded(l: string): boolean {
+  const head = l.split(':')[0].replace(/-\[[^\[\]]*\]/g, '-')
+  return /[-<>]/.test(head) && (/^(?:\{\w+\}\s*)?[\[?][ox]?[<\\\/-][^\[\]]*$/.test(head) || /^[^\[\]]*[-\\\/>][ox]?[\]?](?:\s*(?:\+\+|--))?\s*$/.test(head))
+}
+
+/**
+ * The lines of a sequence diagram that are no messages. A declaration has a name and what may follow one there
+ * (`database X {` and `actor (Use)` are elements).
+ */
+const OF_SEQUENCE = new RegExp(
+  [
+    String.raw`(?:create\s+)?(?:participant|actor|boundary|control|entity|database|collections|queue)\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*")(?:\s+as\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*"))?(?:\s*<<[^>]*>>)*(?:\s+order\s+-?\d+)?(?:\s+#\S+)?$`,
+    String.raw`(?:create|activate|deactivate|destroy)\s|(?:autonumber|return)(?![\w-])|ref\s+over\s`,
+    String.raw`(?:[\/&]\s*)?[rh]?note\s+(?:left|right|over|across|(?:top|bottom)(?!\s+of))\b(?!\s+on\s+link)`,
+    String.raw`(?:alt|opt|loop|par2?|break|critical|group|partition|else|also|end|box)(?![\w-])(?!.*\{$)`,
+    String.raw`==.*==$|\.\.\.(?:.*\.\.\.)?$|\|\|\d*\|\|$|\|\|\|$`,
+    String.raw`\{\w+\}\s*<-+>|[\w.$\u00C0-\uFFFF]+\s*(?:\+\+|--)\s*(?:#\w+)?$`,
+  ].map((l) => `^(?:${l})`).join('|'),
+  'i',
+)
+
+/** an arrow of links alone: `-[hidden]->` */
+const OF_LINKS = /-\[[^\]]*\b(?:hidden|norank|thickness)\b/
+
+/**
+ * Whether all lines are of a sequence diagram. PlantUML takes a text for one first, and for another when a line of it
+ * is none of that. So the text of a message says nothing (`login(user)`, `see [1]`), nor do its participants
+ * (`database -> node`), and a line that is not known here leaves the kind to what `umlKind` finds in the lines.
+ */
+function ofMessages(lines: string[]): boolean {
+  let some = false
+  for (const l of lines) {
+    const m = message(l)
+    // (`A ..> B` is read as a message where the diagram is one of messages; to PlantUML it is a dependency)
+    if (m ? m.dots || OF_LINKS.test(l) : !oneEnded(l) && !OF_SEQUENCE.test(l)) return false
+    some ||= !!m
+  }
+  return some
+}
+
+function umlKind(lines: string[], elements = false): 'activity' | 'sequence' | 'state' | 'description' {
+  if (!elements && ofMessages(lines)) return 'sequence'
   // (the slant of a message and the marks of its time say nothing of the kind)
   lines = lines.map((l) => l.replace(/(->|<-)\(\d+\)(?=\s)/, '$1').replace(/^(?:\{\w+\}|&)\s*/, ''))
   const has = (re: RegExp) => lines.some((l) => re.test(l))
@@ -495,11 +569,12 @@ function umlKind(lines: string[]): 'activity' | 'sequence' | 'state' | 'descript
     const link = /\|[|o{]|[}o]\||\}o|o\{/.test(l) ? LINK.exec(l) : null
     return !!link && (/^(\}o|\}\||\|o|\|\|)$/.test(link[3]) || /^(o\{|\|\{|o\||\|\|)$/.test(link[9]))
   })
-  if (crowsFoot || has(/^entity\s.*\{$/)) return 'description'
-  if (has(/^(participant|autonumber|activate|deactivate|alt|loop|return|ref\s+over)\b/)) return 'sequence'
+  if (crowsFoot || has(/^(actor|database|entity|boundary|control|queue|collections)\s.*\{$/)) return 'description'
+  if (has(/^(participant|autonumber|activate|deactivate|create|alt|loop|return|ref\s+over)\b/)) return 'sequence'
   // (in the body of a class, `== sep ==` and `...` part its members)
   if (!has(/^(abstract\s+class|abstract|class|interface|enum|annotation|struct|object|protocol)\s.*\{$/) && has(/^(==.*==|\.\.\.|\|\|\d*\|\||\|\|\|)$/)) return 'sequence'
   if (has(/^(abstract|class|interface|enum|annotation|struct|protocol|object|map|json|usecase|component|node|cloud|package|namespace|folder|frame|rectangle|artifact|storage|card|file|agent|person|hexagon|together)\b/)) return 'description'
+  if (elements) return 'description'
   // An actor or database can be a sequence participant. Shorthand counts at a link endpoint, even with a label.
   const participant = has(/^(actor|database|entity|boundary|control|queue|collections)\b/)
   if (participant) {
@@ -512,7 +587,16 @@ function umlKind(lines: string[]): 'activity' | 'sequence' | 'state' | 'descript
   }
   // (an actor written `:name:` is of a use case diagram; brackets in quotes are a name's)
   if (lines.some((l) => actor.test(l)) || lines.some((l) => /\([^)]*\)|\[[^\]*]+\]|<\|--|--\|>|\*--|o--|\.\.>/.test(l.replace(/"[^"]*"/g, '""')))) return 'description'
-  if (participant || has(/^\S+\s*<?-{1,2}>?>?\s*\S+\s*:/)) return 'sequence'
+  if (participant) return 'sequence'
+  // a link that is no message (`A -- B`, `A::x --> B`), a member of one that is linked (`A : x`), a note with a name
+  const linked = new Set<string>()
+  const others = lines.filter((l) => {
+    const m = message(l)
+    if (m) linked.add(m.from).add(m.to)
+    return !m
+  })
+  if (has(/^note\s+(?:"[^"]*"\s+)?as\s/i) || others.some((l) => LINK.test(l) || OTHER_LINK.test(l) || /^[^\s:]+::[^\s:]+\s+\S*[-.]/.test(l) || linked.has(/^([\w.$\u00C0-\uFFFF]+)\s*:(?!:)/.exec(l)?.[1] ?? ''))) return 'description'
+  if (has(/^\S+\s*<?-{1,2}>?>?\s*\S+\s*:/)) return 'sequence'
   return 'description'
 }
 
@@ -548,30 +632,41 @@ function sequence({ lines, nums, left }: Read) {
     if (noteLines) {
       if (/^end\s*(note|ref|rnote|hnote)$/i.test(l)) {
         if (note && note.who.length) b.push({ t: 'note', pos: note.pos, who: note.who, text: pText(noteLines.join('\n')) })
+        else left.add(noteAt.line, noteAt.l)
         noteLines = null
       } else noteLines.push(l)
+      continue
+    }
+    // (before all others: a participant may be called `end`, `loop` or `database`)
+    const msg = message(l)
+    if (msg) {
+      const { from, to, dashed, head, both, act, text, ends } = msg
+      // (`A <- B`: A is on the left, though B sends)
+      for (const [name, label] of ends) b.participant(name, { label })
+      const activate = act === '++' || act === '--++'
+      const deactivate = act === '--' || act === '--++' || act === '++--'
+      if (act === '**') b.create(to, () => {})
+      b.push({ t: 'msg', from, to, text, dashed, head, both, activate, deactivate })
+      last = { from, to }
+      if (deactivate && calls.length) calls.pop()
+      if (activate) calls.push({ from, to })
+      if (act === '!!') b.push({ t: 'destroy', who: to })
       continue
     }
     let m: RegExpExecArray | null
     // the time between two marked messages
     if (/^\{\w+\}\s*<-+>/.test(l)) continue
-    if ((m = /^create\s+("[^"]+"|[\w.$\u00C0-\uFFFF]+)$/.exec(l))) {
-      b.participant(id(m[1]))
-      continue
-    }
-    if ((m = /^(?:create\s+)?(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$/.exec(l))) {
-      const order = /\s+order\s+(-?\d+)/.exec(m[2])
-      let rest = (order ? m[2].replace(order[0], '') : m[2]).trim()
+    if ((m = /^(create\s+)?(?:(participant|actor|boundary|control|entity|database|collections|queue)\s+|(?<=\s))(.+)$/i.exec(l))) {
+      const order = /\s+order\s+(-?\d+)/.exec(m[3])
+      let rest = (order ? m[3].replace(order[0], '') : m[3]).trim()
       const col = /\s+(#\w+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
       const kinds = (rest.match(/<<[^>]*>>/g) ?? []).map(stereotype).filter(Boolean)
       rest = rest.replace(/<<[^>]*>>/g, '').trim()
       const { id: pid, label } = nameAlias(rest)
-      b.participant(pid, { kind: KIND[m[1].toLowerCase()], label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
-      continue
-    }
-    if (/^hide\s+footbox$/i.test(l)) {
-      b.s.footer = false
+      b.participant(pid, { kind: m[2] ? KIND[m[2].toLowerCase()] : undefined, label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      // (PlantUML refuses a text where another message comes first: here the line is named)
+      if (m[1]) b.create(pid, () => left.add(nums[k], l))
       continue
     }
     if ((m = /^autonumber(?![\w-])\s*(.*)$/i.exec(l)) && autonumber(b, m[1])) continue
@@ -584,6 +679,7 @@ function sequence({ lines, nums, left }: Read) {
     if ((m = /^return\b\s*(.*)$/i.exec(l))) {
       const c = calls.pop() ?? (last ? { from: last.from, to: last.to } : null)
       if (c) b.push({ t: 'msg', from: c.to, to: c.from, text: pText(m[1]), dashed: true, head: 'filled', deactivate: true })
+      else left.add(nums[k], l)
       continue
     }
     if ((m = /^(?:\/\s*)?[rh]?note\s+(left|right|over)(?:\s+of)?\s*([^:]*?)\s*(?:#\w+)?\s*(?::\s*(.*))?$/i.exec(l)) || (m = /^ref\s+over\s+()([^:]+?)\s*(?::\s*(.*))?$/i.exec(l))) {
@@ -593,6 +689,7 @@ function sequence({ lines, nums, left }: Read) {
       if (!who.length && b.s.participants.length) who = [b.s.participants[0].id]
       if (m[3] !== undefined) {
         if (who.length) b.push({ t: 'note', pos, who, text: pText(m[3]) })
+        else left.add(nums[k], l)
       } else {
         noteLines = []
         noteAt = { line: nums[k], l }
@@ -603,6 +700,7 @@ function sequence({ lines, nums, left }: Read) {
     if ((m = /^\/?\s*[rh]?note\s+across\s*:\s*(.*)$/i.exec(l))) {
       const ps = b.s.participants
       if (ps.length) b.push({ t: 'note', pos: 'over', who: [ps[0].id, ps[ps.length - 1].id], text: pText(m[1]) })
+      else left.add(nums[k], l)
       continue
     }
     // (`alt #Red text`; of two colours the first is the tab's, which is not drawn, the second the ground's)
@@ -617,8 +715,8 @@ function sequence({ lines, nums, left }: Read) {
       else b.push({ t: 'else', label: pText(m[2]), fill: ground(m[1]) })
       continue
     }
-    // (what follows `end` is a comment to PlantUML, `end alt`; a participant may be called `end` too)
-    if (/^end(?![\w-])(?!\s*box\b)/i.test(l) && !seqMessage(l)) {
+    // (what follows `end` is a comment to PlantUML, `end alt`)
+    if (/^end(?![\w-])(?!\s*box\b)/i.test(l)) {
       // (one `end` too many: PlantUML refuses the text, here it closes nothing and is named)
       if (frames.pop()) b.push({ t: 'end' })
       else left.add(nums[k], l)
@@ -653,24 +751,10 @@ function sequence({ lines, nums, left }: Read) {
       b.push({ t: 'space', h: m?.[1] ? Math.min(400, Number(m[1])) : 20 })
       continue
     }
-    // lost and found messages (`[-> A`, `A ->]`, `?-> A`) have one end outside the diagram: not drawn
-    const head = l.split(':')[0]
-    if (/[-<>]/.test(head) && (/^(?:\{\w+\}\s*)?[\[?][ox]?[<\\\/-]/.test(head) || /[-\\\/>][ox]?[\]?](?:\s*(?:\+\+|--))?\s*$/.test(head))) continue
-    const msg = seqMessage(plainMessage(l, b))
-    if (msg) {
-      const { from, to, dashed, head, both, act, text } = msg
-      const activate = act === '++' || act === '--++'
-      const deactivate = act === '--' || act === '--++' || act === '++--'
-      b.push({ t: 'msg', from, to, text, dashed, head, both, activate, deactivate })
-      last = { from, to }
-      if (deactivate && calls.length) calls.pop()
-      if (activate) calls.push({ from, to })
-      if (act === '**') b.participant(to)
-      if (act === '!!') b.push({ t: 'destroy', who: to })
-      continue
-    }
+    // (among them messages with one end outside the diagram: `[-> A`, `A ->]`, `?-> A`)
     left.add(nums[k], l)
   }
+  b.settle()
   // (the lines of a note that nothing closes are in no drawing)
   for (const x of [...frames, ...grouped, ...(noteLines ? [noteAt] : [])]) left.unclosed(x.line, x.l)
   // (sorting leaves those of one place as they were declared)
@@ -701,50 +785,66 @@ function autonumber(b: SequenceBuilder, rest: string): boolean {
 // In the patterns of this file, a part that may be absent takes the white space before it: `(?:\s*x)?(?:\s*y)?\s*$`,
 // not `\s*(x)?\s*(y)?$`. Written the second way, a run of spaces is shared out between the `\s*` in every way there
 // is before the line is given up: with five of them, a line of 800 spaces took half a minute.
-const ARROW = /^(\[|\]|[\w.$À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-{1,2}|\.{1,2})(?:\[[^\]]*\])?(-?)(>>?|[\\/]{1,2})?(?:\s*([ox]))?(?:\s*(\[|\]|[\w.$À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
+const ARROW = /^(\[|\]|[\w.$À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-+|\.{1,2})(?:\[[^\]]*\](-*))?(>>?|[\\/]{1,2})?([ox](?=[\s"]))?(?:\s*(\[|\]|[\w.$À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
+
+interface Message {
+  from: string
+  to: string
+  text: string
+  dashed: boolean
+  /** its line is of dots, `..>` */
+  dots: boolean
+  head: MsgHead
+  both: boolean
+  act?: string
+  /** its ends as they are written, from left to right, each with the name given there: `"Long name" as L <- B` */
+  ends: [id: string, label?: string][]
+}
 
 /**
- * A message without what is not drawn of it: the mark `{start}` of a time, the `&` of one at the same time as the one
- * before, the slant `->(30)`, the colour of its activation. A participant named with `as` at an end is declared.
+ * The message a line stands for. What is not drawn of it is passed over: the mark `{start}` of a time, the `&` of one
+ * at the same time as the one before, the slant `->(30)`, the colour of its line and of its activation.
  */
-function plainMessage(l: string, b: SequenceBuilder): string {
+function message(l: string): Message | null {
   const colon = /:(?!:)/.exec(l.replace(/"[^"]*"/g, (q) => ' '.repeat(q.length)))?.index ?? l.length
+  // (most lines that are none have no arrow)
+  if (!/[<>\\/]|-x\s/.test(l.slice(0, colon))) return null
+  const named = new Map<string, string>()
   const head = l
     .slice(0, colon)
     .replace(/^(?:\{\w+\}\s*|&\s*)+/, '')
-    .replace(/(->|<-)\(\d+\)(?=\s)/, '$1')
+    .replace(/(->|<-)\(\d+\)(?=\s)|(?<=\s)\(\d+\)(?=<)/, '$1')
     .replace(/(?<=\s)#\w+(?=\s*$)/, '')
     .replace(/("[^"]*")\s+as\s+([\w.$]+)/g, (_, label: string, id: string) => {
-      b.participant(id, { label: pText(label) })
+      named.set(id, pText(label))
       return id
     })
-  return head + l.slice(colon)
-}
-
-function seqMessage(l: string) {
-  // "o->", "x<-", `o\\--`: lost / found markers before the arrow, a space after the name (`Hugo->B` is Hugo's)
-  const m = ARROW.exec(l.replace(/^(\S+)\s+([ox])(?=[<\\\/-])/, '$1 '))
+  // "o->", "x<-", `o\\--`: marks before the arrow, a space after the name (`Hugo->B` is Hugo's)
+  let before = ''
+  const m = ARROW.exec(
+    head.replace(/^(\S+)\s+([ox])(?=[<\\\/-])/, (_, name: string, mark: string) => {
+      before = mark
+      return name + ' '
+    }) + l.slice(colon),
+  )
   if (!m) return null
-  const [, a, left, line, , right, , z, act, text] = m
-  if (!left && !right) return null
-  if (!a || !z) return null
+  const [, a, left, line, more, right, mark, z, act, text] = m
+  if (!left && !right && mark !== 'x') return null
+  if (!a || !z || /^[\[\]]$/.test(a) || /^[\[\]]$/.test(z)) return null
   const clean = (s: string) => s.replace(/^"(.*)"$/, '$1')
-  let from = clean(a)
-  let to = clean(z)
-  if (from === '[' || from === ']' || to === '[' || to === ']') return null
-  const dashed = line === '--' || line.startsWith('.')
-  const headOf = (s: string | undefined): MsgHead => (!s ? 'none' : s === '>>' || s === '<<' ? 'open' : s.length && /[\\/]/.test(s) ? 'half' : 'filled')
-  let head: MsgHead
-  let both = false
-  if (left && right) {
-    head = headOf(right)
-    both = true
-  } else if (left) {
-    ;[from, to] = [to, from]
-    head = headOf(left)
-  } else head = headOf(right)
-  if (/x\s*$/.test(l.split(':')[0].replace(z, '').trim()) && !left) head = 'cross'
-  return { from, to, dashed, head, both, act, text: pText(text ?? '') }
+  const headOf = (s: string): MsgHead => (s === '>>' || s === '<<' ? 'open' : /[\\/]/.test(s) ? 'half' : 'filled')
+  const back = !!left && !right
+  return {
+    from: clean(back ? z : a),
+    to: clean(back ? a : z),
+    dashed: line.length + (more?.length ?? 0) > 1 || line[0] === '.',
+    dots: line[0] === '.',
+    head: back ? (before === 'x' ? 'cross' : headOf(left)) : mark === 'x' ? 'cross' : headOf(right),
+    both: !!left && !!right,
+    act,
+    text: pText(text ?? ''),
+    ends: [clean(a), clean(z)].map((id) => [id, named.get(id)]),
+  }
 }
 
 // ---------------------------------------------------------------- class, use case, component… (description diagrams)
@@ -778,7 +878,13 @@ const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/
 interface ClassInfo {
   kind: string
   stereo?: string
-  sections: { title?: string; rows: string[] }[]
+  sections: { title?: string; rows: Member[] }[]
+}
+
+/** a member of a class, with what `{static}` and `{abstract}` say of it */
+function member(l: string): Member {
+  const text = l.replace(/\{(?:static|abstract|classifier|field|method)\}\s*/gi, '')
+  return { text: pText(text), italic: /\{abstract\}/i.test(l), underline: /\{(?:static|classifier)\}/i.test(l) }
 }
 
 /** the stereotypes of a container that only say how it is drawn, `package A <<Cloud>> {` */
@@ -872,7 +978,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         // (a title before the first member stands on the line under the name)
         if (title && !more.length && !first.rows.length && !first.title) first.title = title
         else body.c.sections.push({ title, rows: [] })
-      } else body.c.sections[body.c.sections.length - 1].rows.push(pText(l.replace(/\{(static|abstract|classifier|field|method)\}\s*/g, '')))
+      } else body.c.sections[body.c.sections.length - 1].rows.push(member(l))
       continue
     }
     let m: RegExpExecArray | null
@@ -998,8 +1104,8 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       }
       continue
     }
-    // element declaration
-    if ((m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(l))) {
+    // element declaration (`Database --> Server` is a link of what is called so)
+    if (!(/^\w+\s+[-.=~<*o#x+^}|]/.test(l) && LINK.test(l)) && (m = /^(actor\/?|usecase\/?|component|node|database|cloud|folder|frame|package|artifact|file|storage|queue|stack|card|rectangle|agent|label|boundary|control|entity|collections|hexagon|interface|circle|person|port|portin|portout|action|process|diamond|state|circle|\(\)|<>)\s+(.+)$/i.exec(l))) {
       const kind = m[1].toLowerCase().replace('/', '')
       let rest = m[2].trim()
       const col = /\s+(#[\w]+)\s*$/.exec(rest)
@@ -1084,8 +1190,8 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       if (!b.has(m[1]) && !b.isCluster(m[1])) b.node(m[1], { label: pText(m[1]) }, cur())
       const c = info.get(m[1]) ?? { kind: 'class', sections: [{ rows: [] }, { rows: [] }] }
       info.set(m[1], c)
-      const mem = pText(m[2])
-      if (mem.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
+      const mem = member(m[2])
+      if (mem.text.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
       else c.sections[0].rows.push(mem)
       continue
     }
@@ -1114,7 +1220,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (stereo) header.push([`«${stereo}»`])
     header.push([n.label])
     const sections: Section[] = [{ rows: header, bold: true, center: true, italic: c.kind.startsWith('abstract') }]
-    for (const s of c.sections) sections.push({ title: s.title, rows: s.rows.map((x) => [x]) })
+    for (const s of c.sections) sections.push(memberSection(s.rows, s.title))
     n.sections = sections
   }
   return b.g
@@ -1560,6 +1666,9 @@ function activity({ lines: raw, nums, left }: Read) {
 
 // ---------------------------------------------------------------- mind map / WBS
 
+/** the sign of a side, before or after the `_` of a text without a box (`**<b>Bold</b>` and `** <&flag> Goal` have none) */
+const WBS_SIDE = /^([*+\-#]+)(?:(_)?[<>]|[<>](_))(?=[\s:]|\[#|\(\w+\)|$)/
+
 function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
   unread.what = wbs ? 'PlantUML work breakdown' : 'PlantUML mind map'
   const stack: { depth: number; n: TreeNode }[] = []
@@ -1568,7 +1677,9 @@ function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
   let left = false
   for (let k = 0; k < lines.length; k++) {
     const l = lines[k]
-    const m = /^([*+\-#]+)(_)?\s*(?:\[#[\w]+\])?\s*(.*)$/.exec(l)
+    // (in a work breakdown a `<` or `>` right after the stars says on which side a box hangs under the one above it. Here
+    // the boxes stand beside the one above them, not under it: the sign is read, and changes nothing)
+    const m = /^([*+\-#]+)(_)?\s*(?:\[#[\w]+\])?\s*(.*)$/.exec(wbs ? l.replace(WBS_SIDE, '$1$2$3') : l)
     if (!m) {
       const side = /^(left|right)\s+side$/i.exec(l)
       if (side) left = side[1].toLowerCase() === 'left'
@@ -1577,14 +1688,22 @@ function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
       continue
     }
     let text = m[3]
-    // ":multi\nline;" nodes
+    // ":multi\nline;" nodes; a stereotype may stand after the `;`
     if (text.startsWith(':')) {
-      text = text.slice(1)
-      for (let end = /;\s*$/.test(text); !end && k + 1 < lines.length; end = /;\s*$/.test(lines[k])) {
-        text += '\n' + lines[++k]
-        if (text.length > MAX_LINE) throw tooLong(text)
+      const end = /;\s*(<<.+>>)?$/
+      let whole = text
+      let last = k
+      while (!end.test(lines[last]) && ++last < lines.length) {
+        whole += '\n' + lines[last]
+        if (whole.length > MAX_LINE) throw tooLong(whole)
       }
-      text = text.replace(/;\s*$/, '')
+      if (last < lines.length) {
+        text = whole.replace(end, (_, stereotype?: string) => (stereotype ? ` ${stereotype}` : ''))
+        k = last
+      }
+      // one that nothing ends is the text of its line, and the lines below are read
+      else unread.unclosed(nums[k], l)
+      text = text.slice(1)
     }
     const depth = m[1].length
     const side = m[1][0] === '-' || left ? 'left' : 'right'

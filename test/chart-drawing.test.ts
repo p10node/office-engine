@@ -379,6 +379,99 @@ describe('series and legend order', () => {
   })
 })
 
+describe('an automatic axis of categories (#1611)', () => {
+  // 5 Jan, 2 Feb, 2 Mar, 6 Apr 2026, 4 Jan, 1 Feb 2027, as in the report
+  const STOCK = [46027, 46055, 46083, 46118, 46391, 46419]
+  const ranged = (xs: (string | number | null)[], format: string, kind = 'num') => `<c:${kind}Ref><c:f>S!$A$2:$A$7</c:f><c:${kind}Cache>${format ? `<c:formatCode>${format}</c:formatCode>` : ''}${pts(xs)}</c:${kind}Cache></c:${kind}Ref>`
+  const AUTO = '<c:auto val="1"/>'
+  const value = axis('valAx', 2, 1, 'l')
+  const S = (cats: string, n = 6) => ser(0, 'Stock', [120, 95, 80, 140, 60, 45].slice(0, n), { cats })
+  const PLOTS: [string, (s: string) => string][] = [
+    ['line', line],
+    ['bar', bar],
+    ['area', (s) => `<c:areaChart><c:grouping val="standard"/>${s}${IDS}</c:areaChart>`],
+  ]
+  const pair = async (group: (s: string) => string, cats: string, extra = AUTO) => [await draw(chart(group(S(cats)) + axis('catAx', 1, 2, 'b', extra) + value)), await draw(chart(group(S(cats)) + axis('catAx', 1, 2, 'b') + value)), await draw(chart(group(S(cats)) + axis('dateAx', 1, 2, 'b') + value))]
+
+  test('dates stand where they are in time, as on an axis of dates', async () => {
+    for (const [name, group] of PLOTS) {
+      const [auto, text, date] = await pair(group, ranged(STOCK, 'mmm yy'))
+      expect([name, auto === date, auto === text]).toEqual([name, true, false])
+    }
+    const xs = bars((await pair(bar, ranged(STOCK, 'mmm yy')))[0]).map((b) => b.x)
+    // nine months between April and January, one between January and February
+    expect((xs[4] - xs[3]) / (xs[5] - xs[4])).toBeCloseTo(9, 2)
+    // a label on every category is not one on every day
+    expect((await pair(line, ranged(STOCK, 'mmm yy'), AUTO + '<c:tickLblSkip val="1"/>'))[0]).toBe((await pair(line, ranged(STOCK, 'mmm yy')))[2])
+  })
+
+  test('a column has the room of a month where all dates are a month or more apart, of a year where they are years apart', async () => {
+    const width = async (xs: number[]) => bars(await draw(chart(bar(ser(0, 'S', xs.map(() => 5), { cats: ranged(xs, 'd-mmm-yy') })) + axis('catAx', 1, 2, 'b', AUTO) + value)))[0].w
+    const one = await width([46023])
+    const part = async (xs: number[]) => Math.round(one / (await width(xs)))
+    // as in the report; the last days of January to April; not in order, one twice; a week apart
+    expect(await part(STOCK)).toBe(14)
+    expect(await part([46053, 46081, 46112, 46142])).toBe(4)
+    expect(await part([46112, 46053, 46142, 46053])).toBe(4)
+    expect(await part([46027, 46034, 46041])).toBe(15)
+    // 1 Jan 2024, 1 Jan 2025, 1 Jan 2027
+    expect(await part([45292, 45658, 46388])).toBe(4)
+    // no two dates on one spot: the 1st and the 30th of January, the first and the last day of 2028
+    expect(await part([46023, 46052, 46082])).toBe(60)
+    expect(await part([46753, 47118])).toBe(12)
+  })
+
+  test('beside horizontal bars the dates between the points have room for their names', async () => {
+    const svg = await draw(chart(bar(S(ranged(STOCK, 'mmm yy')), { dir: 'bar' }) + axis('catAx', 1, 2, 'l', AUTO) + axis('valAx', 2, 1, 'b')))
+    const names = texts(svg).map((t) => t.text).filter((t) => /[A-Z]/.test(t))
+    expect(names.length).toBeGreaterThan(6)
+    expect(names.filter((t) => !/^[A-Z][a-z]{2} 2[67]$/.test(t))).toEqual([])
+  })
+
+  test('other categories, and an axis of text, are one step apart', async () => {
+    const same = async (cats: string, extra = AUTO) => {
+      const [auto, text] = await pair(line, cats, extra)
+      return auto === text
+    }
+    expect(await same(ranged(STOCK, 'General'))).toBe(true)
+    expect(await same(ranged([1, 2, 3, 5, 8, 13], '0.0'))).toBe(true)
+    // hours alone, a text among the dates, one below zero, saved as text, none at all
+    expect(await same(ranged([0.25, 0.3, 0.5, 0.6, 0.7, 0.9], 'h:mm'))).toBe(true)
+    expect(await same(ranged([46027, 'later', 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(true)
+    expect(await same(ranged([-5, 46055, 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(true)
+    expect(await same(ranged(['Jan 26', 'Feb 26', 'Mar 26', 'Apr 26', 'Jan 27', 'Feb 27'], '', 'str'))).toBe(true)
+    expect(await same(ranged([null, null, null, null, null, null], 'mmm yy'))).toBe(true)
+    expect(await same(ranged(STOCK, 'mmm yy'), '<c:auto val="0"/>')).toBe(true)
+    expect(await same(ranged([0.25, 1, 1.5, 2.6, 2.7, 3.9], '[h]:mm'))).toBe(true)
+  })
+
+  test('nor is a point put where it could not be seen: each value needs a date, and the dates a span the axis has', async () => {
+    const kinds = async (series: string, extra = AUTO, tag = 'catAx') => (await model(chart(line(series) + axis(tag, 1, 2, 'b', extra) + value))).axes[0].kind
+    const S = (i: number, xs: (number | null)[], ys: (number | null)[]) => ser(i, 'S', ys as number[], { cats: ranged(xs, 'mmm yy') })
+    const three = STOCK.slice(0, 3)
+    expect(await kinds(S(0, STOCK, [1, 2, 3, 4, 5, 6]) + S(1, three, [1, 2, 3]))).toBe('date')
+    // a plan for six months beside three months of results
+    expect(await kinds(S(0, three, [1, 2, 3]) + S(1, STOCK, [1, 2, 3, 4, 5, 6]))).toBe('cat')
+    // an empty date with a value, and without one
+    const blank = [46027, null, 46083, 46118]
+    expect(await kinds(S(0, blank, [1, 2, 3, 4]))).toBe('cat')
+    expect(await kinds(S(0, blank, [1, null, 3, 4]))).toBe('date')
+    // the year 3011, typed for 2011
+    expect(await kinds(S(0, [40798, 40799, 406042], [1, 2, 3]))).toBe('cat')
+    // an axis that the file says is one of dates stays one
+    expect(await kinds(S(0, blank, [1, 2, 3, 4]), '', 'dateAx')).toBe('date')
+  })
+
+  test('it follows the cells', async () => {
+    const xml = chart(line(S(ranged(STOCK, 'General'))) + axis('catAx', 1, 2, 'b', AUTO) + value)
+    const kind = async (values: (number | string | null)[], format?: string) => (await model(xml, async (f) => (f.includes('$A') ? { values, formats: values.map(() => format), hidden: values.map(() => false), cols: 1 } : null))).axes[0].kind
+    expect(await kind(STOCK, 'mmm yy')).toBe('date')
+    expect(await kind([...STOCK.slice(1), 'n/a'], 'mmm yy')).toBe('cat')
+    expect(await kind([...STOCK.slice(1), '46500'], 'mmm yy')).toBe('cat')
+    expect(await kind(STOCK)).toBe('cat')
+  })
+})
+
 describe('date axes', () => {
   const dates = (xs: number[]) => `<c:numRef><c:numCache><c:formatCode>d\\-mmm</c:formatCode>${pts(xs)}</c:numCache></c:numRef>`
   const JAN1 = 46023
@@ -411,6 +504,98 @@ describe('date axes', () => {
       expect(svg.length).toBeLessThan(100_000)
     }
     await draw(plot([1, 2_000_000], '<c:majorUnit val="1"/><c:baseTimeUnit val="days"/>'))
+  })
+})
+
+describe('the look of data labels (#1721)', () => {
+  const fill = (c: string) => `<a:solidFill><a:srgbClr val="${c}"/></a:solidFill>`
+  const BOX = `<c:spPr>${fill('FFFF00')}<a:ln>${fill('FF0000')}</a:ln></c:spPr>`
+  const turn = (rot: number, vert = 'horz') => `<c:txPr><a:bodyPr rot="${rot}" vert="${vert}"/><a:p><a:pPr><a:defRPr/></a:pPr></a:p></c:txPr>`
+  const labels = (look: string, more = '') => `<c:dLbls>${more}${look}<c:showVal val="1"/></c:dLbls>`
+  const col = (l: string, extra = '') => draw(chart(bar(ser(0, 'Units', [14, 36, 29], { before: extra + l })) + AXES))
+  const yellow = (svg: string) => [...svg.matchAll(/<rect x="([-\d.]+)" y="([-\d.]+)" width="([-\d.]+)" height="([-\d.]+)" fill="#FFFF00" stroke="#FF0000"/gi)].map((m) => m.slice(1).map(Number))
+
+  test('a box round each, of its fill and outline, turned with the text', async () => {
+    const svg = await col(labels(BOX + turn(-5400000)))
+    expect(yellow(svg).length).toBe(3)
+    expect([...svg.matchAll(/<g transform="rotate\(-90 [-\d. ]+\)"><rect [^>]*\/><text [^>]*>(\d+)<\/text><\/g>/g)].map((m) => m[1])).toEqual(['14', '36', '29'])
+    // flat: above its column, as wide as its text and a little more
+    const flat = await col(labels(BOX))
+    expect(flat).not.toContain('rotate(')
+    const tops = bars(flat).map((b) => b.y)
+    yellow(flat).forEach(([, y, w, h], k) => {
+      expect(y + h).toBeLessThanOrEqual(tops[k])
+      expect(w).toBeCloseTo(textWidth(['14', '36', '29'][k], 40 / 3) + 8, 0)
+    })
+    // turned by the direction of its lines too; a fill alone, a line alone
+    expect(await col(labels(turn(0, 'vert270')))).toContain('rotate(-90 ')
+    expect(await col(labels(turn(2700000)))).toContain('rotate(45 ')
+    expect(await col(labels(`<c:spPr>${fill('FFFF00')}</c:spPr>`))).toMatch(/fill="#FFFF00"\/><text/i)
+    expect(await col(labels(`<c:spPr><a:noFill/><a:ln>${fill('FF0000')}</a:ln></c:spPr>`))).toMatch(/<rect [^>]*fill="none" stroke="#FF0000"/i)
+  })
+
+  test('nothing said, or no fill and no line: as without a shape', async () => {
+    const plain = await col(labels(''))
+    expect(await col(labels('<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>' + turn(-60000000)))).toBe(plain)
+    expect(await col(labels(turn(0)))).toBe(plain)
+  })
+
+  test('a point has its own box or none, and the others the one of the series', async () => {
+    const own = (k: number, look: string) => `<c:dLbl><c:idx val="${k}"/>${look}<c:showVal val="1"/></c:dLbl>`
+    const svg = await col(labels(BOX, own(0, '<c:spPr><a:noFill/></c:spPr>') + own(1, `<c:spPr>${fill('00B050')}</c:spPr>`)))
+    expect([yellow(svg).length, svg.match(/fill="#00B050"\/>/gi)?.length]).toEqual([1, 1])
+  })
+
+  test('its text is read on its fill, not on the column behind it', async () => {
+    const blue = `<c:spPr>${fill('101040')}</c:spPr>`
+    const color = async (box: string) => /fill="([^"]+)"[^>]*>36</.exec(await col(labels(`${box}<c:dLblPos val="ctr"/>`), blue))![1]
+    expect([await color(''), await color(`<c:spPr>${fill('FFFF00')}</c:spPr>`), await color(`<c:spPr>${fill('002060')}</c:spPr>`)]).toEqual(['#ffffff', '#595959', '#ffffff'])
+  })
+
+  test('a pie writes name and percentage under each other in every place, clear of the pie and in the chart', async () => {
+    for (const kind of ['pieChart', 'doughnutChart', 'pie3DChart'])
+      for (const pos of ['outEnd', 'bestFit', 'ctr', '']) for (const [w, h] of [[480, 320], [200, 160]]) {
+        const s = ser(0, 'Units', [14, 36, 29, 21], { cats: str(['Central', 'North-West', 'South', 'Overseas']), before: `<c:dLbls>${pos ? `<c:dLblPos val="${pos}"/>` : ''}<c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>` })
+        const svg = await draw(chart(`<c:${kind}><c:varyColors val="1"/>${s}</c:${kind}>`), w, h)
+        const got = texts(svg)
+        expect([kind, pos, got.map((t) => t.text)]).toEqual([kind, pos, ['Central', '14%', 'North-West', '36%', 'South', '29%', 'Overseas', '21%']])
+        for (let k = 0; k < 8; k += 2) expect(got[k + 1].x).toBe(got[k].x)
+        if (kind === 'pieChart') for (const t of got) expect(t.y > 6 && t.y < h).toBe(true)
+      }
+    // (a separator the file names is used)
+    const named = await draw(chart(`<c:pieChart>${ser(0, 'U', [1, 3], { before: '<c:dLbls><c:dLblPos val="outEnd"/><c:showCatName val="1"/><c:showPercent val="1"/><c:separator>; </c:separator></c:dLbls>' })}</c:pieChart>`))
+    expect(texts(named).map((t) => t.text)).toEqual(['Q1; 25%', 'Q2; 75%'])
+  })
+
+  /** the corners of each label turned, where they are drawn */
+  const corners = (svg: string) =>
+    [...svg.matchAll(/<g transform="rotate\(([-\d.]+) ([-\d.]+) ([-\d.]+)\)"><rect x="([-\d.]+)" y="([-\d.]+)" width="([-\d.]+)" height="([-\d.]+)"/g)].map((m) => {
+      const [deg, cx, cy, x, y, w, h] = m.slice(1).map(Number)
+      const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)]
+      return [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([px, py]) => [cx + (px - cx) * c - (py - cy) * s, cy + (px - cx) * s + (py - cy) * c])
+    })
+
+  test('a turned label that would reach over the edge of the chart is moved back into it, with its box', async () => {
+    for (const rot of [-5400000, 2700000]) {
+      const l = labels(BOX + turn(rot)).replace('<c:showVal', '<c:showCatName val="1"/><c:showVal')
+      const s = ser(0, 'Units', [40, 36, -29], { cats: str(['A long name of a part', 'North-West', 'Overseas and more']), before: l })
+      for (const group of [bar(s), line(s), `<c:areaChart><c:grouping val="standard"/>${s}${IDS}</c:areaChart>`]) {
+        const all = corners(await draw(chart(group + AXES), 480, 320))
+        expect(all.length).toBe(3)
+        for (const [x, y] of all.flat()) expect(x >= -0.1 && x <= 480.1 && y >= -0.1 && y <= 320.1).toBe(true)
+      }
+    }
+  })
+
+  test('turned labels round a pie leave it half of its size at least', async () => {
+    const radius = async (look: string, w: number, h: number) => {
+      const s = ser(0, 'Units', [14, 36, 29, 21], { cats: str(['Central', 'A long name of a part', 'South', 'Overseas']), before: `<c:dLbls>${look}<c:dLblPos val="outEnd"/><c:showCatName val="1"/><c:showPercent val="1"/><c:separator> </c:separator></c:dLbls>` })
+      return Number(/ A([\d.]+) /.exec(await draw(chart(`<c:pieChart>${s}</c:pieChart>`), w, h))![1])
+    }
+    for (const [w, h] of [[480, 320], [160, 320], [300, 100]])
+      for (const rot of [2700000, -5400000]) expect(await radius(turn(rot), w, h)).toBeGreaterThanOrEqual((await radius('', w, h)) / 2 - 0.01)
+    // (at its sides turned labels are no higher than there is room)
+    expect(await radius(turn(-5400000), 480, 320)).toBeGreaterThan(50)
   })
 })
 
@@ -809,6 +994,57 @@ describe('the color of a label on a mark', () => {
   })
 })
 
+describe('the color chosen for negative bars (#1612)', () => {
+  const chosen = (fill: string) => `<c:extLst><c:ext uri="{6F2FDCE9-48DA-4B69-8628-5D25D57E5C99}" xmlns:c14="http://schemas.microsoft.com/office/drawing/2007/8/2/chart"><c14:invertSolidFillFmt><c14:spPr>${fill}</c14:spPr></c14:invertSolidFillFmt></c:ext></c:extLst>`
+  const red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+  const blue = '<c:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr>'
+  const drawn = async (after: string, before = `${blue}<c:invertIfNegative val="1"/>`, o: Parameters<typeof bar>[1] = {}) => {
+    const svg = await draw(chart(bar(ser(0, 'S', [40, -25, 30], { before, after }), o) + (o.dir === 'bar' ? axis('catAx', 1, 2, 'l') + axis('valAx', 2, 1, 'b') : AXES)))
+    return { fills: bars(svg).map((b) => b.fill.toLowerCase()), outlines: svg.match(/<rect [^>]*stroke="#4472c4"/gi)?.length ?? 0, svg }
+  }
+
+  test('columns, bars and stacked ones have it, without an outline nobody asked for', async () => {
+    for (const o of [{}, { dir: 'bar' }, { grouping: 'stacked', extra: '<c:overlap val="100"/>' }]) {
+      const { fills, outlines } = await drawn(chosen(red), undefined, o)
+      expect([fills, outlines]).toEqual([['#4472c4', '#ff0000', '#4472c4'], 0])
+    }
+    // a color of the theme; the outline of the series stays
+    expect((await drawn(chosen('<a:solidFill><a:schemeClr val="accent2"/></a:solidFill>'))).fills[1]).toBe(`#${DEFAULT_THEME.colors.accent2.replace('#', '')}`.toLowerCase())
+    const lined = `<c:spPr>${red.replace('FF0000', '4472C4')}<a:ln w="9525">${red.replace('FF0000', '00B050')}</a:ln></c:spPr><c:invertIfNegative val="1"/>`
+    expect((await drawn(chosen(red), lined)).svg).toMatch(/fill="#FF0000" stroke="#00B050"/i)
+  })
+
+  test('none chosen, or white: white with an outline; not inverted, or without a fill: as the others', async () => {
+    const plain = await drawn('')
+    expect([plain.fills, plain.outlines]).toEqual([['#4472c4', '#ffffff', '#4472c4'], 1])
+    expect((await drawn(chosen(red.replace('FF0000', 'FFFFFF')))).svg).toBe(plain.svg)
+    expect((await drawn(chosen(red), `${blue}<c:invertIfNegative val="0"/>`)).fills).toEqual(['#4472c4', '#4472c4', '#4472c4'])
+    expect((await drawn(chosen(red), '<c:spPr><a:noFill/></c:spPr><c:invertIfNegative val="1"/>')).fills).toEqual(['none', 'none', 'none'])
+  })
+
+  test('a point has its own word, and its own color', async () => {
+    const point = (own: string, ext = '') => `${blue}<c:invertIfNegative val="1"/><c:dPt><c:idx val="1"/>${own}<c:spPr><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></c:spPr>${ext}</c:dPt>`
+    const fill = async (before: string, after = chosen(red)) => (await drawn(after, before)).fills[1]
+    expect(await fill(point(''))).toBe('#ff0000')
+    expect(await fill(point('<c:invertIfNegative val="0"/>'))).toBe('#00b050')
+    expect(await fill(point('<c:invertIfNegative val="1"/>', chosen(red.replace('FF0000', 'FFC000'))))).toBe('#ffc000')
+    // (the series is not inverted, the point is)
+    expect(await fill(point('<c:invertIfNegative val="1"/>').replace('val="1"/><c:dPt>', 'val="0"/><c:dPt>'))).toBe('#ff0000')
+  })
+
+  test('columns in 3D have it; without one chosen they are as before', async () => {
+    const solid3 = async (after: string, invert = 1) => draw(chart(bar(ser(0, 'S', [40, -25, 30], { before: `${blue}<c:invertIfNegative val="${invert}"/>`, after })).replaceAll('barChart>', 'bar3DChart>') + AXES).replace('<c:plotArea>', '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>'))
+    expect(await solid3(chosen(red))).toMatch(/fill="#[a-f0-9]{2}0000"/i)
+    expect(await solid3(chosen(red), 0)).toBe(await solid3(''))
+  })
+
+  test('a label in it is read on that color', async () => {
+    const label = '<c:dLbls><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>'
+    const color = async (fill: string) => /fill="([^"]+)"[^>]*>-25</.exec((await drawn(chosen(fill), `${blue}<c:invertIfNegative val="1"/>${label}`)).svg)![1]
+    expect([await color(red.replace('FF0000', '400000')), await color(red.replace('FF0000', 'FFFFFF'))]).toEqual(['#ffffff', '#595959'])
+  })
+})
+
 describe('a point without a fill', () => {
   const dPt = (k: number, look: string) => `<c:dPt><c:idx val="${k}"/><c:spPr>${look}</c:spPr></c:dPt>`
   const NONE = '<a:noFill/>'
@@ -890,6 +1126,52 @@ describe('a point without a fill', () => {
     expect(circle(await marked(NONE)).toLowerCase()).toBe('fill="none" stroke="#ff0000" stroke-width="1"')
     expect(circle(await marked(`${NONE}<a:ln>${NONE}</a:ln>`))).toBe('fill="none"')
     expect(circle(await marked('')).toLowerCase()).toBe('fill="#ff0000" stroke="#ff0000" stroke-width="1"')
+  })
+})
+
+describe('names beside a plot placed by hand (#1725)', () => {
+  const NAMES = ['Exhibitors / Vendors', 'Admissions', 'Sales of items and other goods']
+  const layout = (x: number, w = 0.95 - x) => `<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="${x}"/><c:y val="0.1"/><c:w val="${w}"/><c:h val="0.8"/></c:manualLayout></c:layout>`
+  const title = '<c:title><c:tx><c:rich><a:p><a:r><a:t>Items</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+  const names = async (where: string, o: { extra?: string; legend?: string; right?: boolean; cats?: string } = {}) => {
+    const right = o.right ? '<c:crosses val="max"/>' : ''
+    const svg = await draw(chart(where + bar(ser(0, 'Income', [2300, 820, 750], { cats: o.cats ?? str(NAMES) }), { dir: 'bar' }) + axis('catAx', 1, 2, 'l', (o.extra ?? '') + right) + axis('valAx', 2, 1, 'b'), { legend: o.legend }), 480, 320)
+    const all = [...svg.matchAll(/<text x="([-\d.]+)" y="([-\d.]+)"[^>]*font-size="([\d.]+)"[^>]*text-anchor="(end|start)"[^>]*>([^<]*)<\/text>/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), text: m[5], wide: textWidth(m[5], Number(m[3])), anchor: m[4] }))
+    return all.filter((t) => /[A-Za-z]/.test(t.text) && t.text !== 'Income')
+  }
+  const lefts = (l: Awaited<ReturnType<typeof names>>) => Math.min(...l.map((t) => t.x - t.wide))
+
+  test('they are wrapped to the room up to the edge of the chart', async () => {
+    const got = await names(layout(0.2))
+    expect(got.map((t) => t.text)).toEqual(['Exhibitors /', 'Vendors', 'Admissions', 'Sales of items', 'and other', 'goods'])
+    expect(lefts(got)).toBeGreaterThanOrEqual(0)
+    // more room: fewer lines; hardly any: cut short, and in the chart
+    expect((await names(layout(0.5))).map((t) => t.text)).toEqual(NAMES)
+    for (const x of [0.05, 0.1, 0.15, 0.3, 0.4]) expect(lefts(await names(layout(x)))).toBeGreaterThanOrEqual(x < 0.1 ? -8 : 0)
+  })
+
+  test('the title of the axis, a legend at the left and outer names keep their place', async () => {
+    expect(lefts(await names(layout(0.3), { extra: title }))).toBeGreaterThan(24)
+    const outer = `<c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="3"/><c:lvl>${NAMES.map((n, i) => `<c:pt idx="${i}"><c:v>${n}</c:v></c:pt>`).join('')}</c:lvl><c:lvl><c:pt idx="0"><c:v>All</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef>`
+    expect(lefts(await names(layout(0.35), { cats: outer }))).toBeGreaterThan(20)
+  })
+
+  test('a legend at the left takes room from the names at its height alone', async () => {
+    const long = str(['Sales of items and other goods', 'Rent of rooms and other goods', 'Sales of items and other goods'])
+    const got = await names(layout(0.5), { legend: 'l', cats: long })
+    const at = (from: number, to: number) => lefts(got.filter((t) => t.y > from && t.y < to))
+    // (the legend, one line in the middle, ends at about 70)
+    expect(at(110, 210)).toBeGreaterThan(70)
+    expect([at(0, 110), at(210, 320)].every((x) => x > 0 && x < 70)).toBe(true)
+    // a legend that a narrow chart puts over the axis is no end of the room: that is the edge
+    const right = await names(layout(0.2, 0.7), { legend: 'r', right: true })
+    expect(right.every((t) => t.x + Math.min(t.wide, 24) <= 480)).toBe(true)
+  })
+
+  test('at the right too; a plot not placed is as before', async () => {
+    const right = await names(layout(0.05, 0.7), { right: true })
+    expect(right.every((t) => t.anchor === 'start' && t.x + t.wide <= 480)).toBe(true)
+    expect((await names('')).map((t) => t.text)).toEqual(['Exhibitors / Vendors', 'Admissions', 'Sales of items and other', 'goods'])
   })
 })
 

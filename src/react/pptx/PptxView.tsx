@@ -1009,7 +1009,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         return turnBox(b, angle(e.clientX, e.clientY) - angle(drag.sx, drag.sy), e.shiftKey ? 15 : 1)
       }
       // a corner keeps the proportions of a picture unless Shift is held, of another shape while it is
-      return resizeBox(b, drag.mode, ...alongBox(b.rot, dx, dy), picture ? !e.shiftKey : e.shiftKey, flips)
+      return resizeBox(b, drag.mode, ...alongBox(b.rot, dx, dy), picture && b.w && b.h ? !e.shiftKey : e.shiftKey, flips)
     }
     const move = (e: PointerEvent) => {
       let dx = (e.clientX - drag.sx) / scale
@@ -1094,7 +1094,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     // (a picture is picked and read meanwhile: the slide is told by its part, wherever it is by then)
     const path = meta.slides[slide]?.path
     const w = kind === 'text' ? meta.w * 0.4 : kind === 'line' ? meta.w * 0.25 : meta.w * 0.2
-    const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 1 : meta.w * 0.2
+    const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 0 : meta.w * 0.2
     let box: Box = { x: (meta.w - w) / 2, y: (meta.h - h) / 2, w, h }
     let rid: string | undefined
     if (kind === 'image') {

@@ -8,6 +8,7 @@ import { escAttr, escText } from '../../raw'
 import { geomXml, isLineType } from './geometry'
 import { artLines, artSize, warpXml } from './wordart'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, srcRectXml, turned, xfrmXml, type Frame } from './paint'
+import type { Room } from './path'
 import { P, shapeColors, type Props } from './props'
 
 export interface ArtShape {
@@ -34,6 +35,8 @@ export interface Content {
   bare?: boolean
   /** the name of a picture of its own (without it: "Picture" and its id) */
   pictureName?: string
+  /** what is left for the outlines of the file */
+  outlines?: Room
 }
 
 export interface Graphic {
@@ -122,12 +125,13 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
   const line = isLineType(s.spt) && !body
   // (what cannot be seen is left before its geometry is worked out, which may have thousands of points)
   if (line ? !ln : !body && !fill && !ln) return undefined
-  const geom = geomXml(art ? 1 : s.spt, s.props, frame.cx, frame.cy, !!fill)
+  // (worked out when it is written: some only ask whether there is something to see)
+  const geom = () => geomXml(art ? 1 : s.spt, s.props, frame.cx, frame.cy, !!fill, content.outlines)
   if (line) {
     return {
       name: 'Connector',
       uri: 'wordprocessingShape',
-      xml: (id) => `<wps:wsp>${inGroupPr(grouped, 'Connector', id)}<wps:cNvCnPr/><wps:spPr>${xfrmXml(frame)}${geom}${ln}</wps:spPr><wps:bodyPr/></wps:wsp>`,
+      xml: (id) => `<wps:wsp>${inGroupPr(grouped, 'Connector', id)}<wps:cNvCnPr/><wps:spPr>${xfrmXml(frame)}${geom()}${ln}</wps:spPr><wps:bodyPr/></wps:wsp>`,
     }
   }
   // WordArt: its warp, and no room taken from the frame
@@ -142,7 +146,7 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
     uri: 'wordprocessingShape',
     xml: (id) =>
       `<wps:wsp>${inGroupPr(grouped, name, id)}<wps:cNvSpPr${body ? ' txBox="1"' : ''}/>` +
-      `<wps:spPr>${xfrmXml(frame)}${geom}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}</wps:spPr>` +
+      `<wps:spPr>${xfrmXml(frame)}${geom()}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}</wps:spPr>` +
       // (a shape without text still gets an empty text box: views show its box)
       (body || !content.bare ? `<wps:txbx><w:txbxContent>${body || '<w:p/>'}</w:txbxContent></wps:txbx>` : '') +
       `<wps:bodyPr rot="0"${attrs.includes(' vert=') ? '' : ' vert="horz"'}${attrs}>${warp}${fit}</wps:bodyPr></wps:wsp>`,

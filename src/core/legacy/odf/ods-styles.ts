@@ -289,4 +289,22 @@ export class CellFormats {
     }
     return id
   }
+
+  /**
+   * The format of the cells a merged one covers along its right (`right`) or bottom edge: `name` with the lines the
+   * merged cell's own style `first` has there. In a spreadsheet of LibreOffice they are the merged cell's; in Excel
+   * the edge shows what the cells along it have.
+   */
+  coveredXf(name: string, first: string, right: boolean, bottom: boolean): number {
+    const [own, of] = [this.look(name).borders, this.look(first).borders]
+    const lines = [right && !own[1] ? of[1] : undefined, bottom && !own[3] ? of[3] : undefined]
+    if (!lines[0] && !lines[1]) return this.xf(name)
+    const key = `${name}\u0000${lines[0] ? 'r' : ''}${lines[1] ? 'b' : ''}\u0000${first}`
+    let id = this.cache.get(key)
+    if (id === undefined) {
+      const borders = [own[0], lines[0] ?? own[1], own[2], lines[1] ?? own[3], own[4]]
+      this.cache.set(key, (id = this.table.xf({ ...this.look(name), borders })))
+    }
+    return id
+  }
 }

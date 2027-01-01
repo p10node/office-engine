@@ -306,7 +306,7 @@ describe('xlsx data validation', () => {
 
     const startsAtOne = await open(tail)
     await op(startsAtOne, { op: 'deleteRows', at: 0, n: 1 })
-    expect(rulesOf(await sheetXml(startsAtOne))).toContain('sqref="C1:C5"><formula1>C1&gt;#REF!</formula1>')
+    expect(rulesOf(await sheetXml(startsAtOne))).toContain('sqref="C1:C5"><formula1>C1&gt;C1048576</formula1>')
   })
 
   test('a named range as long as its column is filled is read, also when its sheet was never shown', async () => {

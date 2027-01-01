@@ -1,5 +1,5 @@
 import type { DocComment } from '../comments'
-import type { ColumnRename } from './formula/transform'
+import type { ColumnRename, GrowOp } from './formula/transform'
 import type { Fill, ShownSigns } from './numfmt'
 
 export interface SheetInfo {
@@ -582,8 +582,8 @@ export type Relocation =
   | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   /** the rows of `range` in another order */
   | { kind: 'sort'; sheet: string; range: Range }
-  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to` */
-  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number }
+  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to`; `over`: what was there is written over (see `MoveOp.over`), as it is by a paste and not by its Undo */
+  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number; over?: boolean }
   /** a sheet deleted; `order`: the names the sheets had, in the order of the tabs (3-D references of a pending cut follow them) */
   | { kind: 'drop'; sheet: string; order?: string[] }
 
@@ -616,6 +616,8 @@ export interface XlsxEditResult {
   addedRow?: number
   /** rows were deleted that took all the data rows of a table: the first of them stayed, empty, and one less went */
   keptRow?: boolean
+  /** rows were inserted at the end of a table's data, above its totals row: the ranges over its columns took them in (`growRanges`) */
+  grows?: GrowOp[]
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
@@ -904,10 +906,11 @@ export type SheetOp =
    * A table grows: it takes in the rows `down` (from, to) under it and the columns `right` of it, those that touch it
    * where it is applied; the rows it gets get the formats of the row above and the formulas of its calculated columns,
    * as do the data rows `rows` (from, to). `calc`:
-   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells. Made where a cell was typed
+   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells; with `over` it takes the
+   * place of the formula the column has, in the cells that hold that one. Made where a cell was typed
    * (`SetOptions.grow`, `grow` of a `paste`), and applied as it says everywhere.
    */
-  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string } }
+  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string; over?: true } }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }

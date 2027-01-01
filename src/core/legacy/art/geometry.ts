@@ -1,5 +1,8 @@
 /** MSOSPT shape types and freeforms ([MS-ODRAW]) → DrawingML geometry. */
-import { msoArray, P, type Props } from './props'
+import { freeform } from './freeform'
+import { metroArea } from './metro'
+import { coord, type Room, whole } from './path'
+import { P, type Props } from './props'
 
 /** MSOSPT shape type → DrawingML preset geometry */
 const PRESETS: Record<number, string> = {
@@ -228,7 +231,7 @@ export function adjustments(spt: number, props: Props, w: number, h: number): st
   if ((spt === 2 || spt === 5) && props.get(P.adjustValue) === undefined) return ''
   const values = guides({ v: (i, def) => (props.get(P.adjustValue + i) ?? def) | 0, w: Math.max(1, w), h: Math.max(1, h) })
   const names = NAMED.get(spt) ?? (values.length === 1 ? ['adj'] : values.map((_, i) => `adj${i + 1}`))
-  return values.map((v, i) => `<a:gd name="${names[i]}" fmla="val ${Number.isFinite(v) ? Math.round(Math.max(-2147483647, Math.min(2147483647, v))) : 0}"/>`).join('')
+  return values.map((v, i) => `<a:gd name="${names[i]}" fmla="val ${Number.isFinite(v) ? coord(v) : 0}"/>`).join('')
 }
 
 /*
@@ -261,12 +264,13 @@ const OUTLINES: Record<number, (v: (i: number, def: number) => number) => string
   },
   // the circular arrow: two angles and the inner radius, where the preset takes a width and a head of its own
   99: (v) => circularArrow(v),
+  100: (v) => circularArrow(v),
   // the three-way arrow's cross bar is in the middle of the frame, the preset's at its foot
   182: (v) => {
     const [head, shaft, ratio] = [v(0, 6500), v(1, 8600), v(2, 6200)]
     const [a, b] = [Math.max(0, Math.min(10800, head)), Math.max(0, Math.min(10800, shaft))]
     const tip = ((21600 - a) * Math.max(0, Math.min(21600, ratio))) / 21600
-    const [c, d, t, u] = [21600 - a, 21600 - b, Math.round(tip), 21600 - Math.round(tip)]
+    const [c, d, t, u] = [21600 - a, 21600 - b, whole(tip), 21600 - whole(tip)]
     const points = [[c, t], [d, t], [d, b], [u, b], [u, a], [21600, 10800], [u, c], [u, d], [t, d], [t, c], [0, 10800], [t, a], [t, b], [b, b], [b, t], [a, t]]
     return `${move(10800, 0)}${points.map(([x, y]) => line(x, y)).join('')}<a:close/>`
   },
@@ -321,6 +325,7 @@ const TEXT_AREAS: Record<number, (v: (i: number, def: number) => number) => numb
   },
   // the square inside the circle
   99: () => [3163, 3163, 18437, 18437],
+  100: () => [3163, 3163, 18437, 18437],
   23: () => [3163, 3163, 18437, 18437],
   // the bar between the side arrows
   182: (v) => {
@@ -335,11 +340,11 @@ const TEXT_AREAS: Record<number, (v: (i: number, def: number) => number) => numb
   90: (v) => [0, v(0, 9340) + 2 * (21600 - v(1, 18500)), v(1, 18500), 21600],
 }
 const polygon = (points: [number, number][]) => `${move(...points[0])}${points.slice(1).map(([x, y]) => line(x, y)).join('')}<a:close/>`
-const pt = (x: number, y: number) => `<a:pt x="${Math.round(x)}" y="${Math.round(y)}"/>`
+const pt = (x: number, y: number) => `<a:pt x="${whole(x)}" y="${whole(y)}"/>`
 const move = (x: number, y: number) => `<a:moveTo>${pt(x, y)}</a:moveTo>`
 const line = (x: number, y: number) => `<a:lnTo>${pt(x, y)}</a:lnTo>`
 /** an arc of a circle from the current point, angles in degrees, clockwise */
-const arcTo = (r: number, from: number, sweep: number) => `<a:arcTo wR="${r}" hR="${r}" stAng="${Math.round(from * 60000)}" swAng="${Math.round(sweep * 60000)}"/>`
+const arcTo = (r: number, from: number, sweep: number) => `<a:arcTo wR="${r}" hR="${r}" stAng="${whole(from * 60000)}" swAng="${whole(sweep * 60000)}"/>`
 
 function circularArrow(v: (i: number, def: number) => number): string {
   const from = (v(0, 180 * 65536) / 65536) % 360
@@ -376,106 +381,44 @@ export function arcPath(props: Props, filled: boolean): string {
   for (let k = Math.ceil(st / 90) * 90; k < st + sweep; k += 90) pts.push(at(k))
   const minX = Math.min(...pts.map((p) => p[0]))
   const minY = Math.min(...pts.map((p) => p[1]))
-  const w = Math.max(1, Math.round(Math.max(...pts.map((p) => p[0])) - minX))
-  const h = Math.max(1, Math.round(Math.max(...pts.map((p) => p[1])) - minY))
-  const pt = (p: [number, number]) => `<a:pt x="${Math.round(p[0] - minX)}" y="${Math.round(p[1] - minY)}"/>`
-  const arc = `<a:moveTo>${pt(pts[0])}</a:moveTo><a:arcTo wR="${R}" hR="${R}" stAng="${Math.round(st * 60000)}" swAng="${Math.round(sweep * 60000)}"/>`
+  const w = Math.max(1, whole(Math.max(...pts.map((p) => p[0])) - minX))
+  const h = Math.max(1, whole(Math.max(...pts.map((p) => p[1])) - minY))
+  const pt = (p: [number, number]) => `<a:pt x="${whole(p[0] - minX)}" y="${whole(p[1] - minY)}"/>`
+  const arc = `<a:moveTo>${pt(pts[0])}</a:moveTo><a:arcTo wR="${R}" hR="${R}" stAng="${whole(st * 60000)}" swAng="${whole(sweep * 60000)}"/>`
   const line = `<a:path w="${w}" h="${h}" fill="none">${arc}</a:path>`
   const pie = filled ? `<a:path w="${w}" h="${h}" stroke="0">${arc}<a:lnTo>${pt([0, 0])}</a:lnTo><a:close/></a:path>` : ''
   return custGeom(pie + line)
 }
 
-/** a freeform: vertices and segments (in the geometry's coordinate space) → custGeom path commands */
-export function freeformPath(props: Props): { d: string; w: number; h: number; closed: boolean } | undefined {
-  const verts = msoArray(props.complex(P.pVertices)).map((e) => (e.length >= 8 ? [i32(e, 0), i32(e, 4)] : [i16(e, 0), i16(e, 2)]))
-  if (!verts.length) return undefined
-  const left = props.int(P.geoLeft, 0)
-  const top = props.int(P.geoTop, 0)
-  const w = Math.max(1, props.int(P.geoRight, 21600) - left)
-  const h = Math.max(1, props.int(P.geoBottom, 21600) - top)
-  const pt = (k: number) => {
-    const v = verts[Math.min(k, verts.length - 1)]
-    return `<a:pt x="${clampCoord(v[0] - left)}" y="${clampCoord(v[1] - top)}"/>`
-  }
-  let segs = msoArray(props.complex(P.pSegmentInfo)).map((e) => e[0] | (e[1] << 8))
-  // With no segments the points are joined by straight lines, closed where the last is the first again; curves, and a
-  // closing that is not in the points, are what `shapePath` says (0 to 3: lines, closed, curves, closed curves; closed
-  // lines where it is not said, [MS-ODRAW] 2.3.6.5)
-  if (!segs.length) {
-    const path = props.int(P.shapePath, 1)
-    const [a, b] = [verts[0], verts[verts.length - 1]]
-    const curved = path === 2 || path === 3
-    const shut = path === 1 || path === 3 || (verts.length > 2 && a[0] === b[0] && a[1] === b[1])
-    segs = [0x4000, ...(curved ? [0x2000 | Math.min(0x1fff, verts.length - 1)] : new Array<number>(verts.length - 1).fill(1)), ...(shut ? [0x6000] : []), 0x8000]
-  }
-  let d = ''
-  let k = 0
-  let closed = false
-  for (const s of segs) {
-    if (k >= verts.length && (s >> 13) !== 3 && (s >> 13) !== 4) break
-    const type = s >> 13
-    const count = s & 0x1fff
-    switch (type) {
-      case 0: // lineTo
-        for (let i = 0; i < Math.max(1, count) && k < verts.length; i++) d += `<a:lnTo>${pt(k++)}</a:lnTo>`
-        break
-      case 1: // curveTo
-        for (let i = 0; i < Math.max(1, count) && k + 2 < verts.length; i++) {
-          d += `<a:cubicBezTo>${pt(k)}${pt(k + 1)}${pt(k + 2)}</a:cubicBezTo>`
-          k += 3
-        }
-        break
-      case 2: // moveTo
-        d += `<a:moveTo>${pt(k++)}</a:moveTo>`
-        break
-      case 3: // close
-        d += '<a:close/>'
-        closed = true
-        break
-      case 4: // end
-        break
-      case 5: {
-        // escapes: some consume vertices
-        const esc = (s >> 8) & 0x1f
-        const n = s & 0xff
-        if (esc === 0x09) {
-          // quadratic Bézier
-          for (let i = 0; i < Math.max(1, n / 2) && k + 1 < verts.length; i++) {
-            d += `<a:quadBezTo>${pt(k)}${pt(k + 1)}</a:quadBezTo>`
-            k += 2
-          }
-        } else k += n
-        break
-      }
-    }
-  }
-  if (!d.startsWith('<a:moveTo>')) d = `<a:moveTo>${pt(0)}</a:moveTo>` + d
-  return { d, w, h, closed }
-}
-
-const clampCoord = (v: number) => Math.max(-27273042, Math.min(27273042, Math.round(v)))
-const i16 = (b: Uint8Array, k: number) => ((b[k] | (b[k + 1] << 8)) << 16) >> 16
-const i32 = (b: Uint8Array, k: number) => b[k] | (b[k + 1] << 8) | (b[k + 2] << 16) | (b[k + 3] << 24)
-
 /** `area`: the text rectangle in the 21600 × 21600 space; without one, or with one that is empty, the whole frame */
 function custGeom(paths: string, area?: number[]): string {
-  const [l, t, r, b] = (area ?? []).map((n) => Math.round(Math.max(0, Math.min(21600, n))))
-  const own = l < r && t < b
+  const [l, t, r, b] = (area ?? []).map((n) => whole(Math.max(0, Math.min(21600, n))))
+  const own = l < r && t < b && (l > 0 || t > 0 || r < 21600 || b < 21600)
   // (the numbers of a:rect are lengths of the shape: guides give them as parts of its width and height)
   const gd = own ? ([['il', 'w', l], ['it', 'h', t], ['ir', 'w', r], ['ib', 'h', b]] as const).map(([name, of, n]) => `<a:gd name="${name}" fmla="*/ ${of} ${n} 21600"/>`).join('') : ''
   const rect = own ? 'l="il" t="it" r="ir" b="ib"' : 'l="l" t="t" r="r" b="b"'
   return `<a:custGeom><a:avLst/><a:gdLst>${gd}</a:gdLst><a:ahLst/><a:cxnLst/><a:rect ${rect}/><a:pathLst>${paths}</a:pathLst></a:custGeom>`
 }
 
-/** the geometry of a shape of the frame `w` × `h`: an arc, a freeform, or a preset with its adjust values */
-export function geomXml(spt: number, props: Props, w: number, h: number, filled: boolean): string {
+/**
+ * Shape types that are drawn as the vertices they come with, if any: no type, the two that later programs give a shape
+ * the format has no type for (a circular arrow without vertices), and those after the last type there is.
+ */
+const drawnByPath = (spt: number) => spt === 0 || spt === 99 || spt === 100 || spt > 202
+
+/** the geometry of a shape of the frame `w` × `h`: its own path (`room`: what is left for these), an arc, or a preset with its adjust values */
+export function geomXml(spt: number, props: Props, w: number, h: number, filled: boolean, room?: Room): string {
   if (spt === 19) return arcPath(props, filled)
+  if (drawnByPath(spt) && props.get(P.pVertices) !== undefined) {
+    const free = freeform(props, room)
+    // (the text stands where that of the preset does that the shape names, else where its path or its type says)
+    if (free) return custGeom(free.paths, metroArea(props, w, h) ?? free.area ?? TEXT_AREAS[spt]?.(() => 0))
+    spt = 1
+  }
   const outline = OUTLINES[spt] ?? (Math.abs(w - h) > 0.02 * Math.min(w, h) ? STRETCHED[spt] : undefined)
   if (outline) {
     const v = (i: number, def: number) => (props.get(P.adjustValue + i) ?? def) | 0
     return custGeom(`<a:path w="21600" h="21600">${outline(v)}</a:path>`, TEXT_AREAS[spt]?.(v))
   }
-  const free = spt === 0 ? freeformPath(props) : undefined
-  if (free) return custGeom(`<a:path w="${free.w}" h="${free.h}">${free.d}</a:path>`)
   return `<a:prstGeom prst="${presetOf(spt)}"><a:avLst>${adjustments(spt, props, w, h)}</a:avLst></a:prstGeom>`
 }

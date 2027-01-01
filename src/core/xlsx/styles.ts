@@ -117,6 +117,12 @@ export function borderCss(b: XEl, col: ColorOf): CellCss {
   return css
 }
 
+/** the color of a text whose font names none */
+export const AUTOMATIC = '#000000'
+
+/** whether a format gives its text a color: a link in one that does not is blue */
+export const ownColor = (css: CellCss): boolean => css.color !== undefined && !(css.autoColor && css.color === AUTOMATIC)
+
 export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes?: ReadonlySet<number>): SheetStyles {
   const indexed = customIndexed(root)
   const col = (el: XEl | undefined) => sheetColor(el, theme, indexed)
@@ -144,7 +150,7 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes
   const baseFont: CellCss = {
     fontFamily: cssFont(f0.name ?? 'Calibri')!,
     fontSize: `${f0.sz ?? 11}pt`,
-    color: f0.color ?? '#000000',
+    color: f0.color ?? AUTOMATIC,
   }
 
   const xfs: XfInfo[] = kids(kid(root, 'cellXfs'), 'xf').map((xf) => {
@@ -159,6 +165,9 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes
       if (font.u === 'double' || font.u === 'doubleAccounting') css.textDecorationStyle = 'double'
       if (font.sz && font.sz !== f0.sz) css.fontSize = `${font.sz}pt`
       if (font.color && font.color !== f0.color) css.color = font.color
+      // (a font without a color has the automatic one, also where the first font, the sheet's, has another: marked, for
+      // it is no color of its own, see `ownColor`)
+      else if (!font.color && f0.color && f0.color !== AUTOMATIC) Object.assign(css, { color: AUTOMATIC, autoColor: 1 })
       if (font.name && font.name !== f0.name) css.fontFamily = cssFont(font.name)!
     }
     const fill = fills[num(xf.a.fillId, 0)!]

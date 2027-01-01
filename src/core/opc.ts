@@ -355,6 +355,18 @@ export class OpcPackage {
     return this.changes.get(normalize(path))?.data
   }
 
+  /** whether a part says what the file says: it was not set, or to that again (a change taken back) */
+  async asRead(path: string): Promise<boolean> {
+    if (this.changed(path) === undefined) return true
+    return this.has(path) && this.zip.has(path) && (await this.text(path)) === plainXml(await this.zip.text(path))
+  }
+
+  /** whether the file has the relationship `id` of `part` (not one made since, as that to a table cut from another sheet) */
+  async hadRel(part: string, id: string): Promise<boolean> {
+    const path = relsPathFor(normalize(part))
+    return this.zip.has(path) && (await this.zip.text(path)).includes(`"${id}"`)
+  }
+
   private writes = new Map<string, number>()
 
   /**

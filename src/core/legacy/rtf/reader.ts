@@ -5,15 +5,17 @@
 import type { DocProps } from '../props'
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
+import { outlineRoom } from '../art/path'
 import { charsetCp, CP_SYMBOL, fontOfSet, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
+import { complexCp } from './lang'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
-import { Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
+import { directed, Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
 import { Media, type Image, type Pict } from './pictures'
 import { pPrDiff, rPrDiff, type Border, type Chp, type Font, type Pap, type Pn, type Side, type Tables } from './props'
 import { RtfStyles, type StyleDef } from './styles'
-import { noteProps, SECTION_FLOW, type CommentOut } from '../word'
+import { noteProps, RowMarks, SECTION_FLOW, type CommentOut } from '../word'
 import { newCell, newRow, TableLevel, tableXml, type CellDef, type RowDef } from './tables'
 import { D_COLOR, D_FONT, D_PICT, D_SHEET, D_STORY, D_STYLE, D_TEXT, D_UPR, RunBuf, runXml, TextAcc } from './text'
 import { WORDS } from './words'
@@ -70,6 +72,8 @@ export class RtfReader {
   readonly styles: RtfStyles
   readonly num: Numbering
   readonly media = new Media()
+  /** what is left for the outlines of its shapes */
+  readonly outlines = outlineRoom()
   ansi = 1252
   readonly docPart = new Part('word/document.xml')
   readonly notePart = new Part('word/footnotes.xml')
@@ -160,6 +164,8 @@ export class RtfReader {
   /** text watermarks written, and the parts that have their shape type */
   watermarks = 0
   readonly typedParts = new Set<object>()
+  /** a drawing was left out, and nothing stands in its place */
+  lostShapes = false
   sn?: string
   sv?: string
   /** the last \shppict gave a picture: its \nonshppict is skipped */
@@ -262,7 +268,7 @@ export class RtfReader {
       return
     }
     const s: State = {
-      dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, story: p.story,
+      dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, rtl: p.rtl, cs1: p.cs1, story: p.story,
       link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, picProps: p.picProps, shppict: p.shppict, nest: p.nest,
     }
     this.stack.push(s)
@@ -460,6 +466,12 @@ export class RtfReader {
       cp = font ? (font.cpg ?? charsetCp(font.charset, this.ansi)) : this.ansi
       this.cpCache.set(f, cp)
     }
+    // Complex script text in a font of the Western character set, or of none (Arial in a file of Word): the bytes are of
+    // the code page of its language. Other text goes by the font alone.
+    if ((s.rtl || s.cs1) && s.ch.lang) {
+      const font = this.tables.fonts.get(f)
+      if (!font?.cpg && !((font?.charset ?? 0) > 1)) return complexCp(s.ch.lang) ?? cp
+    }
     return cp
   }
 
@@ -586,6 +598,7 @@ export class RtfReader {
     s.dest = D_STYLE
     s.ch = {}
     s.chOwn = true
+    s.rtl = s.cs1 = false
     s.pp = {}
     s.ppOwn = true
     s.acc = new TextAcc()
@@ -594,7 +607,7 @@ export class RtfReader {
     s.onEnd = (x) => {
       if (this.style !== def) return
       this.style = undefined
-      def.ch = x.ch
+      def.ch = directed(x)
       def.pp = x.pp
       def.name = x.acc!.text().split(';')[0].trim()
       this.styles.add(def)
@@ -605,7 +618,7 @@ export class RtfReader {
 
   /** run properties of text in state `s` */
   rPrOf(s: State): string {
-    const ch = s.ch
+    const ch = directed(s)
     if (ch === this.lastCh && s.pp.s === this.lastS) return this.lastRPr
     const key = `${s.pp.s ?? ''}|${propKey(ch)}`
     let r = this.rPrCache.get(key)
@@ -685,7 +698,7 @@ export class RtfReader {
     const [own, around] = rev.split('\n')
     const del = own.startsWith('d')
     // (the text of a text box keeps its own marks)
-    if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<w:t(?=[ >])/g, '<w:delText').replace(/<\/w:t>/g, '</w:delText>')
+    if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<(\/?)w:t(?=[ >])/g, '<$1w:delText').replace(/<(\/?)w:instrText\b/g, '<$1w:delInstrText')
     const wrap = (tag: string, r: string, inner: string) => `<w:${tag} w:id="${this.annId++}"${r.slice(1)}>${inner}</w:${tag}>`
     const out = wrap(del ? 'del' : 'ins', own, xml)
     return around ? wrap('ins', around, out) : out
@@ -817,7 +830,7 @@ export class RtfReader {
     if (story.items.length || !last?.startsWith('<w:p>')) this.endPara(story, st.pp, st.ch, depth)
     const lvl = story.tbl[depth - 1]
     lvl.cells.push(lvl.cur.join(''))
-    lvl.marked = { ins: lvl.marked.ins && !!st.ch.ins, del: lvl.marked.del && !!st.ch.del }
+    lvl.marked.cell(st.ch)
     lvl.cur = []
     lvl.loose = undefined
   }
@@ -842,11 +855,10 @@ export class RtfReader {
     }
     lvl.loose = undefined
     lvl.def = def
-    // (rejecting a row's mark takes all of it away: the row is a tracked one only where each of its cells says so too)
-    const marks = this.revMarks({ ...st.ch, ins: st.ch.ins && lvl.marked.ins, del: st.ch.del && lvl.marked.del })
+    const marks = this.revMarks({ ...st.ch, ins: st.ch.ins && lvl.marked.whole('ins'), del: st.ch.del && lvl.marked.whole('del') })
     if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells, marks })
     lvl.cells = []
-    lvl.marked = { ins: true, del: true }
+    lvl.marked = new RowMarks()
   }
 
   /** the end of a story: its last paragraph and tables; the XML of its blocks */
@@ -936,6 +948,7 @@ export class RtfReader {
     if (s.titlePg) x += '<w:titlePg/>'
     const flow = SECTION_FLOW[s.textFlow ?? 0]
     if (flow) x += `<w:textDirection w:val="${flow}"/>`
+    if (s.rtl) x += '<w:bidi/>'
     return x + '</w:sectPr>'
   }
 

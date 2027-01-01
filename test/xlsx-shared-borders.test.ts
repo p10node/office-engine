@@ -162,6 +162,7 @@ describe('the edge two cells share', () => {
       const e = getEntry(d, r, c)
       return lineOf(book.styles.xfs[e ? e[2] : defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)]?.css, side)
     }
+    const held = (r: number, c: number) => !!getEntry(d, r, c)
     const out: Record<string, string> = {}
     for (let r = 0; r <= N; r++)
       for (let c = 0; c <= N; c++) {
@@ -169,7 +170,7 @@ describe('the edge two cells share', () => {
         for (const [k, pr, pc, before, after] of [['h', r - 1, c, SIDES[1], SIDES[0]], ['v', r, c - 1, SIDES[3], SIDES[2]]] as const) {
           if (pr < 0 || pc < 0 || (k === 'h' ? c : r) === N || (m && merged(pr, pc) === m)) continue
           const [i, j] = k === 'h' ? [pr, r] : [pc, c]
-          const b = edgeBorder(facingBorder(pr, pc, before, j, merged(pr, pc), own), facingBorder(r, c, after, i, m, own))
+          const b = edgeBorder(facingBorder(pr, pc, before, j, merged(pr, pc), own, held), facingBorder(r, c, after, i, m, own, held))
           if (b) out[`${r},${c},${k}`] = `${b.w} ${b.style} ${b.color.toLowerCase()}`
         }
       }

@@ -59,6 +59,15 @@ export const CHUNK_LIMITS = {
   bytes: 128 * MIB,
 }
 
+/** What is read of the shapes a .ppt holds a second time, each as a small package (an object, so that the tests can lower it). */
+export const SHAPE_LIMITS = {
+  /** bytes of all of them, unpacked: their XML (a shape has a few thousand), and their pictures; the shapes past it stay the pictures the file has for them */
+  xml: 16 * MIB,
+  pictures: 128 * MIB,
+  /** bytes of one shape that is read for its preset alone: its geometry stands near the beginning */
+  head: 16 * 1024,
+}
+
 /** What is read of the calendar files of a mail message into its header (the files themselves are saved whole). */
 export const CALENDAR_LIMITS = {
   /** bytes of a calendar that is read */

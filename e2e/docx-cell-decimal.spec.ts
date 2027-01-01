@@ -85,3 +85,31 @@ test('the cells of a table inside a text box too, one floating and one in the li
     expect(v.errors).toEqual([])
   }
 })
+
+test('a key in one cell sets no number of another cell anew (#1628)', async () => {
+  const v = await open(cells(p('1234.50'), p('98.75'), p('7.125'), p('5.5\n10.25'), p('3.5\n4.25', `${DEC}<w:jc w:val="both"/>`), p('6.5', `${DEC}<w:jc w:val="both"/>`)))
+  const rest = ['7.125 65', '5.5 65', '10.25 65', '3.5 65', '4.25 65', '6.5 65']
+  await settled(v, ['1234.50 65', '98.75 65', ...rest])
+  await v.page.evaluate(() => {
+    const own = [...document.querySelectorAll('.de-page .de-p')].find((p) => p.textContent === '98.75')!
+    const moved = ((window as any).__moved = [] as string[])
+    new MutationObserver((all) => {
+      for (const m of all) if ((m.target as Element).matches('[data-dec] [data-o]') && !own.contains(m.target)) moved.push(m.target.textContent!)
+    }).observe(document.querySelector('.de-page')!, { subtree: true, attributes: true, attributeFilter: ['style', 'data-decimal'] })
+  })
+  await v.selectText('98.75', 'start')
+  await v.page.keyboard.type('123')
+  await v.page.waitForFunction(() => document.querySelector('.de-page')!.textContent!.includes('12398.75'))
+  await settled(v, ['1234.50 65', '12398.75 65', ...rest])
+  // text that needs the room of its margin takes it back and stays on its line
+  await v.selectText('12398.75', 'end')
+  await v.page.keyboard.type('123456789012345678990123')
+  await v.page.waitForFunction(() => document.querySelector('.de-page')!.textContent!.includes('90123'))
+  await v.page.waitForFunction(() => {
+    const p = [...document.querySelectorAll<HTMLElement>('.de-page .de-p')].find((x) => x.textContent!.includes('90123'))!
+    const [box, text] = [p.getBoundingClientRect(), p.querySelector('[data-o]')!.getClientRects()]
+    return text.length === 1 && Math.abs(text[0].right - box.right) < 1.5
+  })
+  expect(await v.page.evaluate(() => (window as any).__moved)).toEqual([])
+  expect(v.errors).toEqual([])
+})

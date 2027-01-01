@@ -11,6 +11,7 @@ import {
   FormulaError,
   isVolatile,
   movedBy,
+  readsOn,
   readsSheetOrder,
   namesIn,
   parseFormula,
@@ -48,6 +49,7 @@ type Span = { sheet: number; r0: number; r1: number }
 const SUBTOTAL = /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i
 const AGGREGATE = /(?:^|[^A-Za-z0-9_.])_xlfn\.AGGREGATE\s*\(/i
 
+const meets = (a: Merge, b: Merge) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -440,10 +442,14 @@ export class Calc {
    * just read): they are computed again at the next change, which finds those cells again.
    */
   private respill = true
+  /** the merged cells of each sheet as they were when its formulas were computed last (each change of them makes a new list) */
+  private mergedThen = new WeakMap<SheetData, Merge[]>()
   /** cells a spill filled or emptied: what reads them is computed (again) after the formulas of the pass */
   private spilt: { sheet: number; key: number }[] = []
   /** the defined names, parsed (null: text that is not a formula) */
   private nameAsts = new Map<string, Ast | null>()
+  /** the names local to a sheet there are or were since the file was opened, each with its sheet (see `lost`) */
+  private known = new Set<string>()
   /** those of them with relative parts, which move with the cell that uses the name */
   private relative = new Set<Ast>()
 
@@ -473,7 +479,25 @@ export class Calc {
   namesChanged() {
     this.nameAsts.clear()
     this.relative.clear()
+    for (const [name, list] of this.wb.names) for (const d of list) if (d.local !== undefined) this.known.add(`${name} ${this.wb.sheets[d.local]?.name}`)
     if (this.indexed) this.invalidate()
+  }
+
+  /**
+   * Whether the formula of a cell reads a name that was there and is not any more (one of a query's cells, cut to
+   * another sheet): the value it has was computed here, and is none the file gave.
+   */
+  private lost(sheet: number, key: number): boolean {
+    const a = this.ast(sheet, key)
+    return !!a && namesIn(a).some((n) => {
+      if (n.call || n.name.includes('[')) return false
+      const on = n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet
+      const of = this.wb.sheets[on]?.name
+      const name = n.name.toLowerCase()
+      // (a name of another workbook is none of these; one that is there and says nothing that reads is there)
+      if (of === undefined || this.wb.names.get(name)?.some((d) => d.local === undefined || d.local === on)) return false
+      return this.known.has(`${name} ${of}`)
+    })
   }
 
   /**
@@ -594,10 +618,15 @@ export class Calc {
    * Every cell and range the formula at (sheet, key) reads: those it names, and those the defined names, tables and
    * structured references it uses stand for. `volatile` is set when one of them is computed at every change.
    */
-  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; ordered: boolean } = { refs: [], volatile: false, ordered: false }, depth = 0) {
+  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; ordered: boolean } = { refs: [], volatile: false, ordered: false }, depth = 0, past = true) {
     if (isVolatile(a)) acc.volatile = true
     if (readsSheetOrder(a)) acc.ordered = true
     for (const ref of references(a)) acc.refs.push(ref)
+    // (`past`: with the cells read past a range of results; not where only the size of what is named is asked for)
+    for (const call of past ? readsOn(a) : []) {
+      const more = this.readOn(call, sheet, key, depth)
+      if (more) acc.refs.push(more)
+    }
     if (depth > 8 || (!this.wb.names.size && !this.wb.tables.length)) return acc
     const r = Math.floor(key / MAX_COL)
     const c = key % MAX_COL
@@ -611,13 +640,31 @@ export class Calc {
       }
       if (ofAnotherBook(n.sheet)) continue
       const def = this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet, key)
-      if (def) this.refs(def, sheet, key, acc, depth + 1)
+      if (def) this.refs(def, sheet, key, acc, depth + 1, past)
       else if (!n.call) {
         const tb = this.table(n.name, sheet, r, c)
         if (tb) acc.refs.push({ sheet: tb.sheet, r0: tb.r0 + tb.headers, c0: tb.c0, r1: Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), c1: tb.c1 })
       }
     }
     return acc
+  }
+
+  /** the cells a function reads whose range of results is shorter than the one it searches (see `readsOn`); none: it is not */
+  private readOn({ name, searched, results }: ReturnType<typeof readsOn>[number], sheet: number, key: number, depth: number): RangeRef | undefined {
+    if (depth > 8) return undefined
+    const span = (x: Ast) => this.refs(x, sheet, key, undefined, depth + 1, false).refs.map((r) => ('r' in r ? { sheet: r.sheet, r0: r.r, c0: r.c, r1: r.r, c1: r.c } : r))
+    const to = span(results)
+    if (to.length !== 1) return undefined
+    const [{ r0, c0, r1, c1 }] = to
+    // (a list made of a range, 1/(A1:A9="x"), is as long as that)
+    let [h, w] = searched.type === 'array' ? [searched.rows.length, searched.rows[0].length] : [1, 1]
+    for (const r of span(searched)) [h, w] = [Math.max(h, r.r1 - r.r0 + 1), Math.max(w, r.c1 - r.c0 + 1)]
+    if (name === 'LOOKUP') {
+      const down = r1 > r0 || (c1 === c0 && h > 1)
+      ;[h, w] = down ? [h * w, 1] : [1, h * w]
+    }
+    if (h <= r1 - r0 + 1 && w <= c1 - c0 + 1) return undefined
+    return { sheet: to[0].sheet, r0, c0, r1: Math.min(MAX_ROWS - 1, Math.max(r1, r0 + h - 1)), c1: Math.min(MAX_COL - 1, Math.max(c1, c0 + w - 1)) }
   }
 
   /** the sheets a reference is on: its own, or each of a 3-D reference `First:Last` */
@@ -914,8 +961,43 @@ export class Calc {
     return out.sort(inOrder)
   }
 
-  /** whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or is merged */
+  /** whether cells of a sheet with dynamic array formulas were merged or unmerged since the last pass: one is needed */
+  get remerged(): boolean {
+    for (const d of this.wb.sheetsData.values()) if (d.dynamic.size && this.mergedThen.get(d) !== d.merges) return true
+    return false
+  }
+
+  /**
+   * The dynamic array formulas that fill, or wait for, cells merged or unmerged since they were computed: a merge is in
+   * the way of a spill as a value is, but no cell of it need change. Asked of the lists themselves, at each pass, so that
+   * it holds for whatever changes them: a merge, its Undo, a paste, an operation of somebody else.
+   */
+  private remergedOver(): { sheet: number; key: number }[] {
+    const out: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.wb.sheetsData) {
+      const was = this.mergedThen.get(d) ?? []
+      if (was === d.merges) continue
+      this.mergedThen.set(d, d.merges)
+      if (!d.dynamic.size) continue
+      const id = (m: Merge) => `${m.r0}:${m.c0}:${m.r1}:${m.c1}`
+      const [had, have] = [new Set(was.map(id)), new Set(d.merges.map(id))]
+      const areas = [...was.filter((m) => !have.has(id(m))), ...d.merges.filter((m) => !had.has(id(m)))]
+      if (!areas.length) continue
+      for (const key of d.dynamic) {
+        const g = d.arrays.get(key) ?? this.blockedAt.get(sheet)?.get(key)
+        if (g && areas.some((m) => m.r1 >= g.r0 && m.r0 <= g.r1 && m.c1 >= g.c0 && m.c0 <= g.c1)) out.push({ sheet, key })
+      }
+    }
+    return out
+  }
+
+  /**
+   * Whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or
+   * is merged, or is a table's (no spill fits in a table, not even from its own cell over empty ones: Excel shows
+   * #SPILL! too, and takes a file where one did for damaged).
+   */
   private obstructed(sheet: number, d: SheetData, id: Id, key: number, want: Merge, prev: Merge | undefined): boolean {
+    if (this.inTable(sheet, want)) return true
     for (const m of d.merges) if (m.r1 >= want.r0 && m.r0 <= want.r1 && m.c1 >= want.c0 && m.c0 <= want.c1) return true
     const others = this.filledBy.size > 0
     for (let r = want.r0; r <= want.r1; r++) {
@@ -946,6 +1028,13 @@ export class Calc {
       }
     }
     return false
+  }
+
+  /** whether a table has cells of `area` */
+  private inTable(sheet: number, area: Merge): boolean {
+    if (!this.wb.tables.length) return false
+    const on = this.wb.sheets[sheet]?.name
+    return this.wb.tables.some((t) => t.sheet === on && meets(t, area))
   }
 
   /**
@@ -1832,7 +1921,7 @@ export class Calc {
       return
     }
     // nothing in the formula caught the error of what it could not have: the value there is says more
-    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
+    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key) && !this.lost(sheet, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
     // engine computed in its place (#NAME?) would be saved over it, and read by what does not compute for itself.
     if (v === undefined) {
@@ -3039,7 +3128,7 @@ export class Calc {
     this.index()
     // the cells a formula gave back when it stopped being a dynamic array changed too
     const emptied = this.spilt.splice(0)
-    const again = this.disturbed(changed, formulas)
+    const again = [...this.disturbed(changed, formulas), ...this.remergedOver()]
     if (this.respill) {
       this.respill = false
       for (const [sheet, d] of this.wb.sheetsData) {
@@ -3047,8 +3136,11 @@ export class Calc {
           if (this.blockedAt.get(sheet)?.has(key)) continue
           const row = d.rows[Math.floor(key / MAX_COL)]
           const i = row ? colAt(row, key % MAX_COL) : 0
+          // (one a version before let spill in a table)
+          const area = d.arrays.get(key)
+          if (area && this.inTable(sheet, area)) again.push({ sheet, key })
           // (#SPILL!, or a lone 0: what a circle through its spill leaves)
-          if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
+          else if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
         }
       }
     }

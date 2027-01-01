@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
-import { CSV_REV, DIAGRAM_REV, MARKDOWN_HTML_REV, MARKDOWN_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
+import { CSV_REV, DIAGRAM_REV, DRAWN_REV, HTML_REV, MARKDOWN_HTML_REV, MARKDOWN_ITEM_REV, MARKDOWN_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import { MemoryTransport } from '../src/collab/transport'
 import { docxHost } from '../src/collab/docx-host'
@@ -153,8 +153,9 @@ describe('the revision of a room', () => {
   })
 })
 
+const EARLIER = 'This shared document holds changes made with an older version of the editor, which cannot be applied to this file as it is read now: save it with the older version and share the saved file'
+
 describe('a Markdown room stored before the file was read as CommonMark', () => {
-  const EARLIER = 'This shared document holds changes made with an older version of the editor, which cannot be applied to this file as it is read now: save it with the older version and share the saved file'
   const MD = new TextEncoder().encode('- a\n  - b\n\nText\n')
   /** what the old editor left: a batch of revision 1 (that of v0.23.1) */
   const old = [{ t: 'del', pid: 2 }]
@@ -230,11 +231,51 @@ test('a Markdown file with HTML in it, and no other, says that it is read anew',
 
 describe('the documents a diagram is drawn into', () => {
   test('a client of a Markdown or diagram file needs the revision that draws them as now', () => {
-    for (const imported of ['mermaid', 'plantuml', 'graphviz']) expect([imported, needsRev({ imported, kind: 'docx' })]).toEqual([imported, DIAGRAM_REV])
+    for (const imported of ['mermaid', 'plantuml']) expect([imported, needsRev({ imported, kind: 'docx' })]).toEqual([imported, DRAWN_REV])
+    for (const imported of ['markdown', 'html']) expect([imported, needsRev({ imported, kind: 'docx', readHtml: true, umlBlocks: true })]).toEqual([imported, DRAWN_REV])
+    expect(needsRev({ imported: 'graphviz', kind: 'docx' })).toBe(DIAGRAM_REV)
+    expect(needsRev({ imported: 'html', kind: 'docx' })).toBe(HTML_REV)
     expect(needsRev({ imported: 'markdown', kind: 'docx' })).toBe(MARKDOWN_REV)
     expect(needsRev({ imported: 'markdown', kind: 'docx', readHtml: true })).toBe(MARKDOWN_HTML_REV)
     expect([DIAGRAM_REV, MARKDOWN_REV, OPS_REV].every((r) => r >= 77)).toBe(true)
   })
+
+  const FILES: [name: string, text: string, needs: number][] = [
+    ['a.puml', '@startuml\ncreate Ann\n@enduml\n', DRAWN_REV],
+    ['a.mmd', 'sequenceDiagram\ndestroy Ann\n', DRAWN_REV],
+    ['a.dot', 'digraph { a -> b }\n', DIAGRAM_REV],
+    ['a.md', 'a\n\n```mermaid\nsequenceDiagram\ndestroy Ann\n```\n\nb\n', DRAWN_REV],
+    ['a.md', '- a\n\n  ~~~~ PUML title\n  create Ann\n  ~~~~\n', DRAWN_REV],
+    ['a.md', 'a\n\n```mmd\nsequenceDiagram\ndestroy Ann\n```\n', DRAWN_REV],
+    ['a.md', 'a\n\n~~~uml\ncreate Ann\n~~~\n', DRAWN_REV],
+    ['a.md', 'a\n\n<div class="mermaid">\nsequenceDiagram\ndestroy Ann\n</div>\n', DRAWN_REV],
+    ['a.md', 'a plantuml text\n\n```dot\ndigraph { mermaid }\n```\n', MARKDOWN_REV],
+    ['a.md', 'a <b>b</b>\n', MARKDOWN_HTML_REV],
+    ['a.md', '- a\n- ## b\n', MARKDOWN_ITEM_REV],
+    ['a.md', '> 1. a\n>    ===\n', MARKDOWN_ITEM_REV],
+    ['a.md', '- a\n\n  ## b\n\n## c\n', MARKDOWN_REV],
+    ['a.html', '<p>a</p><pre class="mermaid">sequenceDiagram\ndestroy Ann</pre><p>b</p>', DRAWN_REV],
+    ['a.html', "<p>a</p><pre><code class='x language-plantuml'>@startuml\ncreate Ann\n@enduml</code></pre><p>b</p>", DRAWN_REV],
+    ['a.html', '<p>a</p><pre><code class=lang-uml>create Ann</code></pre>', DRAWN_REV],
+    ['a.html', '<p>a mermaid</p><pre class="graphviz">digraph { a -> b }</pre>', HTML_REV],
+  ]
+  for (const [name, text, needs] of FILES)
+    test(`a room of ${JSON.stringify(text.slice(0, 40))} (${name}) edited before revision ${needs} is refused, one edited at it is joined`, async () => {
+      for (const rev of [needs - 1, needs]) {
+        const hub = new CollabHub()
+        const a = await client(hub, { name: 'before', rev })
+        a.conn.receive({ t: 'ops', id: 'x1', base: 0, ops: [{ t: 'text', pid: 1, at: 0, del: 0, ins: [] }] })
+        await sleep(5)
+        const doc = await DocumentClient.open(new File([text], name), { worker: false })
+        await docxHost(doc)
+        const collab = startCollab(doc, { transport: new MemoryTransport(hub), room: 'r', user: { name: 'new' } })
+        for (let i = 0; i < 200 && collab.status !== 'error' && collab.status !== 'live'; i++) await sleep(5)
+        expect([rev, collab.status, collab.session.error]).toEqual([rev, ...(rev < needs ? ['error', EARLIER] : ['live', undefined])])
+        expect(hub.rooms.get('r')!.seq).toBe(1)
+        collab.close()
+        doc.destroy()
+      }
+    })
 })
 
 describe('a CSV file that opens as another table than before', () => {

@@ -22,7 +22,7 @@ export function textFollows(op: XOp, res: XlsxEditResult, sheets: { path: string
       const key = at && at.r * MAX_COL + at.c
       let g = f
       if (rewrite) g = rewrite(g, home, key)
-      if (moved) g = moveRefsInFormula(g, { from: name(moved.from), to: name(moved.to), r0: moved.range.r0, c0: moved.range.c0, r1: moved.range.r1, c1: moved.range.c1, dr: moved.dr, dc: moved.dc }, name(home))
+      if (moved) g = moveRefsInFormula(g, { from: name(moved.from), to: name(moved.to), r0: moved.range.r0, c0: moved.range.c0, r1: moved.range.r1, c1: moved.range.c1, dr: moved.dr, dc: moved.dc, over: moved.over }, name(home))
       if (headers?.length) g = columnRenamer(headers)(g, at && headers.find((x) => x.sheet === home && at.r >= x.area.r0 && at.r <= x.area.r1 && at.c >= x.area.c0 && at.c <= x.area.c1)?.table)
       return g
     },

@@ -395,7 +395,43 @@ describe('array results', () => {
     const x1 = [1, 2, 3, 4, 5]
     const x2 = x1.map((v) => 2 * v)
     const y = x1.map((v) => 1 + 2 * v)
-    nearAll(arr('LINEST(A1:A5,B1:C5)', 1, 3, y, x1, x2), [[0, 2, 1]], 8)
+    nearAll(arr('LINEST(A1:A5,B1:C5)', 1, 3, y, x1, x2), [[1, 0, 1]], 8)
+  })
+
+  test('of collinear columns the longest stay, as in Excel (#1683)', () => {
+    const height = [10.2, 11.9, 16.1, 15.8, 22.3, 20.7, 27.9, 27.2]
+    const weeks = height.map((_, i) => i + 1)
+    const fortnights = weeks.map((v) => 2 * v)
+    // the results of the report
+    nearAll(arr('LINEST(A1:A8,B1:C8)', 1, 3, height, weeks, fortnights), [[1.305357143, 0, 7.26428571]], 8)
+    nearAll(arr('LOGEST(A1:A8,B1:C8)', 1, 3, height, weeks, fortnights), [[1.075479346, 1, 9.3291297]], 7)
+    near(evOn('TREND(A1:A8,B1:C8,{9,18})', cols(height, weeks, fortnights)), 30.76071429, 7)
+    // the column left out has the error 0, and gives a degree of freedom back
+    const stats = arr('LINEST(A1:A8,B1:C8,TRUE,TRUE)', 5, 3, height, weeks, fortnights) as number[][]
+    expect([stats[1][1], stats[3][1]]).toEqual([0, 6])
+    // recorded results of Excel: whichever side the longer column is on
+    const last2 = (x: string, more = '') => evaluateArray(parseFormula(`LINEST({1;2;3;5},${x}${more})`), ctx(cols([])), 1, 2)
+    nearAll(last2('{1,2;2,4;3,6;4,8}'), [[0.65, 0]], 9)
+    nearAll(last2('{2,1;4,2;6,3;8,4}'), [[0, 0.65]], 9)
+    nearAll(last2('{1,0.1;2,0.2;3,0.3;4,0.4}'), [[0, 1.3]], 9)
+    // two alike, and one for each of two groups: the left one stays
+    nearAll(last2('{1,1;2,2;3,3;4,4}'), [[0, 1.3]], 9)
+    nearAll(last2('{1,0;1,0;0,1;0,1}'), [[0, -2.5]], 9)
+    // the last the sum of the others: it is the longest, and as much is left of the first as of the second
+    const free = [3, 1, 4, 1, 5, 9, 2, 6]
+    const both = weeks.map((v, i) => v + free[i])
+    const y = weeks.map((v, i) => 1 + 2 * v + 3 * free[i])
+    nearAll(arr('LINEST(A1:A8,B1:D8)', 1, 4, y, weeks, free, both), [[3, 0, -1, 1]], 8)
+    // no two of them collinear: as before
+    nearAll(arr('LINEST(A1:A8,B1:C8)', 1, 3, y, weeks, free), [[3, 2, 1]], 8)
+  })
+
+  test('a column that is almost a combination of others is left out from where Excel does it (#1683)', () => {
+    // recorded results of Excel: is the second coefficient 0?
+    const out = (x: string, more = '') => evOn(`INDEX(LINEST({1;2;3;5},${x}${more}),2)=0`, cols([]))
+    const by = (e: number) => `{1,1;2,${2 + e};3,3;4,${4 + e}}`
+    expect([out(by(1.68e-6)), out(by(1.69e-6)), out(by(4.1e-6), ',FALSE'), out(by(4.2e-6), ',FALSE')]).toEqual([true, false, true, false])
+    expect([out('{1,10;2,20.000016;3,30;4,40.000016}'), out('{1,10;2,20.000017;3,30;4,40.000017}')]).toEqual([true, false])
   })
 
   test('LINEST: statistics without a constant', () => {

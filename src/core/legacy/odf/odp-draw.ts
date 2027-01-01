@@ -4,11 +4,12 @@
  */
 import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { child, children, isEl, textContent, toHex, toPt, type ONode } from './common'
+import { child, children, columnsOf, isEl, textContent, toHex, toPt, turned, type ONode } from './common'
 import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
 import { frameBox, linePoints, type Box } from './transform'
-import { angleDeg, emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
+import { angleDeg, emu, fillXml, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
 import { bodyPrXml, fitScale, padding, paragraphsXml, rPrXml, shrinks, type ParaMetric, type TextEnv, type TextFrame } from './odp-text'
+import { pictureLook } from './picture'
 
 /** an image file in the package, with its relationship in the current part */
 export interface Img {
@@ -197,14 +198,16 @@ export class Drawer {
     let scale: [number, number] | undefined
     if (metrics) {
       const [l, t, r, b] = padding(props.g)
-      scale = fitScale(metrics, box.w - l - r, box.h - t - b)
+      // (in columns: as one that is as narrow as each, and as high as all)
+      const { n = 1, gap = 0 } = columnsOf(props.cols) ?? {}
+      scale = fitScale(metrics, (box.w - l - r - gap * (n - 1)) / n, (box.h - t - b) * n)
     }
     if (!/<a:(r|fld)[ >]/.test(paras)) {
       if (!keep) return ''
       if (!paras) paras = `<a:p>${rPrXml('endParaRPr', props.t, env)}</a:p>`
     }
     const auto = frame && !el.attrs['presentation:class']
-    return `<p:txBody>${bodyPrXml(props.g, props.p, { frame, autoGrow: auto, scale, turn })}<a:lstStyle/>${paras}</p:txBody>`
+    return `<p:txBody>${bodyPrXml(props, { frame, autoGrow: auto, scale, turn })}<a:lstStyle/>${paras}</p:txBody>`
   }
 
   /** the text environment with the automatic font color of a shape's own fill */
@@ -267,7 +270,7 @@ export class Drawer {
     const kind = ph ? 'Placeholder' : 'Text Box'
     const xml =
       `<p:sp>${this.nv('Sp', el, kind, `<p:cNvSpPr${txBox}>${locks}</p:cNvSpPr>`, ph)}` +
-      `<p:spPr>${xfrm(box)}${RECT}${fill ?? '<a:noFill/>'}${ln}${shadowXml(props.g)}</p:spPr>${body || `<p:txBody>${bodyPrXml(props.g, props.p, { frame: true, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', props.t, env)}</a:p></p:txBody>`}</p:sp>`
+      `<p:spPr>${xfrm(box)}${RECT}${fill ?? '<a:noFill/>'}${ln}${shadowXml(props.g)}</p:spPr>${body || `<p:txBody>${bodyPrXml(props, { frame: true, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', props.t, env)}</a:p></p:txBody>`}</p:sp>`
     return { xml, box }
   }
 
@@ -291,23 +294,12 @@ export class Drawer {
       if (t || r || b || l) crop = `<a:srcRect l="${f(l, main.w)}" t="${f(t, main.h)}" r="${f(r, main.w)}" b="${f(b, main.h)}"/>`
     }
     const svgExt = svg && main !== svg ? svgBlipExt(svg.rid) : ''
-    const alpha = fraction(props.g['draw:image-opacity'] ?? props.g['draw:opacity'])
-    let amt = alpha !== undefined && alpha < 1 ? `<a:alphaModFix amt="${Math.round(alpha * 100000)}"/>` : ''
-    // color modes and adjustments
-    const mode = props.g['draw:color-mode']
-    if (mode === 'greyscale') amt += '<a:grayscl/>'
-    else if (mode === 'mono') amt += '<a:biLevel thresh="50000"/>'
-    else if (mode === 'watermark') amt += '<a:lum bright="70000" contrast="-70000"/>'
-    const pct = (v: string | undefined) => Math.round(Math.max(-100, Math.min(100, parseFloat(v ?? '0') || 0)) * 1000)
-    const bright = pct(props.g['draw:luminance'])
-    const contrast = pct(props.g['draw:contrast'])
-    if (mode !== 'watermark' && (bright || contrast)) amt += `<a:lum${bright ? ` bright="${bright}"` : ''}${contrast ? ` contrast="${contrast}"` : ''}/>`
+    const look = pictureLook(props.g, props.g['draw:image-opacity'] ?? props.g['draw:opacity'])
     const ln = lineXml(props.g, env.styles, 'none')
-    const mirror = props.g['style:mirror'] ?? ''
-    const b = { ...box, flipH: box.flipH !== /horizontal/.test(mirror), flipV: box.flipV !== /vertical/.test(mirror) }
+    const b = { ...box, flipH: box.flipH !== look.flipH, flipV: box.flipV !== look.flipV }
     return (
       `<p:pic>${this.nv('Pic', el, 'Picture', '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>')}` +
-      `<p:blipFill><a:blip r:embed="${main.rid}">${amt}${svgExt}</a:blip>${crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      `<p:blipFill><a:blip r:embed="${main.rid}">${look.effects}${svgExt}</a:blip>${crop}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
       `<p:spPr>${xfrm(b)}${RECT}${ln.includes('noFill') ? '' : ln}${shadowXml(props.g)}</p:spPr></p:pic>`
     )
   }
@@ -318,10 +310,11 @@ export class Drawer {
     const { env } = this
     const box = frameBox(el)
     if (!box) return undefined
+    const { outlines } = env.styles
     let geom: Geom | undefined
     switch (el.name) {
       case 'draw:custom-shape':
-        geom = customGeom(child(el, 'draw:enhanced-geometry'), box.w, box.h)
+        geom = customGeom(child(el, 'draw:enhanced-geometry'), box.w, box.h, outlines)
         break
       case 'draw:rect':
         geom = rectGeom(el, box.w, box.h)
@@ -332,13 +325,13 @@ export class Drawer {
         break
       case 'draw:polygon':
       case 'draw:polyline':
-        geom = polyGeom(el, box.w, box.h, el.name === 'draw:polygon')
+        geom = polyGeom(el, box.w, box.h, el.name === 'draw:polygon', outlines)
         break
       case 'draw:path':
-        geom = svgPathGeom(el, box.w, box.h)
+        geom = svgPathGeom(el, box.w, box.h, outlines)
         break
       case 'draw:regular-polygon':
-        geom = regularGeom(el, box.w, box.h)
+        geom = regularGeom(el, box.w, box.h, outlines)
         break
       default:
         geom = { xml: RECT, flipH: false, flipV: false, open: false }
@@ -398,8 +391,9 @@ export class Drawer {
       if (b) {
         const k = 72 / 2540
         const box: Box = { x: b[0] * k, y: b[1] * k, w: (b[2] - b[0]) * k, h: (b[3] - b[1]) * k, rot: 0, flipH: false, flipV: false }
-        const geom = svgPathGeom(el, box.w, box.h, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
-        if (geom) {
+        const geom = svgPathGeom(el, box.w, box.h, env.styles.outlines, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
+        // (one there is no room for is a straight line)
+        if (geom && geom.xml !== RECT) {
           // (PowerPoint takes a connector with a preset shape only: a route of its own is a shape, not filled)
           const xml = `<p:sp>${this.nv('Sp', el, 'Connector', '<p:cNvSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:sp>`
           return { xml, box }
@@ -583,9 +577,10 @@ export class Drawer {
       const { w, xml } = line(side)
       return `<a:${tag} w="${emu(w)}">${xml}</a:${tag}>`
     }
+    const turn = turned(g, props.p, props.c)
     return (
       `<a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody>` +
-      `<a:tcPr marL="${pad('left', 7.2)}" marR="${pad('right', 7.2)}" marT="${pad('top', 3.6)}" marB="${pad('bottom', 3.6)}" anchor="${anchor}">` +
+      `<a:tcPr marL="${pad('left', 7.2)}" marR="${pad('right', 7.2)}" marT="${pad('top', 3.6)}" marB="${pad('bottom', 3.6)}"${turn ? ` vert="${turn.vert}"` : ''} anchor="${anchor}">` +
       `${border('left', 'lnL')}${border('right', 'lnR')}${border('top', 'lnT')}${border('bottom', 'lnB')}${fill ?? '<a:noFill/>'}</a:tcPr>`
     )
   }

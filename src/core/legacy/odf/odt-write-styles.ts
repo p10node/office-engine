@@ -30,8 +30,8 @@ export const attrsOf = (n: RNode | undefined): Attrs => {
 
 const isOn = (v: string | undefined) => v === undefined || !/^(0|false|off|none)$/.test(v)
 const TOGGLES = new Set(['b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'vanish', 'keepNext', 'keepLines', 'pageBreakBefore', 'widowControl', 'contextualSpacing', 'bidi'])
-/** what a run or paragraph carries that is not a property of it */
-const NO_PROP = new Set(['src', 'rPrChange', 'pPrChange', 'sectPr', 'rPr', 'ins', 'del', 'moveFrom', 'moveTo', 'noProof'])
+/** what a run or paragraph carries that is not a property of it (OpenDocument has the direction of text from its letters) */
+const NO_PROP = new Set(['src', 'rtl', 'rPrChange', 'pPrChange', 'sectPr', 'rPr', 'ins', 'del', 'moveFrom', 'moveTo', 'noProof'])
 
 export function propsOf(pr: RNode | undefined): Props {
   const out: Props = new Map()
@@ -83,7 +83,9 @@ const UNDERLINE: Record<string, [style: string, type?: string, width?: string]> 
 
 
 /** run properties the file cannot take on, or that say nothing in it: not told */
-const QUIET = new Set(['rStyle', 'kern', 'rtl', 'cs', 'snapToGrid', 'webHidden', 'effect', 'specVanish', 'em', 'bdr', 'lang', 'eastAsianLayout', 'fitText', 'ligatures', 'numForm', 'numSpacing', 'stylisticSets', 'cntxtAlts'])
+const QUIET = new Set(['rStyle', 'kern', 'cs', 'snapToGrid', 'webHidden', 'effect', 'specVanish', 'bdr', 'lang', 'eastAsianLayout', 'fitText', 'ligatures', 'numForm', 'numSpacing', 'stylisticSets', 'cntxtAlts'])
+
+const EMPHASIS: Record<string, string> = dict({ dot: 'dot above', comma: 'accent above', circle: 'circle above', underDot: 'dot below' })
 
 /** the groups of w:rPr elements that say one thing in OpenDocument */
 const GROUP: Record<string, string> = dict({ strike: 'strike', dstrike: 'strike', highlight: 'bg', shd: 'bg', vertAlign: 'pos', position: 'pos' })
@@ -204,6 +206,9 @@ export function textPatch(was: Props, now: Props, under: Props, fonts: FontNames
         break
       case 'vanish':
         out['text:display'] = on('vanish') ? 'none' : 'true'
+        break
+      case 'em':
+        out['style:text-emphasize'] = EMPHASIS[val('em').val ?? ''] ?? 'none'
         break
       default:
         if (!QUIET.has(l)) lost?.(l)
@@ -589,8 +594,9 @@ export class StyleWriter {
     return parseProps(rPrXml(rp))
   }
 
-  tableAlign(name: string | undefined): string | undefined {
-    return this.sty.props('table', name, 'style:table-properties')['table:align']
+  /** the properties of a table style */
+  table(name: string | undefined): Record<string, string> {
+    return this.sty.props('table', name, 'style:table-properties')
   }
 
   /** what Word turns off again in a character style over paragraph style `name` (see `RunCtx.on`) */

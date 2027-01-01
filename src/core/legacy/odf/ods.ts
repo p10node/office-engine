@@ -14,7 +14,7 @@ import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStrings
 import { escAttr, escText, xText } from '../../raw'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
-import { child, children, descendants, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
+import { child, children, descendants, isRtl, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
 import { addLimits, autoFilterXml } from '../autofilter'
 import { addDocProps } from '../props'
 import { filterOf } from './ods-filter'
@@ -482,6 +482,8 @@ class OdsConverter {
     let rowsXml: string[] = []
     let held = 0
     const merges: string[] = []
+    /** the merged cells that reach into the rows to come, or stand in this one: their last row and columns, and their style */
+    let over: { r1: number; c0: number; c1: number; style: string }[] = []
     const links: SheetOut['links'] = []
     const notes: SheetOut['notes'] = []
     const breaks: number[] = []
@@ -506,6 +508,7 @@ class OdsConverter {
       if (rec.level) attrs += ` outlineLevel="${Math.min(rec.level, 7)}"`
       const cells: Cell[] = []
       let rowXf = 0
+      if (over.length) over = over.filter((m) => m.r1 >= rec.start)
       rec.runs.forEach((run, i) => {
         if (run.content) {
           const val = this.value(run.node)
@@ -516,6 +519,7 @@ class OdsConverter {
             const n = val.t === undefined && val.v !== undefined ? Number(val.v) : NaN
             const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined)
             if (val.v !== undefined || val.f || span || val.note || val.link || s !== colXf(c)) cells.push({ c, s, val, merge: span })
+            if (span) over.push({ r1: rec.start + span[1] - 1, c0: c, c1: c + span[0] - 1, style: st })
           }
           return
         }
@@ -527,7 +531,12 @@ class OdsConverter {
           rowXf = s
           end = Math.min(end, Math.max(used, run.start))
         }
-        for (let c = run.start; c < end; c++) if (s !== colXf(c)) cells.push({ c, s, val: EMPTY })
+        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
+        for (let c = run.start; c < end; c++) {
+          if (s === colXf(c)) continue
+          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
+          cells.push({ c, s: m ? fmts.coveredXf(run.style, m.style, c === m.c1, rec.start + rec.count > m.r1) : s, val: EMPTY })
+        }
       })
       if (rowXf) attrs += ` s="${rowXf}" customFormat="1"`
       if (!rec.content && !cells.length && !attrs && !rs.pageBreak) continue
@@ -619,7 +628,7 @@ class OdsConverter {
     }
     const grid = g('ShowGrid') ?? this.view.global.get('ShowGrid')
     const zoom = n('ZoomValue')
-    const rtl = tp['style:writing-mode'] === 'rl-tb'
+    const rtl = isRtl(tp)
     const view =
       `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${grid === 'false' ? ' showGridLines="0"' : ''}${rtl ? ' rightToLeft="1"' : ''}` +
       `${zoom >= 10 && zoom <= 400 && zoom !== 100 ? ` zoomScale="${zoom}"` : ''}>${pane}</sheetView></sheetViews>`

@@ -220,16 +220,18 @@ function copyStep(copy: Copied, change: CutChange, nameOf: (path: string) => str
   if (from === undefined || to === undefined) return { copy }
   const { range: g, dr, dc } = change
   const op: MoveOp = { from, to, ...g, dr, dc }
+  // (the place a link names, `keep`, stays one when it is written over)
+  const lands = (keep?: boolean) => !!change.over && !keep
   const within = (r: number, c: number, by = 0, over = 0) => r >= g.r0 + by && r <= g.r1 + by && c >= g.c0 + over && c <= g.c1 + over
   const live = (list: number[], lost?: ReadonlySet<number>) => list.filter((_, i) => !lost?.has(i))
   const [rs, cs] = [live(rows, lines.lostRows), live(cols, lines.lostCols)]
   // all of them moved: the copy is of the cells where they are now
   if (change.from === copy.sheet && rs.length && cs.length && rs.every((r) => cs.every((c) => within(r, c)))) {
-    return { copy: { sheet: change.to, name: to, ...namesOf(copy, change.to), lines: { ...lines, rows: rows.map((r) => r + dr), cols: cols.map((c) => c + dc) } }, step: { map: (f, keep) => moveRefsInFormula(f, op, to, copy.name, keep) } }
+    return { copy: { sheet: change.to, name: to, ...namesOf(copy, change.to), lines: { ...lines, rows: rows.map((r) => r + dr), cols: cols.map((c) => c + dc) } }, step: { map: (f, keep) => moveRefsInFormula(f, { ...op, over: lands(keep) }, to, copy.name, keep) } }
   }
   // else those that stayed read what they read now; those moved away or written over are pasted as they were
   const gone = (i: number, j: number) => !!lines.lostRows?.has(i) || !!lines.lostCols?.has(j) || (change.from === copy.sheet && within(rows[i], cols[j])) || (change.to === copy.sheet && within(rows[i], cols[j], dr, dc))
-  return { copy, step: { map: (f, keep, i, j) => moveRefsInFormula(f, { ...op, fixed: !keep && gone(i, j) }, copy.name, copy.name, keep) } }
+  return { copy, step: { map: (f, keep, i, j) => moveRefsInFormula(f, { ...op, fixed: !keep && gone(i, j), over: lands(keep) }, copy.name, copy.name, keep) } }
 }
 
 /** the formula of cell (i, j) through `steps`: shifts that follow each other are made in one reading of it */
@@ -407,7 +409,7 @@ export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: stri
     // (the emptied cells went along to another sheet: what they read is read from there)
     if (next.at && cut.at && next.at.sheet !== cut.at.sheet) Object.assign(next, { sheet: change.to, name: to ?? cut.name, ...namesOf(cut, change.to) })
     const { range, dr, dc } = change
-    if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, { from, to, ...range, dr, dc }, next.name, cut.name, keep))
+    if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, { from, to, ...range, dr, dc, over: !!change.over && !keep }, next.name, cut.name, keep))
   }
   return next
 }

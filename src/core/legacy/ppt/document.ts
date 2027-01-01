@@ -4,6 +4,7 @@
  * stream offset, the latest edit wins), which locates the DocumentContainer, the slides, masters and notes.
  */
 import { PASSWORD_MESSAGE } from '../../filetype'
+import { outlineRoom } from '../art/path'
 import type { Cfb } from '../cfb'
 import { savedDate } from '../props'
 import { fontOfSet } from '../rtf/codepage'
@@ -70,6 +71,8 @@ export class PptDocument {
   readonly saved?: Date
   /** PowerPoint 2000 extras of placeholder text: StyleTextProp9Atoms by slide id, with their text type */
   readonly outline9 = new Map<number, { type: number; style: Rec }[]>()
+  /** what is left for the outlines of its shapes */
+  readonly outlines = outlineRoom()
   private cryptRef = 0
 
   constructor(cfb: Cfb) {

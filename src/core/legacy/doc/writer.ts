@@ -5,7 +5,7 @@
 import { escAttr, escText } from '../../raw'
 import type { Part } from '../../ooxml'
 import { FIELD_NAMES, FLT, formField, hyperlink, dttm, type FieldInfo, type Frame } from './fields'
-import { AutoNumbers, CELL_FLOW, ffDataXml, formShown, tblHeadXml, type FormField, type TablePos } from '../word'
+import { AutoNumbers, CELL_FLOW, ffDataXml, formShown, RowMarks, spacingXml, tblHeadXml, type FormField, type TablePos } from '../word'
 import { overStyles } from '../../docx/toggle'
 import type { DocModel } from './model'
 import { Embeddings } from './embed'
@@ -40,10 +40,17 @@ interface Story {
   numbers: AutoNumbers
 }
 
+interface Row {
+  cells: string[]
+  tap: Tap
+  /** the w:ins / w:del of a row that is a tracked change */
+  marks: string
+}
+
 interface Fmt {
   chp: Chp
   rPr: string
-  /** revision wrapper (w:ins / w:del start tag key) */
+  /** revision wrapper (w:ins / w:del start tag key); of what was put in and then taken out both, the deletion first, a line each */
   rev: string
 }
 
@@ -76,7 +83,7 @@ class Runs {
 
   private closeRev() {
     this.closeRun()
-    if (this.rev) this.out += `</w:${this.revTag}>`
+    if (this.rev) this.out += `</w:${this.revTag}>${this.rev.includes('\n') ? '</w:ins>' : ''}`
     this.rev = ''
   }
 
@@ -86,7 +93,8 @@ class Runs {
     if (!rev) return
     this.rev = rev
     this.revTag = rev.startsWith('d') ? 'del' : 'ins'
-    this.out += this.w.revTag(rev)
+    // (the insertion is around the deletion)
+    this.out += rev.split('\n').reverse().map((r) => this.w.revTag(r)).join('')
   }
 
   private use(f: Fmt) {
@@ -131,6 +139,12 @@ class Runs {
     return this.out
   }
 }
+
+/** the keys of the tracked changes a character is (see `Writer.revTag`), the insertion first */
+const revsOf = (c: Chp): string[] => [
+  ...(c.rmIns ? [`i|${c.ibst}|${c.dttm}`] : []),
+  ...(c.rmDel ? [`d|${c.ibstDel || c.ibst}|${c.dttmDel || c.dttm}`] : []),
+]
 
 const H_ANCHOR = ['text', 'margin', 'page', 'text'] as const
 const V_ANCHOR = ['margin', 'page', 'text', 'text'] as const
@@ -203,6 +217,11 @@ export class Writer {
     return `<w:${kind === 'd' ? 'del' : 'ins'} w:id="${this.revId++}" w:author="${author}"${d ? ` w:date="${d}"` : ''}>`
   }
 
+  /** the w:ins / w:del that say a paragraph mark or a table row is a tracked change; '' for none */
+  private revMarks(c: Chp): string {
+    return revsOf(c).map((r) => this.revTag(r).replace(/>$/, '/>')).join('')
+  }
+
   // ---------------------------------------------------------------- formatting
 
   /** the run formatting of a segment in a paragraph of style `style` */
@@ -221,7 +240,7 @@ export class Writer {
     // (what the DOCX makes of the two styles: a toggle property both set is off, so the run says it is on)
     const base = charStyle ? overStyles(para, st.charDelta(chp.istd), {}) : para
     const rPr = rPrXml(chp, base, this.m.fonts, charStyle ? `<w:rStyle w:val="${charStyle.id}"/>` : '')
-    const rev = chp.rmDel ? `d|${chp.ibstDel || chp.ibst}|${chp.dttmDel || chp.dttm}` : chp.rmIns ? `i|${chp.ibst}|${chp.dttm}` : ''
+    const rev = revsOf(chp).reverse().join('\n')
     if (this.fmtCache.size > 50_000) this.fmtCache.clear()
     const f = { chp, rPr, rev }
     this.fmtCache.set(key, f)
@@ -359,17 +378,38 @@ export class Writer {
     return d === 1 ? p.pap.ttp : p.pap.innerTtp
   }
 
+  /** the properties of a paragraph's mark */
+  private markChp(p: Para): Chp | undefined {
+    const seg = p.mark ? this.m.text.segs(p.p1 - 1, p.p1)[0] : undefined
+    return seg && this.fmt(p.style, seg).chp
+  }
+
+  /** the tracked change a row is, by the mark at its end; `cells`: the last paragraphs of its cells */
+  private rowMarks(end: Para, cells: Para[]): string {
+    const c = this.markChp(end)
+    if (!c?.rmIns && !c?.rmDel) return ''
+    const marked = new RowMarks()
+    for (const p of cells) {
+      const m = this.markChp(p)
+      marked.cell({ ins: m?.rmIns, del: m?.rmDel })
+    }
+    return this.revMarks({ ...c, rmIns: c.rmIns && marked.whole('ins'), rmDel: c.rmDel && marked.whole('del') })
+  }
+
   private table(paras: Para[], i: number, d: number, st: Story): { xml: string; i: number } {
-    const rows: { cells: string[]; tap: Tap }[] = []
+    const rows: Row[] = []
     let guard = 0
     while (i < paras.length && paras[i].depth >= d && guard++ < paras.length + 10) {
       const cells: string[] = []
+      const ends: Para[] = []
       let tap: Tap | undefined
+      let marks = ''
       let inner = 0
       while (i < paras.length && paras[i].depth >= d && inner++ < paras.length + 10) {
         const p = paras[i]
         if (p.depth === d && this.isRowEnd(p, d)) {
           tap = p.tap
+          marks = this.rowMarks(p, ends)
           this.skip(p)
           i++
           break
@@ -381,8 +421,9 @@ export class Writer {
         }
         cells.push(c.xml)
         i = c.i
+        ends.push(paras[i - 1])
       }
-      if (cells.length) rows.push({ cells, tap: tap ?? emptyTap() })
+      if (cells.length) rows.push({ cells, tap: tap ?? emptyTap(), marks })
     }
     return { xml: this.tableXml(rows), i }
   }
@@ -410,7 +451,7 @@ export class Writer {
     return { xml, i }
   }
 
-  private tableXml(rows: { cells: string[]; tap: Tap }[]): string {
+  private tableXml(rows: Row[]): string {
     if (!rows.length) return ''
     // each row's cell boundaries (horizontally merged cells joined)
     const layout = rows.map(({ cells, tap }) => {
@@ -457,7 +498,8 @@ export class Writer {
     // (a right-to-left table counts from the right: there "right" as a side of the page is its start)
     const jc = t0.bidi ? (t0.jcLogical ?? (t0.jc === 1 ? 1 : 0)) : t0.jc
     if (jc) tblPr += `<w:jc w:val="${jc === 1 ? 'center' : 'right'}"/>`
-    else if (grid[0]) tblPr += `<w:tblInd w:w="${grid[0]}" w:type="dxa"/>`
+    if (t0.spacing) tblPr += spacingXml(t0.spacing)
+    if (!jc && grid[0]) tblPr += `<w:tblInd w:w="${grid[0]}" w:type="dxa"/>`
     const sides = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']
     const tb = sides.map((s, k) => (t0.brc[k] !== undefined ? brcXml(s, t0.brc[k]!) : '')).join('')
     if (tb) tblPr += `<w:tblBorders>${tb}</w:tblBorders>`
@@ -466,7 +508,7 @@ export class Writer {
     tblPr += `<w:tblCellMar><w:top w:w="${pad(0, 0)}" w:type="dxa"/><w:left w:w="${pad(1, t0.gapHalf)}" w:type="dxa"/><w:bottom w:w="${pad(2, 0)}" w:type="dxa"/><w:right w:w="${pad(3, t0.gapHalf)}" w:type="dxa"/></w:tblCellMar>`
     tblPr += '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/>'
     let x = `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`
-    rows.forEach(({ tap }, r) => {
+    rows.forEach(({ tap, marks }, r) => {
       const cells = layout[r]
       const first = col(cells[0].x0)
       const last = col(cells[cells.length - 1].x1)
@@ -476,6 +518,8 @@ export class Writer {
       if (tap.cantSplit) trPr += '<w:cantSplit/>'
       if (tap.rowH) trPr += `<w:trHeight w:val="${Math.abs(tap.rowH)}" w:hRule="${tap.rowH < 0 ? 'exact' : 'atLeast'}"/>`
       if (tap.header) trPr += '<w:tblHeader/>'
+      if (tap.spacing !== t0.spacing) trPr += spacingXml(tap.spacing)
+      trPr += marks
       x += `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}`
       for (const c of cells) {
         const tc = tap.tc[c.k]
@@ -486,7 +530,7 @@ export class Writer {
         if (tc) {
           if (tc.vm === 3) tcPr += '<w:vMerge w:val="restart"/>'
           else if (tc.vm === 1) tcPr += '<w:vMerge/>'
-          const b = ['top', 'left', 'bottom', 'right'].map((s, k) => (tc.brc[k] !== undefined ? brcXml(s, tc.brc[k]!) : '')).join('')
+          const b = ['top', 'left', 'bottom', 'right', 'tl2br', 'tr2bl'].map((s, k) => (tc.brc[k] !== undefined ? brcXml(s, tc.brc[k]!) : '')).join('')
           if (b) tcPr += `<w:tcBorders>${b}</w:tcBorders>`
           if (tc.shd) tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="${tc.shd}"/>`
           if (tc.pad.some((v) => v !== undefined))
@@ -586,12 +630,7 @@ export class Writer {
     let markRPr = ''
     if (markFmt) {
       // a tracked paragraph break: inserted or deleted as the mark says (they come first in the mark's properties)
-      const c = markFmt.chp
-      const rev = (kind: string, ibst: number, date: number) => this.revTag(`${kind}|${ibst}|${date}`).replace(/>$/, '/>')
-      const inner =
-        (c.rmIns ? rev('i', c.ibst, c.dttm) : '') +
-        (c.rmDel ? rev('d', c.ibstDel || c.ibst, c.dttmDel || c.dttm) : '') +
-        markFmt.rPr.slice(7, -8)
+      const inner = this.revMarks(markFmt.chp) + markFmt.rPr.slice(7, -8)
       if (inner) markRPr = `<w:rPr>${inner}</w:rPr>`
     }
     const pPr = pPrXml(pap, base, { style: styleId, numPr, markRPr, sectPr })

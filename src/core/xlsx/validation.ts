@@ -5,8 +5,9 @@
  * The other kinds (whole numbers, dates, text lengths, custom formulas) are not enforced.
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
-import { anchoredAt, joined, lost, outside, shiftRuleFormula, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
-import { stripFunctionPrefixes, translateFormula } from './formula'
+import { originOf, type Corner } from './cond-area'
+import { anchoredAt, cornerOf, joined, outside, shiftRuleFormula, shiftSqref, type Piece, type Rewrite, type Shift, deletedBy } from './follow'
+import { stripFunctionPrefixes, translateRule } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
 import { colName, decodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -17,7 +18,7 @@ export interface DataValidation {
   ranges: Range[]
   /** its attributes as read (`sqref` apart): the kind, the operator, the messages, what its alert does */
   a: Record<string, string>
-  /** its formulas (no "="), as they read for the first cell of its first range: the others read them moved by as much */
+  /** its formulas (no "="), as they read for the corner of its ranges (`originOf`): its cells read them moved by as much */
   f1?: string
   f2?: string
   /** its place among the `<dataValidation>` of the file (none: it was made here); from `IN_EXT` on, among those of the extension list */
@@ -98,10 +99,10 @@ export function listFormula(values: string[]): string {
   return `"${text.replace(/"/g, '""')}"`
 }
 
-/** the formula of a validation as cell (r, c) reads it: moved from the first cell of the first range by as much as the cell is */
+/** the formula of a validation as cell (r, c) reads it: moved from the corner of the ranges by as much as the cell is */
 export function formulaFor(v: DataValidation, f: string, r: number, c: number): string {
-  const g = v.ranges[0]
-  return g && (r !== g.r0 || c !== g.c0) ? translateFormula(f, r - g.r0, c - g.c0) : f
+  const { r0, c0 } = originOf(v.ranges)
+  return translateRule(f, r - r0, c - c0)
 }
 
 /** the input message of a validation (Excel writes its line breaks as `_x000a_`) */
@@ -129,12 +130,12 @@ export function mapValidations(list: DataValidation[], fn: (f: string) => string
   })
 }
 
-/** a validation on other cells than it was: its formulas read for its first cell, with another one they are written for that one */
-function placed(v: DataValidation, ranges: Range[]): DataValidation {
-  const dr = ranges[0].r0 - v.ranges[0].r0
-  const dc = ranges[0].c0 - v.ranges[0].c0
+/** a validation on other cells than it was: its formulas read for their corner, with another one they are written for that one */
+export function placed(v: DataValidation, ranges: Range[]): DataValidation {
+  const [was, is] = [originOf(v.ranges), originOf(ranges)]
+  const [dr, dc] = [is.r0 - was.r0, is.c0 - was.c0]
   const next = { ...v, ranges }
-  return dr || dc ? mapValidations([next], (f) => translateFormula(f, dr, dc))[0] : next
+  return dr || dc ? mapValidations([next], (f) => translateRule(f, dr, dc))[0] : next
 }
 
 const meet = (g: Range, range: Range) => g.r1 >= range.r0 && g.r0 <= range.r1 && g.c1 >= range.c0 && g.c0 <= range.c1
@@ -147,10 +148,8 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
     const sqref = shiftSqref(sqrefOf(v.ranges), [s], true)
     const ranges = sqref ? parseSqref(sqref, s.rows) : []
     if (!ranges.length) continue
-    // (its first cell deleted, its formulas are those of the first one left)
-    const rest = gone ? v.ranges.flatMap((g) => outside(g, gone)) : []
-    const left = rest.length ? rest : v.ranges
-    out.push({ ...mapValidations([v], (f) => shiftRuleFormula(f, v.ranges[0], left[0], left, s, sheetName, sheetName))[0], ranges })
+    const left = gone ? v.ranges.flatMap((g) => outside(g, gone)) : v.ranges
+    out.push({ ...mapValidations([v], (f) => shiftRuleFormula(f, v.ranges, left, originOf(ranges), s, sheetName, sheetName))[0], ranges })
   }
   return out
 }
@@ -175,10 +174,7 @@ export function sortValidations(list: DataValidation[], range: Range, to: number
       return runs.map(([a, b]) => ({ r0: a, c0, r1: b, c1 }))
     })
     if (!moved) return v
-    const ranges = joined([...v.ranges.flatMap((g) => outside(g, range)), ...inside])
-    const next = placed(v, ranges)
-    // (written for its first cell, a formula may not reach that far up: then for its last)
-    return [v.f1, v.f2].some((f, i) => f !== undefined && lost(f, [next.f1, next.f2][i]!)) ? placed(v, ranges.reverse()) : next
+    return placed(v, joined([...v.ranges.flatMap((g) => outside(g, range)), ...inside]))
   })
 }
 
@@ -202,17 +198,18 @@ export function followValidations(lists: Map<string, DataValidation[]>, rw: Rewr
   for (const [home, list] of lists) {
     for (const v of list) {
       const areas = sqrefOf(v.ranges)
-      const made: { sheet: string; v: DataValidation; first?: Range }[] = []
-      let pieces = rw.place(areas, home, 'rule', true)
-      if (pieces.some((p) => [v.f1, v.f2].some((f) => f !== undefined && lost(f, p.formula(f))))) pieces = rw.place(areas, home, 'rule', true, true)
-      for (const p of pieces) {
+      const made: { sheet: string; v: DataValidation; p: Piece; first?: Corner }[] = []
+      for (const p of rw.place(areas, home, 'rule', true)) {
         const ranges = parseSqref(p.areas)
         if (!ranges.length) continue
         const like = made.find((x) => x.sheet === p.sheet)
         if (like) {
           const [as] = mapValidations([v], anchoredAt(p, like.first))
           if (as.f1 === like.v.f1 && as.f2 === like.v.f2) {
-            like.v = { ...like.v, ranges: [...like.v.ranges, ...ranges] }
+            // (one rule over both, written for the corner of them all)
+            like.first = cornerOf(like.first, p.first)
+            const [{ f1, f2 }] = mapValidations([v], anchoredAt(like.p, like.first))
+            like.v = { ...like.v, ...(f1 !== undefined && { f1 }), ...(f2 !== undefined && { f2 }), ranges: [...like.v.ranges, ...ranges] }
             continue
           }
         }
@@ -222,7 +219,7 @@ export function followValidations(lists: Map<string, DataValidation[]>, rw: Rewr
           const { n: _n, ...rest } = next
           next = rest
         }
-        made.push({ sheet: p.sheet, v: p.areas === areas && p.sheet === home ? next : { ...next, ranges }, first: p.first })
+        made.push({ sheet: p.sheet, v: p.areas === areas && p.sheet === home ? next : { ...next, ranges }, p, first: p.first })
       }
       if (made.length !== 1 || made[0].sheet !== home || made[0].v !== v) {
         changed.add(home)

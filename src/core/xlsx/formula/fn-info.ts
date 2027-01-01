@@ -9,7 +9,7 @@ import { ArrayV, bool, LambdaV, RangeV, str, UnionV, whole, type Val } from './v
 /** the one cell a reference argument names (its first, as Excel takes it) */
 function cellOf(v: Val): RangeV {
   if (v instanceof UnionV && v.areas.length) return v.areas[0]
-  if (!(v instanceof RangeV)) throw ERR.VALUE
+  if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.VALUE
   return v
 }
 
@@ -127,8 +127,9 @@ function isDate(v: Val, ev: Ev): boolean {
 /** text holding a day (not a time alone, not a plain number) */
 const dateText = (s: string) => /[-/]|[a-z]{3}/i.test(s) && parseDateText(s.trim()) !== null && !/^\d{1,2}:\d{2}/.test(s.trim())
 
-const EMAIL = /^[^\s@]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/i
-const URL_RE = /^(?:(?:https?|ftp):\/\/)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i
+const EMAIL = /^(?!\S*\.\.)[^\s@]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/i
+/** an address of the web: the ending of its host (`.com`) is asked for only where nothing before it says what it is (`https://localhost`) */
+const URL_RE = /^(?:(?:(?:https?|ftp|gopher|telnet):\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?::\d+)?(?:[/?#]\S*)?|mailto:[^\s@]+@\S+|(?:news|aim):\S+)$/i
 
 /** GETPIVOTDATA(data_field, pivot_table, [field, item]…): the value a pivot table shows for the items given */
 function pivotData(a: Val[], ev: Ev): Value {
@@ -202,7 +203,7 @@ export const INFO: Record<string, FnDef> = {
     const v = a[0]
     if (v instanceof RangeV) return 1
     if (v instanceof UnionV) return new Set(v.areas.map((x) => (x.sheet ?? '').toLowerCase())).size
-    throw ERR.VALUE
+    throw v instanceof FormulaError ? v : ERR.VALUE
   }),
   AREAS: A(1, 1, ([v]) => {
     if (v instanceof UnionV) return v.areas.length

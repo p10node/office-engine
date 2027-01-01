@@ -32,7 +32,12 @@ function rewrite(text: string, map: (t: Token) => string | undefined): string {
 
 const refError = (t: Token & { t: 'ref' }) => (t.ref.sheet === undefined ? '' : `${t.sheetText ?? quoteSheet(t.ref.sheet)}!`) + '#REF!'
 
-function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number): string {
+/** row / column `at` of a sheet, one past an end of it counted on from the other end */
+const roundRow = (at: number) => (at + MAX_ROW + 1) % (MAX_ROW + 1)
+const roundCol = (at: number) => (at + MAX_COL + 1) % (MAX_COL + 1)
+
+/** `round`: what would leave the sheet goes round to its other end */
+function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number, round = false): string {
   const a: RefAddr = { ...t.ref }
   if (a.kind !== 'cols') {
     if (!a.ar0) a.r0 += dr
@@ -42,6 +47,7 @@ function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number): string {
     if (!a.ac0) a.c0 += dc
     if (!a.ac1) a.c1 += dc
   }
+  if (round && t.ref.r1 <= MAX_ROW) [a.r0, a.c0, a.r1, a.c1] = [roundRow(a.r0), roundCol(a.c0), roundRow(a.r1), roundCol(a.c1)]
   // (a reference past Excel's last row, to a row of a large text file, may move on past it)
   if (!refInBounds(a, t.ref.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)) return refError(t)
   return fmtRef(normalizeRef(a), t.sheetText)
@@ -54,12 +60,22 @@ export function translateFormula(text: string, dr: number, dc: number): string {
 }
 
 /**
+ * The formula of a rule (conditional format, validation) as the cell (dr, dc) on from the one it is written for reads
+ * it. What would leave the sheet goes round to its other end, as in Excel: "greater than the cell above" of `A1:A10`
+ * is `A1>A1048576`, which `A2` reads as `A2>A1`.
+ */
+export function translateRule(text: string, dr: number, dc: number): string {
+  if (!dr && !dc) return text
+  return rewrite(text, (t) => (t.t === 'ref' ? translateRef(t, dr, dc, true) : undefined))
+}
+
+/**
  * A formula written for the cell at row `r`, column `c` as a defined name says it, for cell A1: what is above it or
  * left of it goes round the edge of the sheet (see `movedBy`).
  */
 export function nameFrom(text: string, r: number, c: number): string {
-  const row = (at: number, fixed: boolean) => (fixed ? at : (at - r + MAX_ROW + 1) % (MAX_ROW + 1))
-  const col = (at: number, fixed: boolean) => (fixed ? at : (at - c + MAX_COL + 1) % (MAX_COL + 1))
+  const row = (at: number, fixed: boolean) => (fixed ? at : roundRow(at - r))
+  const col = (at: number, fixed: boolean) => (fixed ? at : roundCol(at - c))
   return rewrite(text, (t) => {
     if (t.t !== 'ref') return undefined
     const a = t.ref
@@ -69,9 +85,9 @@ export function nameFrom(text: string, r: number, c: number): string {
 
 /**
  * `translateFormula` of one text by many offsets (the cells of a shared formula): the text is read once.
- * Unlexable text is returned unchanged, as there.
+ * Unlexable text is returned unchanged, as there. `round`: `translateRule`, for the cells of a rule.
  */
-export function translator(text: string): (dr: number, dc: number) => string {
+export function translator(text: string, round = false): (dr: number, dc: number) => string {
   const lead = text.startsWith('=') ? '=' : ''
   const src = text.slice(lead.length)
   let refs: (Token & { t: 'ref' })[]
@@ -91,7 +107,7 @@ export function translator(text: string): (dr: number, dc: number) => string {
   return (dr, dc) => {
     if (!dr && !dc) return text
     let out = lead
-    for (let i = 0; i < refs.length; i++) out += between[i] + translateRef(refs[i], dr, dc)
+    for (let i = 0; i < refs.length; i++) out += between[i] + translateRef(refs[i], dr, dc, round)
     return out + tail
   }
 }
@@ -232,6 +248,46 @@ export function shiftFormulaBy(text: string, ops: readonly ShiftOp[], fixed: (k:
   })
 }
 
+/** the last row of a table's data is another one: the table took rows in at its end (`to` > `from`), or gave them back */
+export interface GrowOp {
+  sheet: string
+  /** the row of its header cells (without one, as `first`), its first row of data, its columns */
+  r0: number
+  first: number
+  c0: number
+  c1: number
+  /** the last row of its data before and after */
+  from: number
+  to: number
+}
+
+/**
+ * Rewrite the ranges that take in whole columns of a table (its data, with or without the header) after the table took
+ * rows in at its end: they end where it ends, as in Excel. A single cell, a range over part of the rows or past the
+ * columns stays. `home`: the sheet the formula is on; `at`: the cell it is in (none: a name, a chart).
+ * A range that only happens to reach the last row stays too: one with one end fixed and the other not, made to be filled
+ * down wherever it stands (a running total `SUM(B$2:B5)`, what is left `SUM(B2:B$5)`); one of a single row, read from
+ * that row; in the table, one that ends in the row of its own cell; and one that would come to hold its own cell (the
+ * total typed right below). `fixed`: of a rule, whose relative ends are another row for each cell.
+ */
+export function growRanges(text: string, op: GrowOp, home: string, at?: { r: number; c: number }, fixed?: boolean): string {
+  // (most formulas name no such row: they are not read)
+  if (!text.includes(String(op.from + 1))) return text
+  return rewrite(text, (t) => {
+    if (t.t !== 'ref' || t.ref.kind !== 'area') return undefined
+    const a = t.ref
+    if (a.r1 !== op.from || (a.r0 !== op.r0 && a.r0 !== op.first) || a.c0 < op.c0 || a.c1 > op.c1 || !sameSheet(a.sheet ?? home, op.sheet)) return undefined
+    if (a.ar0 !== a.ar1 || (fixed && !a.ar0)) return undefined
+    if (at && !a.ar0 && a.r0 === a.r1 && at.r === a.r0) return undefined
+    if (at && sameSheet(home, op.sheet)) {
+      const inTable = at.c >= op.c0 && at.c <= op.c1
+      if (!a.ar1 && at.r === a.r1 && inTable) return undefined
+      if (at.r > op.from && at.r <= op.to && ((at.c >= a.c0 && at.c <= a.c1) || (inTable && !a.ar1))) return undefined
+    }
+    return fmtRef({ ...a, r1: op.to }, t.sheetText)
+  })
+}
+
 /** cells moved from one place to another (cut and pasted): the block, as it was, and how far it went */
 export interface MoveOp {
   from: string
@@ -244,6 +300,11 @@ export interface MoveOp {
   dc: number
   /** only the fixed (`$`) rows / columns go along (see `ShiftOp.fixed`) */
   fixed?: boolean
+  /**
+   * the cells the block was put on were written over: what names them names them no more (see `landedOn`). `fixed`: only
+   * what names them by fixed (`$`) rows, as a formula does that each row of a table reads in its own row
+   */
+  over?: boolean | 'fixed'
   /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
   own?: LocalName
 }
@@ -287,6 +348,10 @@ export interface Sweep {
 
 const NO_SWEEP: Sweep = { r0: 0, c0: 0, r1: 0, c1: 0 }
 
+/** the rows (columns) `lo` to `hi` the cells of a rule read: of those that go on from the other end past `last`, the longer part */
+const moreOf = (sweep: Sweep | undefined, last: number, [lo, hi]: [number, number]): [number, number] =>
+  !sweep || hi <= last ? [lo, hi] : hi - last > last - lo + 1 ? [0, hi - last - 1] : [lo, last]
+
 /** the references a formula names */
 export function refsIn(text: string): RefAddr[] {
   const out: RefAddr[] = []
@@ -306,7 +371,9 @@ export function refsIn(text: string): RefAddr[] {
  * `sweep`: for the formula of a rule (conditional format, validation), which is written for one cell and read by
  * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
  * sweep), and follows only when all of those are in the block.
- * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`).
+ * What some of them read past the end of the sheet is at its other end (`translateRule`): the side more of them read counts.
+ * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`). One the block
+ * was put on loses the cells written over, where the move says so (`MoveOp.over`, see `landedOn`).
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
   return rewrite(op.own && !sameSheet(was, home) && sameSheet(was, op.from) ? nameSheets(text, op.from, op.own) : text, (t) => {
@@ -315,19 +382,21 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
     const sheet = a.sheet ?? was
     const s = sweep ?? NO_SWEEP
     // the first and last row (column) read, by any of the cells the formula is read for
-    const rows = [Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)), Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1))]
-    const cols = [Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)), Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1))]
+    const rows = moreOf(sweep, MAX_ROW, [Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)), Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1))])
+    const cols = moreOf(sweep, MAX_COL, [Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)), Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1))])
     const here = sameSheet(sheet, op.from)
     // (whole columns / rows are in a block that reaches from the first row / column to the last)
     const inside =
       here && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : rows[0] >= op.r0 && rows[1] <= op.r1) && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : cols[0] >= op.c0 && cols[1] <= op.c1)
     // (the cells of a rule read more than the reference says: an end is taken along only where each of them reads it)
     const swept = (!(a.ar0 && a.ar1) && s.r0 !== s.r1) || (!(a.ac0 && a.ac1) && s.c0 !== s.c1)
-    const ends = !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
+    const left = op.over && (op.over !== 'fixed' || (a.ar0 && a.ar1)) && !op.fixed && !inside && !swept && sameSheet(sheet, op.to) ? landedOn(a, op, here) : undefined
+    if (left === null) return refError(t)
+    const ends = !left && !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
     const target = inside ? op.to : sheet
     const local = sameSheet(target, home) && !(keep && a.sheet !== undefined)
     // as written: nothing of it moved, and it names its sheet as it has to
-    if (!inside && !ends && (a.sheet === undefined) === local) return undefined
+    if (!inside && !ends && !left && (a.sheet === undefined) === local) return undefined
     const goes = (fixed: boolean, by: number) => (op.fixed && !fixed ? 0 : by)
     const by = ends ?? (inside ? ALL_ENDS : NO_ENDS)
     const b: RefAddr = {
@@ -336,7 +405,9 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
       r1: a.r1 + (by.r1 ? goes(a.ar1, op.dr) : 0),
       c0: a.c0 + (by.c0 ? goes(a.ac0, op.dc) : 0),
       c1: a.c1 + (by.c1 ? goes(a.ac1, op.dc) : 0),
+      ...left,
     }
+    if (sweep && a.r1 <= MAX_ROW) [b.r0, b.c0, b.r1, b.c1] = [roundRow(b.r0), roundCol(b.c0), roundRow(b.r1), roundCol(b.c1)]
     // (whole columns have no row to move, whole rows no column)
     if (a.kind === 'cols') [b.r0, b.r1] = [a.r0, a.r1]
     if (a.kind === 'rows') [b.c0, b.c1] = [a.c0, a.c1]
@@ -367,6 +438,51 @@ export function stretched(a: Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1' | 'kind'>, 
     const e = end(op.dc, a.c0, a.c1, op.c0, op.c1)
     return e && (e === 'hi' ? { c1: true } : { c0: true })
   }
+  return undefined
+}
+
+type Block = Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1'>
+
+/**
+ * What a reference reads once the cut cells `op` moves were put on cells it reads, as Excel has it: the cells written
+ * over are none of its own any more. A single cell, or a range all of whose cells were, is gone (null: `#REF!`). A range
+ * is shorter by the rows (columns) written over at one end of it, across all of it; written over in the middle or in a
+ * part of its width it stays what it is (undefined).
+ * `here`: the block is of the same sheet, and may hold cells of the range itself. Where nothing of the range is left but
+ * those, it is where they are now: `B1:B6`, of which B1:B5 went to B4, is `B4:B8`. Where its first part went over its
+ * last one, or further, it goes from what is left to the end of that part: `B1:B6`, of which B1:B3 went to B5, is `B4:B7`.
+ * Where its middle went over its end and past it, it ends with it, so that none of its cells is left out: `B2:B6`, of
+ * which B3:B4 went to B6, is `B2:B7` (not measured in Excel).
+ */
+function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefined {
+  const g: Block = { r0: a.kind === 'cols' ? 0 : a.r0, r1: a.kind === 'cols' ? MAX_ROW : a.r1, c0: a.kind === 'rows' ? 0 : a.c0, c1: a.kind === 'rows' ? MAX_COL - 1 : a.c1 }
+  const { dr, dc } = op
+  const to: Block = { r0: op.r0 + dr, r1: op.r1 + dr, c0: op.c0 + dc, c1: op.c1 + dc }
+  const both = (x: Block, y: Block): Block | undefined => {
+    const m = { r0: Math.max(x.r0, y.r0), c0: Math.max(x.c0, y.c0), r1: Math.min(x.r1, y.r1), c1: Math.min(x.c1, y.c1) }
+    return m.r0 <= m.r1 && m.c0 <= m.c1 ? m : undefined
+  }
+  const within = (x: Block, y: Block) => x.r0 >= y.r0 && x.r1 <= y.r1 && x.c0 >= y.c0 && x.c1 <= y.c1
+  if (!both(g, to)) return undefined
+  const [high, wide] = [to.r0 <= g.r0 && to.r1 >= g.r1, to.c0 <= g.c0 && to.c1 >= g.c1]
+  const took = here ? both(g, op) : undefined
+  if (!took) {
+    if (high && wide) return null
+    if (wide && to.r0 <= g.r0) return { ...g, r0: to.r1 + 1 }
+    if (wide && to.r1 >= g.r1) return { ...g, r1: to.r0 - 1 }
+    if (high && to.c0 <= g.c0) return { ...g, c0: to.c1 + 1 }
+    if (high && to.c1 >= g.c1) return { ...g, c1: to.c0 - 1 }
+    return undefined
+  }
+  const beside: Block[] = [{ ...g, r1: took.r0 - 1 }, { ...g, r0: took.r1 + 1 }, { ...took, c0: g.c0, c1: took.c0 - 1 }, { ...took, c0: took.c1 + 1, c1: g.c1 }].filter((x) => x.r0 <= x.r1 && x.c0 <= x.c1)
+  if (beside.every((x) => within(x, to))) return { r0: took.r0 + dr, r1: took.r1 + dr, c0: took.c0 + dc, c1: took.c1 + dc }
+  // (its own cells are the first of the block: what else the block holds would come to lie among them)
+  if (wide && !dc && dr > 0 && op.r0 === g.r0 && to.r1 >= g.r1) return { ...g, r0: op.r1 + 1, r1: to.r1 }
+  if (wide && !dc && dr < 0 && op.r1 === g.r1 && to.r0 <= g.r0) return { ...g, r0: to.r0, r1: op.r0 - 1 }
+  if (high && !dr && dc > 0 && op.c0 === g.c0 && to.c1 >= g.c1) return { ...g, c0: op.c1 + 1, c1: to.c1 }
+  if (high && !dr && dc < 0 && op.c1 === g.c1 && to.c0 <= g.c0) return { ...g, c0: to.c0, c1: op.c0 - 1 }
+  if (wide && !dc && op.r0 > g.r0 && op.r1 < g.r1) return dr > 0 && to.r1 > g.r1 ? { ...g, r1: to.r1 } : dr < 0 && to.r0 < g.r0 ? { ...g, r0: to.r0 } : undefined
+  if (high && !dr && op.c0 > g.c0 && op.c1 < g.c1) return dc > 0 && to.c1 > g.c1 ? { ...g, c1: to.c1 } : dc < 0 && to.c0 < g.c0 ? { ...g, c0: to.c0 } : undefined
   return undefined
 }
 
@@ -1013,6 +1129,29 @@ export const isVolatile = (ast: Ast): boolean => callsAny(ast, VOLATILE)
 
 /** whether the formula calls a function that reads the order of the sheets */
 export const readsSheetOrder = (ast: Ast): boolean => callsAny(ast, SHEET_ORDER)
+
+/** functions that go on past a range of results shorter than the one they search: the arguments with the one searched and the results */
+const READS_ON: Record<string, [number, number]> = { SUMIF: [0, 2], AVERAGEIF: [0, 2], LOOKUP: [1, 2] }
+const READING_ON = new Set(Object.keys(READS_ON))
+
+/** The calls of a formula that may read more cells than it names: `SUMIF(A1:A9,">2",B1)` adds up cells of B1:B9. */
+export function readsOn(ast: Ast): { name: string; searched: Ast; results: Ast }[] {
+  if (!callsAny(ast, READING_ON)) return []
+  const out: { name: string; searched: Ast; results: Ast }[] = []
+  const walk = (n: Ast): void => {
+    if (n.type === 'call') {
+      const at = READING_ON.has(n.name) && READS_ON[n.name]
+      if (at && n.args.length > at[1]) out.push({ name: n.name, searched: n.args[at[0]], results: n.args[at[1]] })
+    }
+    if (n.type === 'invoke') walk(n.fn)
+    if (n.type === 'call' || n.type === 'invoke') n.args.forEach(walk)
+    else if (n.type === 'unary' || n.type === 'percent') walk(n.arg)
+    else if (n.type === 'binary' || n.type === 'range') [n.left, n.right].forEach(walk)
+    else if (n.type === 'union') n.items.forEach(walk)
+  }
+  walk(ast)
+  return out
+}
 
 function toRef(a: RefAddr): CellRef | RangeRef {
   const sheet = a.sheet === undefined ? {} : { sheet: a.sheet }

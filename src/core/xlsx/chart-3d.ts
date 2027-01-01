@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, invertFill, inverts, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -638,7 +638,10 @@ function barSolids(svg: Svg, g: ChartGroup, geo: BarGeo) {
         r1 = Math.max(0, 1 - (p1 - base) / span)
       }
       const solid = column(P, cc, zc, a, half, p0, p1, sidesOf(shape), r0, r1)
-      const { fill, look } = pointFill(s, k)
+      const own = pointFill(s, k)
+      // (one with a color chosen for it: a white one without its outline is not told from the background)
+      const chosen = raw < 0 && own.fill !== null && inverts(s, k) ? invertFill(s, k) : undefined
+      const { fill, look } = chosen ? { fill: chosen, look: undefined } : own
       const line = pointLine(s, k)
       if (fill === null && !line) return
       solids.push({ ...solid, fill: fill ?? 'none', ...(look ? { face: fillPaint(svg, fill, look) } : {}), line, key: [...order(solid.center, r), stacked ? Math.abs(p0 - base) : 0] })
@@ -724,13 +727,13 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, char
       const center = mean([...lo, ...hi])
       solids.push({ faces, center, ring: { lo: rimLo, hi: rimHi, closed: false }, fill: fill ?? 'none', ...(face ? { face } : {}), ref: TOP, line, key: [-view.depth(point((b0 + b1) / 2, R * 0.7, t / 2, o))] })
     }
-    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
+    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, '\n') : undefined
     if (label) {
       const out = outside || label.settings.pos === 'outEnd'
       const p = view.at(point(mid, out ? R * 1.18 : R * 0.65, t, o))
       const anchor = out ? (Math.sin(mid) >= 0 ? 'start' : 'end') : 'middle'
       const on = out ? undefined : { fill, look, w: 1.3 * R * Math.sin(Math.min(sweep, Math.PI) / 2), h: R * Math.sin(f) }
-      labels.push({ label, place: { x: p.x, y: p.y, anchor, on } })
+      labels.push({ label, place: { x: p.x, y: p.y, anchor, on, ...(out ? { edge: -Math.cos(mid) } : {}) } })
     }
     a += sweep
   })

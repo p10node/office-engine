@@ -1,5 +1,5 @@
 /** RTF table rows (`\trowd … \cellx … \row`) → w:tbl: a column grid from every row's cell boundaries, merges, borders, shading. */
-import { tblHeadXml, type TablePos } from '../word'
+import { RowMarks, spacingXml, tblHeadXml, type TablePos } from '../word'
 import { borderXml, shadeFill, shdXml, type Border, type Shade, type Side, type Tables } from './props'
 
 export interface Pad {
@@ -44,6 +44,9 @@ export interface RowDef {
   floats?: boolean
   brdr: Partial<Record<Side, Border>>
   pad: Pad
+  /** half the room between two cells (`\trspdl`…) and its unit (`\trspdfl`…: 3 twips) */
+  spacing?: number
+  spacingFts?: number
   cells: CellDef[]
   auto?: boolean
   /** \trwWidth and its unit (\trftsWidth) */
@@ -62,8 +65,8 @@ export class TableLevel {
   cells: string[] = []
   /** blocks of the current cell */
   cur: string[] = []
-  /** whether every finished cell of the current row is put in, and whether each is taken out, by tracked changes */
-  marked = { ins: true, del: true }
+  /** the tracked changes the finished cells of the current row are */
+  marked = new RowMarks()
   /** where in `cur` the paragraphs without \intbl begin that nothing of the row has followed yet */
   loose?: number
   /** the last row definition seen (rows without one of their own repeat it) */
@@ -111,6 +114,8 @@ function sharedEdges(def: RowDef, textWidth: number): number[] | undefined {
 
 /** the alignment as `w:jc` says it: in a right-to-left table it counts from the right, the side `\trqr` names */
 const rowJc = (def: RowDef) => (def.rtl && def.jc === 'right' ? undefined : def.jc)
+
+const rowSpacing = (def: RowDef) => (def.spacingFts === 3 ? (def.spacing ?? 0) : 0)
 
 /** The table's XML ('' when it has no cells). Cells and rows still open are closed. */
 export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string {
@@ -160,6 +165,7 @@ export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string 
   let x =
     `<w:tbl><w:tblPr>${tblHeadXml(first.floats ? first.pos : undefined, !!first.rtl)}<w:tblW w:w="${grid[grid.length - 1] - grid[0]}" w:type="dxa"/>` +
     (rowJc(first) ? `<w:jc w:val="${rowJc(first)}"/>` : '') +
+    (rowSpacing(first) ? spacingXml(rowSpacing(first)) : '') +
     `<w:tblInd w:w="${grid[0]}" w:type="dxa"/>` +
     (tblBorders ? `<w:tblBorders>${tblBorders}</w:tblBorders>` : '') +
     `<w:tblLayout w:type="${first.auto ? 'autofit' : 'fixed'}"/>` +
@@ -189,6 +195,7 @@ export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string 
     if (def.keep) trPr += '<w:cantSplit/>'
     if (def.rh) trPr += `<w:trHeight w:val="${Math.abs(def.rh)}" w:hRule="${def.rh < 0 ? 'exact' : 'atLeast'}"/>`
     if (def.hdr) trPr += '<w:tblHeader/>'
+    if (rowSpacing(def) !== rowSpacing(first)) trPr += spacingXml(rowSpacing(def))
     if (rowJc(def) && rowJc(def) !== rowJc(first)) trPr += `<w:jc w:val="${rowJc(def)}"/>`
     if (marks) trPr += marks
     x += `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}`

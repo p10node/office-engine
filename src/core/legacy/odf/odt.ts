@@ -8,8 +8,10 @@
  */
 import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
+import { changeCase, child, children, columnsOf, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
+import { type NoteProps, noteProps, rubyRun } from '../word'
+import { OdpStyles } from './odp-style'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
 import { numFmt } from './number-kinds'
@@ -93,6 +95,9 @@ const DRAW = new Set(['draw:frame', 'draw:a', 'draw:g', 'draw:custom-shape', 'dr
 /** the w:numFmt of page and note numbers; none said, or none shown: '' */
 const pageFmt = (f: string | undefined) => (f ? numFmt(f) : '')
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"'
+/** what the text under a phonetic guide can hold */
+const IN_RUBY = new Set(['text:span', 'text:s', 'text:tab'])
+const RUBY_ALIGN: Record<string, string> = dict({ left: 'left', center: 'center', right: 'right', 'distribute-letter': 'distributeLetter', 'distribute-space': 'distributeSpace' })
 const FIELD_SWITCH: Record<string, string> = dict({ i: ' \\* roman', I: ' \\* ROMAN', a: ' \\* alphabetic', A: ' \\* ALPHABETIC' })
 
 /** a numbering instance (w:num) and its counters */
@@ -139,6 +144,7 @@ const safeUri = (href: string) => href.trim().replace(/[\s"<>\\^`{|}]/g, (c) => 
 export class OdtConverter implements DrawHost, TableHost {
   private st: OdfPackage['styles']
   readonly sty: OdtStyles
+  readonly graphics: OdpStyles
 
   private docPart = new Part('word/document.xml')
   part = this.docPart
@@ -219,6 +225,7 @@ export class OdtConverter implements DrawHost, TableHost {
   ) {
     this.st = pkg.styles
     this.sty = new OdtStyles(pkg)
+    this.graphics = new OdpStyles(pkg)
     for (const c of children(child(pkg.stylesRoot, 'office:styles'), 'text:notes-configuration')) {
       const cls = c.attrs['text:note-class'] === 'endnote' ? 'endnote' : 'footnote'
       this.noteConf[cls] = c.attrs
@@ -237,6 +244,10 @@ export class OdtConverter implements DrawHost, TableHost {
   /** the mark of the table, row or cell an element is */
   mark(n: ONode): string {
     return this.marks ? mark(this.marks.id(n)) : ''
+  }
+
+  get byWord(): boolean {
+    return /^\s*MicrosoftOffice/i.test(this.pkg.generator)
   }
 
   /** the attribute naming the element an object, a link or a bookmark comes from */
@@ -310,6 +321,14 @@ export class OdtConverter implements DrawHost, TableHost {
 
   graphicProps(name: string | undefined): Record<string, string> {
     return this.sty.props('graphic', name, 'style:graphic-properties')
+  }
+
+  graphicColumns(name: string | undefined): ONode | undefined {
+    for (const s of this.sty.chain('graphic', name)) {
+      const cols = child(child(s, 'style:graphic-properties'), 'style:columns')
+      if (cols) return cols
+    }
+    return undefined
   }
 
   // ------------------------------------------------------------ blocks
@@ -467,7 +486,7 @@ export class OdtConverter implements DrawHost, TableHost {
     if (heading && info.outline !== heading && heading <= 9) outline = heading - 1
     const markRPr = rPrXml(rc.rp)
     const pPr = pPrXml(pp, { style: info.styleId, numPr, ind, markRPr, tabBase, inheritedTabs: info.tabs, sz: info.sz, outline })
-    this.push(out, `<w:p>${this.marks ? pPr.replace('<w:pPr>', '<w:pPr>' + this.mark(p)) : pPr}${runs.xml()}</w:p>`)
+    this.push(out, `<w:p>${this.marks ? pPr.replace('<w:pPr>', '<w:pPr>' + this.mark(p)) : pPr}${runs.xml(pp.bidi)}</w:p>`)
     if (ctx.top && pp.breakAfter) this.pendingBreak = pp.breakAfter
   }
 
@@ -604,14 +623,13 @@ export class OdtConverter implements DrawHost, TableHost {
   private section(n: ONode, out: string[], ctx: BlockCtx) {
     if (n.attrs['text:display'] === 'none') return
     const style = this.sty.chain('section', n.attrs['text:style-name'])[0]
-    const cols = child(child(style, 'style:section-properties'), 'style:columns')
-    const count = Math.max(1, Math.min(45, Number(cols?.attrs['fo:column-count'] ?? 1) || 1))
-    if (!ctx.top || count < 2 || this.inColumns) {
+    const cols = columnsOf(child(child(style, 'style:section-properties'), 'style:columns'))
+    if (!ctx.top || !cols || this.inColumns) {
       this.blocks(n.kids, out, ctx)
       return
     }
     const master = this.sect.master
-    this.closeSection({ master, type: 'continuous', cols: { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } })
+    this.closeSection({ master, type: 'continuous', cols: { ...cols, gap: cols.gap ?? 18 } })
     this.inColumns = true
     try {
       this.blocks(n.kids, out, ctx)
@@ -707,7 +725,7 @@ export class OdtConverter implements DrawHost, TableHost {
           })
           break
         case 'text:ruby':
-          this.within(n, runs, true, () => this.inline(child(n, 'text:ruby-base')?.kids ?? [], rc, runs, depth + 1))
+          this.within(n, runs, true, () => this.ruby(n, rc, runs, depth))
           break
         case 'text:sequence-decls':
           break
@@ -717,12 +735,41 @@ export class OdtConverter implements DrawHost, TableHost {
             this.markedFrame = n.name === 'draw:frame' ? n : undefined
             const x = this.drawn(n, this.sty.rPr(rc))
             this.markedFrame = undefined
-            runs.raw(x)
+            runs.raw(x, true)
             if (!x) this.point(n, runs)
             runs.space = false
           } else this.within(n, runs, true, () => this.inline(n.kids, rc, runs, depth + 1))
       }
     }
+  }
+
+  /** text:ruby: a phonetic guide over its text */
+  private ruby(n: ONode, rc: RunCtx, runs: Runs, depth: number) {
+    const base = child(n, 'text:ruby-base')
+    const guide = child(n, 'text:ruby-text')
+    const reading = guide ? textContent(guide).replace(/\s+/g, ' ').trim() : ''
+    const plain = (el: ONode): boolean => children(el).every((k) => IN_RUBY.has(k.name) && plain(k))
+    // (a run holds the text of a guide only: with anything else in it, the text stands without its guide)
+    if (!base || !reading || !plain(base)) return this.inline(base?.kids ?? [], rc, runs, depth + 1)
+    const inner = new Runs()
+    inner.space = runs.space
+    inner.last = runs.last
+    this.inline(base.kids, rc, inner, depth + 1)
+    if (!inner.length) return
+    const own = this.sty.charProps(guide!.attrs['text:style-name'], rc.sz)
+    // (half as large as the text where no style says how large)
+    const sz = own.sz ?? rc.sz / 2
+    const size = Math.max(2, Math.round(rc.sz * 2))
+    const align = this.sty.props('ruby', n.attrs['text:style-name'], 'style:ruby-properties')['style:ruby-align']
+    const direct = this.sty.direct(rc)
+    const rt = new Runs()
+    rt.text(reading, rPrXml({ ...direct, em: undefined, ...own, sz, szCs: sz }, rc.rStyle))
+    runs.raw(
+      rubyRun({ rPr: this.rPr(rc), align: RUBY_ALIGN[align ?? ''] ?? 'center', hps: Math.max(1, Math.round(sz * 2)), size, raise: Math.max(0, size - 2), lid: direct.langEa ?? own.langEa ?? 'ja-JP', rt: rt.xml(), base: inner.xml() }),
+      true,
+    )
+    runs.space = inner.space
+    runs.last = inner.last
   }
 
   private hyperlink(a: ONode, rc: RunCtx, runs: Runs, depth: number) {
@@ -850,9 +897,8 @@ export class OdtConverter implements DrawHost, TableHost {
       return
     }
     const instr = (page ? 'PAGE' : 'NUMPAGES') + (FIELD_SWITCH[n.attrs['style:num-format'] ?? ''] ?? '')
-    runs.raw(`<w:fldSimple w:instr=" ${instr} "><w:r>${this.rPr(rc)}<w:t>${escText(shown)}</w:t></w:r></w:fldSimple>`)
+    runs.field(shown, this.rPr(rc), (run) => `<w:fldSimple w:instr=" ${instr} ">${run}</w:fldSimple>`)
     runs.space = false
-    runs.last = shown
   }
 
   private note(n: ONode, rc: RunCtx, runs: Runs) {
@@ -895,6 +941,7 @@ export class OdtConverter implements DrawHost, TableHost {
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(
       `<w:r${own}>${rPrXml(sup(bodyStyle ? {} : this.sty.direct(rc)), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
+      true,
     )
   }
 
@@ -973,8 +1020,7 @@ export class OdtConverter implements DrawHost, TableHost {
     if (a['style:print-orientation'] === 'landscape' && pw < ph) [pw, ph] = [ph, pw]
     const mar = (s: string) => Math.max(0, toPt(a[`fo:margin-${s}`] ?? a['fo:margin']) ?? 56.7)
     const hfp = (kind: string) => child(child(pl, `style:${kind}-style`), 'style:header-footer-properties')?.attrs ?? {}
-    const cols = child(plp, 'style:columns')
-    const count = Math.max(1, Math.min(45, Number(cols?.attrs['fo:column-count'] ?? 1) || 1))
+    const cols = columnsOf(child(plp, 'style:columns'))
     return {
       m,
       pw: Math.min(Math.max(pw, 72), 1584),
@@ -985,7 +1031,7 @@ export class OdtConverter implements DrawHost, TableHost {
       mr: mar('right'),
       header: hfp('header'),
       footer: hfp('footer'),
-      cols: count > 1 ? { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } : undefined,
+      cols: cols && { ...cols, gap: cols.gap ?? 18 },
       numFmt: pageFmt(a['style:num-format']),
       bg: toHex(a['fo:background-color']),
     }
@@ -1046,6 +1092,19 @@ export class OdtConverter implements DrawHost, TableHost {
 
   private anyHeaders = false
 
+  /** how the notes are numbered: in each section, which Word goes by, and in the settings, which name the separators too */
+  private notePr(refs?: { foot: string; end: string }): string {
+    const of = (cls: 'footnote' | 'endnote'): NoteProps => {
+      const a = this.noteConf[cls]
+      // (the file counts from 0)
+      const start = Number(a['text:start-value'])
+      const at = a['text:start-numbering-at']
+      return { fmt: pageFmt(a['style:num-format']), start: start > 0 && start < 32767 ? Math.floor(start) + 1 : undefined, restart: at === 'page' ? 'eachPage' : at === 'chapter' ? 'eachSect' : undefined }
+    }
+    if (!refs) return noteProps('footnotePr', of('footnote'), 'decimal') + noteProps('endnotePr', of('endnote'), 'lowerRoman')
+    return noteProps('footnotePr', of('footnote'), '', refs.foot) + noteProps('endnotePr', of('endnote'), '', refs.end)
+  }
+
   private sectPrXml(s: Sect, prev: Sect | undefined): string {
     const l = this.layoutOf(s.master)
     // a first page style followed by another ("First Page" → "Default"): Word's different first page
@@ -1081,7 +1140,7 @@ export class OdtConverter implements DrawHost, TableHost {
     const type = s.type && prev ? `<w:type w:val="${s.type}"/>` : ''
     const pg = l.numFmt || s.pgStart ? `<w:pgNumType${l.numFmt ? ` w:fmt="${l.numFmt}"` : ''}${s.pgStart ? ` w:start="${s.pgStart}"` : ''}/>` : ''
     return (
-      `<w:sectPr>${refs}${type}<w:pgSz w:w="${tw(l.pw)}" w:h="${tw(l.ph)}"${l.pw > l.ph ? ' w:orient="landscape"' : ''}/>` +
+      `<w:sectPr>${refs}${this.notePr()}${type}<w:pgSz w:w="${tw(l.pw)}" w:h="${tw(l.ph)}"${l.pw > l.ph ? ' w:orient="landscape"' : ''}/>` +
       `<w:pgMar w:top="${tw(top)}" w:right="${tw(l.mr)}" w:bottom="${tw(bottom)}" w:left="${tw(l.ml)}" w:header="${tw(header)}" w:footer="${tw(footer)}" w:gutter="0"/>` +
       pg +
       (cols ? `<w:cols w:num="${cols.n}" w:space="${tw(cols.gap)}"${cols.sep ? ' w:sep="1"' : ''}/>` : '<w:cols w:space="720"/>') +
@@ -1108,6 +1167,7 @@ export class OdtConverter implements DrawHost, TableHost {
       for (const k of n.kids) if (typeof k !== 'string') k.name === 'draw:image' ? found.push(k) : k.name === 'draw:object' ? objects.push(k) : k.kids.length && walk(k)
     }
     for (const root of new Set([this.pkg.content, this.pkg.stylesRoot])) if (root) walk(root)
+    found.push(...this.graphics.fillImages.values())
     {
       for (const im of found) {
         const href = im.attrs['xlink:href']
@@ -1169,8 +1229,7 @@ export class OdtConverter implements DrawHost, TableHost {
           evenOdd: this.evenOdd,
           // (LibreOffice adds the spaces up unless the document says not to)
           addSpace: this.pkg.setting('AddParaTableSpacing') !== 'false',
-          footnotes: this.footnotes.length ? pageFmt(this.noteConf.footnote['style:num-format']) : undefined,
-          endnotes: this.endnotes.length ? pageFmt(this.noteConf.endnote['style:num-format']) : undefined,
+          notePr: this.notePr({ foot: this.footnotes.length ? '<w:footnote w:id="-1"/><w:footnote w:id="0"/>' : '', end: this.endnotes.length ? '<w:endnote w:id="-1"/><w:endnote w:id="0"/>' : '' }),
         }),
         type: `${WML}.settings+xml`,
         rel: 'settings',

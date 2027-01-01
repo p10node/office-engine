@@ -4,13 +4,46 @@
  * to the next. So a copy of all pages, or of a selection over more than one, is put together here.
  */
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
+import type { TextItem } from 'pdfjs-dist/types/src/display/api'
 import { getSel } from '../common/dom'
+
+type Item = Pick<TextItem, 'str' | 'dir' | 'width' | 'transform' | 'hasEOL'>
+
+/** the room between two words, by the size of the font: less is between letters (the space of a font is 0.2 to 0.35) */
+const WORD_GAP = 0.15
+
+/**
+ * Whether two pieces of a line stand apart as words do. A PDF need not hold spaces: those the print system of macOS
+ * writes have none. pdf.js puts them in for text from left to right, not beside a piece from right to left.
+ */
+function apart(a: Item, b: Item): boolean {
+  if (a.dir !== 'rtl' && b.dir !== 'rtl') return false
+  if (/\s$/.test(a.str) || /^\s/.test(b.str)) return false
+  const [x, y] = a.transform as number[]
+  const size = Math.hypot(x, y)
+  if (!size) return false
+  // (along the line, which can be turned; each piece from its left end, whichever way it is read)
+  const at = (p: Item) => (p.transform[4] * x + p.transform[5] * y) / size
+  return Math.max(at(b) - at(a) - a.width, at(a) - at(b) - b.width) > size * WORD_GAP
+}
 
 /** the text of a page as lines */
 async function pageText(page: PDFPageProxy): Promise<string> {
   const tc = await page.getTextContent()
   let s = ''
-  for (const it of tc.items) if ('str' in it) s += it.str + (it.hasEOL ? '\n' : '')
+  let last: Item | undefined
+  for (const it of tc.items) {
+    if (!('str' in it)) continue
+    if (it.str) {
+      if (last && apart(last, it)) s += ' '
+      last = it
+    }
+    s += it.str
+    if (it.hasEOL) {
+      s += '\n'
+      last = undefined
+    }
+  }
   return s.trimEnd()
 }
 

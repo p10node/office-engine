@@ -14,7 +14,7 @@ import {
 } from '../raw'
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
-import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
+import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation } from './parser'
 import { throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
@@ -196,7 +196,13 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
     for (const [k, v] of Object.entries(attrs)) setAttr(n, k, v)
   }
   put('off', { x: emu(box.x), y: emu(box.y) })
-  put('ext', { cx: emu(Math.max(1, box.w)), cy: emu(Math.max(1, box.h)) })
+  // (no side is made shorter than a pixel, but one that is stays as it is: a level line has no height, an upright one no width)
+  const ext = kidOf(x, 'ext')
+  const side = (v: number, attr: string) => {
+    const was = ext ? Number(getAttr(ext, attr)) / EMU_PER_PX : 1
+    return emu(Math.max(was >= 0 && was < 1 ? was : 1, v))
+  }
+  put('ext', { cx: side(box.w, 'cx'), cy: side(box.h, 'cy') })
   // a table, a chart or a diagram is not turned or flipped
   if (l !== 'graphicFrame') {
     // (whole 60000ths of a degree, under a full turn)
@@ -974,6 +980,15 @@ function textsOf(model: SlideModel): Map<string, TextBody> {
   return out
 }
 
+/** the text of the shape `sp`; an empty placeholder PowerPoint wrote without one gets an empty one, to hold what is set on it */
+function textOf(sp: RNode, A: string): RNode | undefined {
+  const had = kidOf(sp, 'txBody')
+  if (had || !kidOf(kidOf(kidOf(sp, 'nvSpPr'), 'nvPr'), 'ph')) return had
+  const body = el(prefixOf(sp.q) + 'txBody', {}, [el(A + 'bodyPr'), el(A + 'lstStyle'), el(A + 'p')])
+  setOrdered(sp, body, 'txBody', SP_ORDER)
+  return body
+}
+
 /**
  * Formats every text in `shape` (see the `format` operation). `read`: the slide as read before it, which says how large
  * a run without a size of its own is, and which paragraphs are in a list.
@@ -1032,7 +1047,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
   const visit = (n: RNode, sid: number | undefined) => {
     const l = local(n.q)
     if (l === 'sp') {
-      const body = kidOf(n, 'txBody')
+      const body = textOf(n, A)
       if (body) format(body, read.get(String(idOf(n))))
       return
     }
@@ -1123,7 +1138,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         let body: RNode | undefined
         walkOoxml(tree, (c) => {
           if (body) return true
-          if (local(c.q) === 'sp' && Number(getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')) === op.sid) body = kidOf(kidOf(c, 'txBody'), 'bodyPr')
+          if (local(c.q) === 'sp' && Number(getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')) === op.sid) body = kidOf(textOf(c, A), 'bodyPr')
         })
         if (body && getAttr(body, 'anchor') !== op.anchor) {
           setAttr(body, 'anchor', op.anchor)

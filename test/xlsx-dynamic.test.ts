@@ -1,7 +1,8 @@
 /** Dynamic array formulas in a workbook (spilling, #SPILL!, saving), defined names, tables and 3-D references. */
 import { describe, expect, test } from 'bun:test'
 import { shiftedClip } from '../src/core/xlsx/clip'
-import { at, book, openBook, rows } from './xlsx-builder'
+import { writeZip } from '../src/core/zipwrite'
+import { at, book, openBook, rows, unzip } from './xlsx-builder'
 
 const SHEET = 'xl/worksheets/sheet1.xml'
 type Opened = Awaited<ReturnType<typeof openBook>>
@@ -194,6 +195,69 @@ describe('dynamic array formulas', () => {
     expect(await o.formula(0, 0, 5)).toBe('=D1:D3*2')
     expect(await shown(o, ['E1', 'E3', 'F1', 'F3'])).toEqual(['20', '28', '0', '0'])
     expect(cellXml(await (await o.save()).text(SHEET), 'F1')).toMatch(/ cm="\d+"/)
+  })
+
+  test('nothing spills in a table, over its empty cells neither, nor into it from beside; one value fits', async () => {
+    const o = await openBook(
+      await book({
+        sheets: [{ name: 'S', rows: rows([[null, 'Item', 'Qty'], [null, 'a', 2]]), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' }],
+        types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+        parts: {
+          'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Stock" displayName="Stock" ref="B1:C4" totalsRowCount="1"><tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/></tableColumns></table>',
+          'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+        },
+      }),
+    )
+    // in the totals row, in the data, from the left into an empty cell; below and beside the table there is room
+    await o.set(0, 'B4', '=SEQUENCE(1,2)')
+    await o.set(0, 'B3', '=B2:C2')
+    await o.set(0, 'A3', '=SEQUENCE(1,2)')
+    await o.set(0, 'C3', '=SEQUENCE(1)')
+    await o.set(0, 'B5', '=SEQUENCE(1,2)')
+    await o.set(0, 'D1', '=SEQUENCE(2)')
+    expect(await shown(o, ['B4', 'C4', 'B3', 'A3', 'C3', 'B5', 'C5', 'D1', 'D2'])).toEqual(['#SPILL!', '', '#SPILL!', '#SPILL!', '1', '1', '2', '1', '2'])
+    // each is over its own cell in the file, and the same when it is opened again
+    const { blob, text } = await o.save()
+    expect(cellXml(await text(SHEET), 'B4')).toContain('<f t="array" ref="B4">')
+    expect(cellXml(await text(SHEET), 'C4')).toBe('')
+    expect(await shown(await openBook(blob), ['B4', 'C4', 'B3', 'A3', 'B5', 'C5'])).toEqual(['#SPILL!', '', '#SPILL!', '#SPILL!', '1', '2'])
+    // the table one row on: what fills the row under it goes along
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 2, n: 1 }])
+    expect(await shown(o, ['B5', 'B6', 'C6'])).toEqual(['#SPILL!', '1', '2'])
+  })
+
+  test('what touches a table by one row or column; a spill in a table that a version before saved', async () => {
+    const file = (ref: string, columns: string[], cells: Parameters<typeof rows>[0]) =>
+      book({
+        sheets: [{ name: 'S', rows: rows(cells), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' }],
+        types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+        parts: {
+          'xl/tables/table1.xml': `<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Stock" displayName="Stock" ref="${ref}" headerRowCount="0"><tableColumns count="${columns.length}">${columns.map((n, i) => `<tableColumn id="${i + 1}" name="${n}"/>`).join('')}</tableColumns></table>`,
+          'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="t" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+        },
+      })
+    const o = await openBook(await file('C3:D4', ['A', 'B'], []))
+    // from above, from the left, from its last row and its last column; then each one short of it
+    await o.set(0, 'C1', '=SEQUENCE(3)')
+    await o.set(0, 'A3', '=SEQUENCE(1,3)')
+    await o.set(0, 'C4', '=SEQUENCE(2)')
+    await o.set(0, 'D3', '=SEQUENCE(1,2)')
+    expect(await shown(o, ['C1', 'A3', 'C4', 'D3'])).toEqual(['#SPILL!', '#SPILL!', '#SPILL!', '#SPILL!'])
+    await o.set(0, 'C1', '=SEQUENCE(2)')
+    await o.set(0, 'A3', '=SEQUENCE(1,2)')
+    expect(await shown(o, ['C1', 'C2', 'A3', 'B3'])).toEqual(['1', '2', '1', '2'])
+    // the file of the workbook with the spill beside the table, the table one column wider: over the spill
+    const before = await openBook(await file('A1:A3', ['A'], []))
+    await before.set(0, 'B1', '=SEQUENCE(3)')
+    const { blob } = await before.save()
+    const parts = await unzip(blob)
+    const all = new Map(await Promise.all(parts.paths.map(async (p) => [p, await parts.text(p)] as [string, string])))
+    all.set('xl/tables/table1.xml', all.get('xl/tables/table1.xml')!.replace('A1:A3', 'A1:B3').replace('count="1"', 'count="2"').replace('</tableColumns>', '<tableColumn id="2" name="B"/></tableColumns>'))
+    all.set('xl/workbook.xml', all.get('xl/workbook.xml')!.replace(' fullCalcOnLoad="1"', ''))
+    const old = await openBook(await writeZip(all, blob.type))
+    // (computed with the first thing that is)
+    await old.set(0, 'F1', '=1+1')
+    expect(await shown(old, ['B1', 'B2', 'B3'])).toEqual(['#SPILL!', '', ''])
   })
 
   test('#SPILL! of a file read: cleared when the cell in the way is', async () => {
@@ -644,11 +708,12 @@ describe('IFS, SWITCH, LOOKUP and INDEX over arrays', () => {
       '=SUM(LOOKUP(A1:A3,A1:A3,C1:C3))', '=SUM(INDEX(B1:C3,0,{1,2}))', '=SUM(INDEX(C1:C3,{1,3}))', '=SUM(INDEX(B1:C3,{1;2},{1,2}))',
       // some elements match no test
       '=SUM(IFERROR(IFS(B1:B3>2,1),100))', '=SUM(SWITCH("cd",A1:A3,C1:C3,0))', '=SUM(IFS(FALSE,1,B1:B3>2,C1:C3,TRUE,B1:B3))',
-    ])).toEqual(['2', '50', '5', '111', '60', '67.5', '40', '34', '102', '20', '51.5'])
+    ])).toEqual(['2', '50', '5', '111', '60', '11.5', '40', '34', '102', '20', '51.5'])
     await o.set(0, 'E1', '=LOOKUP(A1:A3,A1:A3,C1:C3)')
     expect(await shown(o, ['E1', 'E2', 'E3'])).toEqual(['10', '20', '30'])
     await o.set(0, 'F1', '=INDEX(B1:C3,{3;1},0)')
-    expect(await shown(o, ['F1', 'G1', 'F2', 'G2'])).toEqual(['3.5', '30', '1.5', '10'])
+    // (of the whole row an element is, the first cell, #1705)
+    expect(await shown(o, ['F1', 'G1', 'F2', 'G2'])).toEqual(['3.5', '', '1.5', ''])
   })
 
   test('a branch not taken is not computed where nothing is an array', async () => {

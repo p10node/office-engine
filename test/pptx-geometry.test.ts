@@ -168,6 +168,11 @@ describe('preset shapes (#225)', () => {
     expect(e.text).toEqual({ x: 29.29, y: 14.64, w: 141.42, h: 70.72 })
     expect(e.sites).toHaveLength(8)
     expect(e.sites[0]).toEqual({ x: 100, y: 0, ang: 270 })
+    // a pie's is that of the ellipse it is cut from
+    expect(geometry.presetFrame('pie', 200, 100)!.text).toEqual(e.text)
+    // each has room for a text
+    const none = NAMES.filter((g) => [[200, 100], [100, 200]].some(([w, h]) => !(({ text }) => text.w > 0 && text.h > 0)(geometry.presetFrame(g, w, h)!)))
+    expect(none).toEqual([])
     expect(geometry.presetFrame('noSuchShape', 1, 1)).toBeNull()
   })
 

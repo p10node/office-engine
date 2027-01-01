@@ -71,3 +71,9 @@ export function stdWidth(code: number, bold: boolean): number {
 }
 
 export const isBold = (f: StdFont) => f.startsWith('Helvetica-Bold')
+
+/** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
+const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
+
+/** the bullet `text` as Helvetica can set it (never a `?`) */
+export const plainBullet = (text: string): string => text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))

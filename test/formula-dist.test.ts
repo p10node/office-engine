@@ -580,7 +580,7 @@ describe('beta and gamma family', () => {
       rel(`GAMMA.DIST(GAMMA.INV(${p},3.5,2),3.5,2,TRUE)`, p, 1e-10)
     }
     rel('BETA.INV(0.25,3,4,10,20)', 10 + 10 * (ev('BETA.INV(0.25,3,4)') as number), 1e-12)
-    expect(ev('BETA.INV(1,3,4,10,20)')).toBe(20)
+    expect(ev('BETA.INV(1,3,4,10,20)')).toEqual(E('#NUM!'))
     expect(ev('GAMMA.INV(0,3,2)')).toBe(0)
     // alpha = 1: exponential with mean beta
     rel('GAMMA.DIST(3,1,2,TRUE)', 1 - Math.exp(-1.5), 1e-14)
@@ -785,7 +785,7 @@ describe('discrete distributions', () => {
     rel('NEGBINOM.DIST(4,1,0.3,TRUE)', 1 - 0.7 ** 5, 1e-13)
     expect(ev('NEGBINOM.DIST(0,3,1,FALSE)')).toBe(1)
     expect(ev('NEGBINOM.DIST(2,3,1,FALSE)')).toBe(0)
-    expect(ev('NEGBINOM.DIST(2,3,0,FALSE)')).toBe(0)
+    expect(ev('NEGBINOM.DIST(2,3,0,FALSE)')).toEqual(E('#NUM!'))
     // truncation
     expect(ev('NEGBINOM.DIST(10.9,5.9,0.25,FALSE)')).toBe(ev('NEGBINOM.DIST(10,5,0.25,FALSE)'))
     // Poisson
@@ -859,7 +859,6 @@ describe('discrete distributions', () => {
       ['WEIBULL(1,0,2,TRUE)', '#NUM!'],
       ['WEIBULL.DIST(1,2,0,FALSE)', '#NUM!'],
       ['WEIBULL.DIST(0,0.5,2,FALSE)', '#NUM!'],
-      ['PERMUT(0,0)', '#NUM!'],
       ['PERMUT(-1,2)', '#NUM!'],
       ['PERMUT(3,-1)', '#NUM!'],
       ['PERMUT(3,4)', '#NUM!'],
@@ -973,12 +972,17 @@ describe('very large parameters', () => {
 // ---------------------------------------------------------------- Google Sheets
 
 describe('MARGINOFERROR', () => {
-  test('z · s / √n', () => {
+  test('t · s / √n (#1571)', () => {
+    // the list of the report, and what Google Sheets gives for it
+    rel('MARGINOFERROR({100;250.5;300;-40;0;175;410},0.95)', 150.5070685, 1e-9)
     // R1:R4 = 4, 8, 6, 9: mean 6.75, sample sd √(14.75/3)
     const sd = Math.sqrt(14.75 / 3)
-    rel('MARGINOFERROR(R1:R4,0.95)', (ev('NORM.S.INV(0.975)') as number) * sd / 2, 1e-12)
-    // it is CONFIDENCE.NORM for the sample sd
-    rel('MARGINOFERROR(R1:R4,0.9)', ev(`CONFIDENCE.NORM(0.1,${sd},4)`) as number, 1e-12)
+    rel('MARGINOFERROR(R1:R4,0.95)', (ev('T.INV.2T(0.05,3)') as number) * sd / 2, 1e-12)
+    // "is equal to CONFIDENCE.T(1 - confidence, STDEV(range), COUNT(range))" (Google's help)
+    rel('MARGINOFERROR(R1:R4,0.9)', ev(`CONFIDENCE.T(0.1,${sd},4)`) as number, 1e-12)
+    // two values, and values that are all the same
+    rel('MARGINOFERROR({1,3},0.5)', 1, 1e-12)
+    expect(ev('MARGINOFERROR({5,5,5},0.95)')).toBe(0)
     // text and blanks are skipped
     expect(ev('MARGINOFERROR(Q1:Q4,0.95)')).toBe(ev('MARGINOFERROR({1,2,3},0.95)'))
   })

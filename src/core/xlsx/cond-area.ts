@@ -7,17 +7,16 @@ import type { Range } from './types'
 /** columns (or rows) from the first to the last, apart from one another and in order */
 export type Span = [number, number]
 
-/** by row, then column: the order in which the first of a rule's ranges holds the cell its formulas are written for */
+/** by row, then column */
 export const byTop = (a: Range, b: Range) => a.r0 - b.r0 || a.c0 - b.c0
 
 /**
- * The range with the top-left-most cell: a rule's formulas are written for its first cell, whatever the order the
- * ranges are listed in. Where no range holds the corner of the box around them all, it is the topmost, of those the
- * leftmost. This rests on LibreOffice (`ScRangeList::GetTopLeftCorner`) and Apache POI, which do not take the range
- * listed first; it is not checked in Excel, and where no range starts both topmost and leftmost the two differ from
- * each other (LibreOffice takes the leftmost column first).
+ * The cell the formulas of a rule (conditional format, validation) are written for: the top left corner of the box
+ * around all its ranges, which may be on none of them, in whatever order they are listed. So Excel reads and writes
+ * them: `B3>5` on `D3:D9 B6:B12` compares each cell with 5.
  */
-export const originOf = (ranges: Range[]): Range => ranges.reduce((a, b) => (byTop(b, a) < 0 ? b : a))
+export type Corner = Pick<Range, 'r0' | 'c0'>
+export const originOf = (ranges: Corner[]): Corner => ranges.reduce((a, g) => ({ r0: Math.min(a.r0, g.r0), c0: Math.min(a.c0, g.c0) }), ranges[0])
 
 /** `spans` (in any order; reused) as spans apart from one another, in order */
 function merged(spans: Span[]): Span[] {
@@ -55,8 +54,8 @@ export function within(spans: Span[], x: number): boolean {
 }
 
 export class Area {
-  /** the range whose first cell the rule's formulas are written for */
-  readonly origin: Range
+  /** the cell the rule's formulas are written for */
+  readonly origin: Corner
   /** the rows the ranges are on */
   readonly rows: Span[]
   readonly lastRow: number
@@ -69,10 +68,14 @@ export class Area {
   private readonly cols: Span[]
   private seg = -1
   private spans: Span[] = []
+  /** the spans of the same rows, those of each range, where two ranges have a cell in common */
+  private over: Span[] | undefined
+  /** the cells of all the ranges, one that is in two of them twice */
+  readonly size: number
 
   constructor(ranges: Range[]) {
     const list = (this.list = [...ranges].sort(byTop))
-    this.origin = list[0]
+    this.origin = originOf(list)
     this.starts = Int32Array.from(list, (g) => g.r0)
     this.ends = new Int32Array(4 * list.length)
     const build = (node: number, lo: number, hi: number): number => {
@@ -83,6 +86,7 @@ export class Area {
     this.lastRow = build(1, 0, list.length)
     this.rows = merged(list.map((g): Span => [g.r0, g.r1]))
     this.cols = merged(list.map((g): Span => [g.c0, g.c1]))
+    this.size = list.reduce((n, g) => n + (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1), 0)
     this.edges = Int32Array.from(list.flatMap((g) => [g.r0, g.r1 + 1])).sort()
   }
 
@@ -104,7 +108,17 @@ export class Area {
     }
     walk(1, 0, this.list.length)
     this.seg = seg
-    return (this.spans = merged(found))
+    const width = (spans: Span[]) => spans.reduce((n, [a, b]) => n + b - a + 1, 0)
+    const each = found.length > 1 ? found.map(([a, b]): Span => [a, b]) : found
+    this.spans = merged(found)
+    this.over = found.length > 1 && width(each) > width(this.spans) ? each : undefined
+    return this.spans
+  }
+
+  /** how many of the ranges a cell the rule is on is in: Excel counts it as often */
+  times(r: number, c: number): number {
+    this.row(r)
+    return this.over ? this.over.filter(([a, b]) => c >= a && c <= b).length : 1
   }
 
   has(r: number, c: number): boolean {

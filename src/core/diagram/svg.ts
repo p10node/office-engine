@@ -309,6 +309,14 @@ export function labelText(s: string): string {
 }
 
 /** Mermaid "`markdown string`": the text without the markup */
-export const unMarkdown = (s: string) => s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, '$1$2').replace(/(^|\W)[*_](\S.*?\S|\S)[*_](?=\W|$)/g, '$1$2')
+export function unMarkdown(s: string): string {
+  s = s.replace(/\*\*(.+?)\*\*/gs, '$1')
+  // Nothing after the last `__` that can close is searched: a label may have thousands of lines, each with one that
+  // opens, and each would look through all that follow.
+  let end = s.lastIndexOf('__')
+  while (end > 0 && /^[\p{L}\p{N}]/u.test(s.slice(end + 2, end + 4))) end = s.lastIndexOf('__', end - 1)
+  if (end > 0) s = s.slice(0, end + 2).replace(/(?<![\p{L}\p{N}])__(.+?)__(?![\p{L}\p{N}])/gsu, '$1') + s.slice(end + 2)
+  return s.replace(/(^|\W)[*_](\S|\S.*?\S)[*_](?=\W|$)/g, '$1$2')
+}
 
 export class DiagramError extends Error {}

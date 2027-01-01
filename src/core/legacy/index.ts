@@ -15,7 +15,7 @@ import { ODF_PASSWORD_MESSAGE } from './odf/common'
 import { pptToPptx } from './ppt'
 import { type DocProps, oleProps } from './props'
 import { decryptPpt } from './ppt/decrypt'
-import { rtfToDocx } from './rtf'
+import { convertedRtf } from './rtf'
 import { biffToXlsx, xlsStream } from './xls'
 import { decryptXls } from './xls/decrypt'
 
@@ -135,7 +135,7 @@ export async function convertBiff(bytes: Uint8Array, password?: string, props?: 
 
 /** Converts an RTF file. */
 export async function convertRtf(bytes: Uint8Array): Promise<Converted> {
-  return { file: await rtfToDocx(bytes), format: 'rtf' }
+  return { ...(await convertedRtf(bytes)), format: 'rtf' }
 }
 
 /** Converts an OpenDocument package, or null when the ZIP is not one. `native`: it is to be saved in its own format (text documents). */

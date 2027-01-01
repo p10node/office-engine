@@ -20,7 +20,7 @@ function proper(s: string): string {
   let prevLetter = false
   for (const ch of s) {
     const isLetter = ch.toLowerCase() !== ch.toUpperCase()
-    out += isLetter ? (prevLetter ? ch.toLowerCase() : ch.toUpperCase()) : ch
+    out += isLetter ? (prevLetter ? lower(ch) : upper(ch)) : ch
     prevLetter = isLetter
   }
   return out
@@ -38,6 +38,35 @@ function find(needle: string, hay: string, start: number, ci: boolean): number {
   const i = wildcard(needle).search(hay.slice(start - 1))
   if (i < 0) throw ERR.VALUE
   return i + start
+}
+
+/** upper or lower case as Excel writes it: a letter becomes one other letter, or stays where its other form is longer (`ß`, `ﬁ`) (#1706) */
+function cased(s: string, change: (s: string) => string): string {
+  const all = change(s)
+  if (all.length === s.length) return all
+  let out = ''
+  for (const ch of s) {
+    const other = change(ch)
+    out += other.length === ch.length ? other : ch
+  }
+  return out
+}
+const upper = (s: string) => cased(s, (x) => x.toUpperCase())
+const lower = (s: string) => cased(s, (x) => x.toLowerCase())
+
+/** where a text was looked for last, and the places found so far: an array of numbers (`SUBSTITUTE(A1,"a","b",SEQUENCE(99))`) asks for one after the other */
+let places = { s: '', from: '', at: [] as number[] }
+
+/** where the `nth` place of `from` in `s` begins, -1 if there is none. They may overlap: the second "aa" of "aaaa" begins at the second letter (#1707) */
+function nthPlace(s: string, from: string, nth: number): number {
+  if (places.s !== s || places.from !== from) places = { s, from, at: [] }
+  const { at } = places
+  while (at.length < nth) {
+    const i = s.indexOf(from, at.length ? at[at.length - 1] + 1 : 0)
+    if (i < 0) return -1
+    at.push(i)
+  }
+  return at[nth - 1]
 }
 
 export const TEXT: Record<string, FnDef> = {
@@ -64,7 +93,8 @@ export const TEXT: Record<string, FnDef> = {
     const s = delims.length < 2 ? parts.join(delims[0] ?? '') : parts.map((p, i) => (i ? delims[(i - 1) % delims.length] : '') + p).join('')
     if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
     return s
-  }),
+    // (the empty ones are left out when it is not said whether they are, as in Excel; a reference to an empty cell is FALSE)
+  }, [1]),
   LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
   RIGHT: S(1, 2, (a) => {
     const s = str(a[0])
@@ -79,8 +109,8 @@ export const TEXT: Record<string, FnDef> = {
     return s.substr(start - 1, len(k))
   }),
   LEN: S(1, 1, ([x]) => str(x).length),
-  UPPER: S(1, 1, ([x]) => str(x).toUpperCase()),
-  LOWER: S(1, 1, ([x]) => str(x).toLowerCase()),
+  UPPER: S(1, 1, ([x]) => upper(str(x))),
+  LOWER: S(1, 1, ([x]) => lower(str(x))),
   PROPER: S(1, 1, ([x]) => proper(str(x))),
   TRIM: S(1, 1, ([x]) => str(x).replace(/ {2,}/g, ' ').replace(/^ | $/g, '')),
   SUBSTITUTE: S(3, 4, (a) => {
@@ -91,11 +121,8 @@ export const TEXT: Record<string, FnDef> = {
     if (a.length < 4) return s.split(from).join(to)
     const nth = whole(a[3])
     if (nth < 1) throw ERR.VALUE
-    let idx = -1
-    for (let k = 0; k < nth; k++) {
-      idx = s.indexOf(from, idx + (k ? from.length : 1))
-      if (idx < 0) return s
-    }
+    const idx = nthPlace(s, from, nth)
+    if (idx < 0) return s
     return s.slice(0, idx) + to + s.slice(idx + from.length)
   }),
   REPLACE: S(4, 4, ([t, st, n, nw]) => {
@@ -207,7 +234,7 @@ export const TEXT: Record<string, FnDef> = {
   JIS: S(1, 1, ([x]) => toFullWidth(str(x))),
   // the reading of a text is kept by the file for Japanese only: any other text reads as itself
   PHONETIC: A(1, 1, ([v], ev) => {
-    if (!(v instanceof RangeV)) throw ERR.NA
+    if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.NA
     return str(ev.cell(v.sheet, v.r0, v.c0))
   }),
 
@@ -397,8 +424,8 @@ function around(a: Val[], ev: Ev, before: boolean): Value {
 const THAI_DIGITS = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า']
 const THAI_PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน']
 
-/** a whole number below a million in Thai words */
-function thaiGroup(n: number): string {
+/** a whole number below a million in Thai words; `after`: there are millions before it */
+function thaiGroup(n: number, after = false): string {
   let out = ''
   const digits = String(n)
   for (let i = 0; i < digits.length; i++) {
@@ -408,7 +435,7 @@ function thaiGroup(n: number): string {
     if (place === 1 && d === 1) out += THAI_PLACES[1]
     else if (place === 1 && d === 2) out += 'ยี่' + THAI_PLACES[1]
     // a final one after anything else is "et"
-    else if (place === 0 && d === 1 && digits.length > 1) out += 'เอ็ด'
+    else if (place === 0 && d === 1 && (after || digits.length > 1)) out += 'เอ็ด'
     else out += THAI_DIGITS[d] + THAI_PLACES[place]
   }
   return out
@@ -417,7 +444,7 @@ function thaiGroup(n: number): string {
 function thaiNumber(n: number): string {
   if (n === 0) return ''
   const high = Math.floor(n / 1e6)
-  return (high ? thaiNumber(high) + 'ล้าน' : '') + thaiGroup(n % 1e6)
+  return (high ? thaiNumber(high) + 'ล้าน' : '') + thaiGroup(n % 1e6, high > 0)
 }
 
 function bahtText(x: number): string {

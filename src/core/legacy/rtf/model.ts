@@ -44,6 +44,10 @@ export interface State {
   uc: number
   /** \af sets the East Asian font (after \dbch) */
   dbch: boolean
+  /** the last of `\rtlch` and `\ltrch`: the text runs from right to left */
+  rtl?: boolean
+  /** `\fcs1` after it: the text is of a complex script */
+  cs1?: boolean
   story: Story
   link?: string
   acc?: TextAcc
@@ -59,6 +63,19 @@ export interface State {
   onEnd?: (s: State) => void
   /** opened without a group of its own: the group around ends with it */
   within?: boolean
+}
+
+/**
+ * The character properties of a state with its direction in them. (Word says a direction twice for every run, nearly
+ * always left to right: the properties are only made anew where it is another than they have.)
+ */
+export function directed(s: State): Chp {
+  const { rtl = false, cs1 = false } = s
+  if (rtl !== !!s.ch.rtl || cs1 !== !!s.ch.cs1) {
+    s.ch = { ...s.ch, rtl, cs1 }
+    s.chOwn = true
+  }
+  return s.ch
 }
 
 export interface Field {
@@ -99,6 +116,8 @@ export interface Shape {
   story?: Story
   /** the group it is in */
   parent?: Shape
+  /** what stands for it in a reader without shapes was read in its place */
+  result?: boolean
   /** of a `\do` drawing object: its `\dp…` words and the points of its line */
   dp?: { words: Map<string, number>; points: number[] }
   /** of a group in the line: the graphics of its shapes */
@@ -138,6 +157,8 @@ export interface Sect {
   pgnFmt?: string
   vAlign?: string
   textFlow?: number
+  /** its columns go from right to left */
+  rtl?: boolean
   hf: Partial<Record<HfKind, { xml: string; part: Part }>>
 }
 

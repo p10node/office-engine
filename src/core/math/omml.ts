@@ -176,7 +176,8 @@ class Writer {
           return lines ? `<m:e>${borderBox(lines, n ? this.node(n, color) : '')}</m:e>` : this.arg('e', n, color)
         }
         const body = rows.map((r) => `<m:mr>${Array.from({ length: cols }, (_, c) => cell(r.k?.[c])).join('')}</m:mr>`).join('')
-        return `<m:m><m:mPr><m:mcs>${mcs}</m:mcs></m:mPr>${body}</m:m>`
+        // (a cell with nothing in it is an empty square in Word unless told otherwise)
+        return `<m:m><m:mPr>${body.includes('<m:e/>') ? '<m:plcHide m:val="1"/>' : ''}<m:mcs>${mcs}</m:mcs></m:mPr>${body}</m:m>`
       }
       case 'mphantom':
         return `<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr><m:e>${this.row(k, color)}</m:e></m:phant>`

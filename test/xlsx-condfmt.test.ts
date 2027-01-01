@@ -287,6 +287,32 @@ describe('color scales, data bars, icon sets', () => {
     ])
   })
 
+  test('the numbers are hidden where the sheet\'s rule or its extension says so, of bars and of icons (#1600)', async () => {
+    const hidden = async (tail: string) => {
+      const l = await looks(await open(column([-25, 50, 75]), tail))
+      return ['A1', 'A2', 'A3'].map((a) => !!l[a]?.hide && !!(l[a]?.bar ?? l[a]?.icon)).join()
+    }
+    const sheetHides = paired.replace('<dataBar>', '<dataBar showValue="0">')
+    expect(sheetHides).not.toBe(paired)
+    expect(await hidden(sheetHides + x14Bar(''))).toBe('true,true,true')
+    expect(await hidden(paired + x14Bar('showValue="0"'))).toBe('true,true,true')
+    expect(await hidden(sheetHides + x14Bar('showValue="0"'))).toBe('true,true,true')
+    // (the rule alone, without an extension; nothing said, or said to be shown)
+    expect(await hidden(sheetHides)).toBe('true,true,true')
+    expect(await hidden(paired + x14Bar(''))).toBe('false,false,false')
+    expect(await hidden(paired.replace('<dataBar>', '<dataBar showValue="1">') + x14Bar('showValue="1"'))).toBe('false,false,false')
+    // the bar is still the one the extension describes
+    const l = await looks(await open(column([-25, 50, 75]), sheetHides + x14Bar('gradient="0"', fill)))
+    expect(l.A3).toEqual({ bar: { from: 0.25, to: 1, color: '#00b050', axis: 0.25, axisColor: '#000000' }, hide: true })
+    const set = (tag: string, attrs: string, at: string) => `<${tag}iconSet iconSet="3Flags"${attrs}>${at}</${tag}iconSet>`
+    const icons = (own: string, more: string) =>
+      cf('A1:A3', rule('iconSet', '', `${set('', own, cfvo('percent', 0) + cfvo('percent', 33) + cfvo('percent', 67))}<extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="${X14}"><x14:id>{A}</x14:id></ext></extLst>`)) +
+      `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="${X14}" xmlns:xm="${XM}"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="iconSet" id="{A}">${set('x14:', more, [0, 33, 67].map((n) => `<x14:cfvo type="percent"><xm:f>${n}</xm:f></x14:cfvo>`).join(''))}</x14:cfRule><xm:sqref>A1:A3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>`
+    expect(await hidden(icons(' showValue="0"', ''))).toBe('true,true,true')
+    expect(await hidden(icons('', ' showValue="0"'))).toBe('true,true,true')
+    expect(await hidden(icons('', ''))).toBe('false,false,false')
+  })
+
   test('a paired extension without a fill color takes that of the sheet rule, as Excel writes it', async () => {
     const [negative, positive] = await barsOf(paired + x14Bar(''))
     expect([negative!.color, positive!.color, positive!.axis]).toEqual(['#ff0000', '#638ec6', 0.25])
@@ -328,7 +354,7 @@ describe('how rules combine', () => {
   test('number format, borders, underline and strike over what the cell has', async () => {
     const o = await open([[{ s: 0, v: 5 }, { s: 2, v: 5 }]], cf('A1:B1', rule('cellIs', 'dxfId="2" operator="equal"', f('5')), rule('cellIs', 'dxfId="3" operator="equal"', f('5'))))
     const l = await looks(o)
-    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
+    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', ruleSides: 2, fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
     expect(l.B1.css!.textDecoration).toBe('line-through')
   })
 
@@ -595,7 +621,7 @@ describe('a rule on many ranges', () => {
         expect(area.touches(r, r + 3)).toBe(ranges.some((g) => g.r0 < r + 3 && g.r1 >= r))
       }
       expect(area.lastRow).toBe(Math.max(...ranges.map((g) => g.r1)))
-      expect(area.origin).toBe(originOf(ranges))
+      expect(area.origin).toEqual(originOf(ranges))
     }
   })
 
@@ -790,14 +816,15 @@ describe('rows and columns deleted through the first cell of a rule', () => {
   test('a rule that compares a cell with the one above keeps comparing after rows at its start are deleted', async () => {
     expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1)).toEqual([['A2:A5', 'A2<>A1']])
     expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1, 2)).toEqual([['A2:A4', 'A2<>A1']])
-    // (in row 1 there is no cell above: the reference stays #REF!)
-    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 0)).toEqual([['A1:A5', 'A1<>#REF!']])
+    // (in row 1 the cell above is the last one of the column. Excel writes #REF! for that cell, and a rule of its own)
+    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 0)).toEqual([['A1:A5', 'A1<>A1048576']])
   })
 
   test('the first cell may move to another range, with another column', async () => {
-    // (C2 goes; A4 is first then: D$9 two columns to the left, and two rows up)
-    expect(await after(expr('C2:C6 A4:A8', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['C2:C4 A2:A6', 'B$7=100']])
-    expect(await after(expr('C2:C3 A10:A12', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['A8:A10', 'B$7=100']])
+    // (written for A2, the corner around both ranges, before it and after)
+    expect(await after(expr('C2:C6 A4:A8', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['C2:C4 A2:A6', 'D$7=100']])
+    // (C2 goes, and column C with it: A10 is the first cell left, which read the same as A2)
+    expect(await after(expr('C2:C3 A10:A12', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['A8:A10', 'D$7=100']])
   })
 
   test('rows and columns inserted, or deleted elsewhere, leave the formula as before', async () => {
@@ -807,10 +834,10 @@ describe('rows and columns deleted through the first cell of a rule', () => {
     expect(await after(expr('B2:C6', 'B2>4'), 'insertCols', 0)).toEqual([['C2:D6', 'C2>4']])
   })
 
-  test('a cell that is deleted is still #REF!, one that would be off the sheet too, and a rule with no cells left goes', async () => {
+  test('a cell that is deleted is still #REF!, and a rule with no cells left goes', async () => {
     expect(await after(expr('A2:A6', '$C$3>0'), 'deleteRows', 2)).toEqual([['A2:A5', '#REF!>0']])
-    // (from A10, what C2 read to its left is left of the sheet)
-    expect(await after(expr('C2:C3 A10 C12', 'B2>0'), 'deleteRows', 1, 2)).toEqual([['A8 C10', '#REF!>0']])
+    // (each cell reads the one to its right)
+    expect(await after(expr('C2:C3 A10 C12', 'B2>0'), 'deleteRows', 1, 2)).toEqual([['A8 C10', 'B8>0']])
     expect(await after(expr('A2:B3', '$A2>4'), 'deleteRows', 1, 2)).toEqual([])
   })
 

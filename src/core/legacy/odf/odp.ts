@@ -189,7 +189,7 @@ export class OdpConverter {
     const bodyBox = this.placeholderBox(m, 'outline') ?? { x: W * 0.05, y: H * 0.23, w: W * 0.9, h: H * 0.66, rot: 0, flipH: false, flipV: false }
     const titleProps = this.styleProps(m, m.frames.get('title'), 'title')
     const bodyProps = this.styleProps(m, m.frames.get('outline'), 'outline1')
-    const empty = (p: Props, frame: boolean) => `<p:txBody>${bodyPrXml(p.g, p.p, { frame, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', p.t, env)}</a:p></p:txBody>`
+    const empty = (p: Props, frame: boolean) => `<p:txBody>${bodyPrXml(p, { frame, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', p.t, env)}</a:p></p:txBody>`
     shapes += this.phShape(env, '<p:ph type="title"/>', 'Title Placeholder', titleBox, empty(titleProps, true))
     shapes += this.phShape(env, '<p:ph type="body" idx="1"/>', 'Text Placeholder', bodyBox, empty(bodyProps, true))
     for (const cls of FOOTERS) {
@@ -198,7 +198,7 @@ export class OdpConverter {
       if (!f || !box) continue
       const props = this.styleProps(m, f, 'backgroundobjects')
       const paras = drawer.paragraphs(f) || `<a:p>${rPrXml('endParaRPr', props.t, env)}</a:p>`
-      shapes += this.phShape(env, PH[cls], cls === 'footer' ? 'Footer Placeholder' : cls === 'date-time' ? 'Date Placeholder' : 'Slide Number Placeholder', box, `<p:txBody>${bodyPrXml(props.g, props.p, { frame: true, autoGrow: false })}<a:lstStyle/>${paras}</p:txBody>`)
+      shapes += this.phShape(env, PH[cls], cls === 'footer' ? 'Footer Placeholder' : cls === 'date-time' ? 'Date Placeholder' : 'Slide Number Placeholder', box, `<p:txBody>${bodyPrXml(props, { frame: true, autoGrow: false })}<a:lstStyle/>${paras}</p:txBody>`)
     }
     // the master's own drawings
     const own = children(m.node).filter((k) => !k.attrs['presentation:class'] || !['title', 'outline', 'subtitle', 'notes', 'date-time', 'footer', 'page-number', 'header', 'handout', 'page'].includes(k.attrs['presentation:class']))
@@ -253,7 +253,7 @@ export class OdpConverter {
       // the subtitle's look: the master's subtitle style
       const sub = this.styles.full('presentation', `${m.name}-subtitle`)
       const lst = `<a:lstStyle>${lvlXml(1, sub, undefined, { ...env, master: false }, false)}</a:lstStyle>`
-      shapes += this.phShape(env, '<p:ph type="subTitle" idx="1"/>', 'Subtitle', this.placeholderBox(m, 'outline'), `<p:txBody>${bodyPrXml(sub.g, sub.p, { frame: true, autoGrow: false })}${lst}<a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`)
+      shapes += this.phShape(env, '<p:ph type="subTitle" idx="1"/>', 'Subtitle', this.placeholderBox(m, 'outline'), `<p:txBody>${bodyPrXml(sub, { frame: true, autoGrow: false })}${lst}<a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody>`)
     }
     for (const cls of FOOTERS) if (m.frames.has(cls)) shapes += this.phShape(env, PH[cls], cls, undefined, p)
     const names: Record<LayoutKind, string> = { obj: 'Title and Content', title: 'Title Slide', blank: 'Blank' }

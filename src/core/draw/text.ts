@@ -75,8 +75,11 @@ export interface ParaSpec {
   /** px above and below */
   before: number
   after: number
-  /** `picture`: drawn in the text's place, 0.7 of its size high on the baseline, `ratio` its width to its height */
-  bullet?: { text: string; style: RunStyle; picture?: { image: ImageData; ratio: number } }
+  /**
+   * `picture`: drawn in the text's place, 0.7 of its size high on the baseline, `ratio` its width to its height; `keeps`:
+   * its size stays where the text is made smaller to fit
+   */
+  bullet?: { text: string; style: RunStyle; keeps?: true; picture?: { image: ImageData; ratio: number } }
   /** the size of an empty paragraph's line (px) */
   emptySize: number
   /**
@@ -337,18 +340,21 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     y += p.before
     const rtl = !!p.rtl
     const runs = await measureRuns(book, p.runs, opts, rtl)
-    const marks = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRuns(book, [{ text: p.bullet.text, style: p.bullet.style }], opts, rtl) : undefined
+    // (its strikethrough is drawn over all of its room, not over its characters alone)
+    const struck = !!p.bullet?.style.strike && !p.bullet.picture
+    const marks = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRuns(book, [{ text: p.bullet.text, style: { ...p.bullet.style, strike: false } }], opts, rtl) : undefined
     const bullet = marks?.[0]
     const markWidth = marks?.reduce((w, m) => w + m.adv.reduce((a, b) => a + b, 0), 0) ?? 0
-    // the bullet takes the hanging indent, or its own width and 0.4 em
-    const hang = p.indent < 0 ? -p.indent : 0
+    // the bullet takes the room the indents give it, or its own width (see `markPlace` in pptx/textframe.ts)
+    const place = bullet ? { at: Math.max(0, p.marL + Math.min(0, p.indent)), room: Math.abs(p.indent) } : undefined
     const picture = bullet ? p.bullet!.picture : undefined
     // (a very wide picture is made to fit three times its height: the values come from the file)
     const pictureH = picture ? 0.7 * bullet!.size : 0
     const pictureW = picture ? pictureH * Math.min(3, picture.ratio) : 0
-    const bulletW = bullet ? Math.max(hang, (picture ? pictureW : markWidth) + (hang ? 0 : 0.4 * bullet.size)) : 0
+    const markW = picture ? pictureW : markWidth
+    const bulletW = place ? Math.max(place.room, markW) : 0
     const marR = p.marR ?? 0
-    const firstX = p.marL + p.indent + bulletW
+    const firstX = place ? place.at + bulletW : p.marL + p.indent
     const avail = (first: boolean) => Math.max(0, width - marR - (first ? firstX : p.marL))
     const lines = breakLines(runs, avail, opts.wrap !== false, p, width - marR, firstX)
     const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
@@ -373,11 +379,12 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         above = Math.max(above, r.ascent + half + r.rise)
         below = Math.max(below, r.descent + half - r.rise)
       })
-      if (li === 0 && bullet) {
-        const lh = p.linePx ?? bullet.size * (p.lineMult ?? 1.2)
-        const half = (lh - (bullet.ascent + bullet.descent)) / 2
-        above = Math.max(above, bullet.ascent + half)
-        below = Math.max(below, bullet.descent + half)
+      // (the bullet has no part in it, however large it is; but one before nothing but a break stands on a line of text)
+      if (li === 0 && bullet && !above && !below) {
+        const size = runs[line.from.run]?.size ?? p.emptySize
+        const lh = p.linePx ?? size * (p.lineMult ?? 1.2)
+        above = (lh + ((bullet.ascent - bullet.descent) * size) / bullet.size) / 2
+        below = lh - above
       }
       // a line of nothing but a break: as high as an empty paragraph
       if (!above && !below) above = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
@@ -400,15 +407,14 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
       // one or one without a space between words, begins there)
       let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
-      // The bullet goes with its line, as the viewer's does: a block in the text, as wide as the hanging indent, in which
-      // the paragraph's alignment places it again. `along`: how far it is from where the paragraph begins
-      const markW = picture ? pictureW : markWidth
-      const along = (free + (hang ? bulletW - markW : 0)) * (p.align === 'center' ? 0.5 : p.align === (rtl ? 'left' : 'right') ? 1 : 0)
-      const markX = rtl ? width - p.marL - p.indent - along - markW : p.marL + p.indent + along
+      // The bullet goes with its line, at the start of its room. `along`: how far that is from where the paragraph begins
+      const along = (place?.at ?? 0) + free * (p.align === 'center' ? 0.5 : p.align === (rtl ? 'left' : 'right') ? 1 : 0)
+      const markX = rtl ? width - along - markW : along
       if (li === 0 && picture) {
         const h = Math.min(pictureH, pictureW / picture.ratio)
         items.push({ t: 'image', image: picture.image, x: markX, y: baseline - (pictureH + h) / 2, w: pictureW, h })
       } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, markX, baseline)
+      if (li === 0 && struck && bullet) items.push({ t: 'path', d: rectPath(rtl ? width - along - bulletW : along, baseline - bullet.size * 0.3, bulletW, Math.max(0.5, bullet.size / 15)), fill: { t: 'color', color: p.bullet!.style.color } })
       let parts: [Measured, number, number][] = []
       forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
       let trail = new Set<[Measured, number, number]>()
@@ -553,13 +559,14 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
           w = tabWidth(para, runs, k, i, width + (first ? firstX : para.marL), first, wrap ? edge : Infinity)
           const over = width + w - avail(first)
           if (wrap && para.tabBreaks && over > 0) {
-            // (a hair past it is at the end; with no text after it a tab makes no line)
-            if (over <= TAB_SLACK || !goesOn(runs, k, i)) w = Math.max(0, w - over)
-            else if (width > 0) {
+            const next = tabWidth(para, runs, k, i, para.marL, false, edge)
+            // (a hair past it is at the end; with no text after it, or no room on the next line either, it ends this one)
+            if (over <= TAB_SLACK || !width || next > avail(false) + TAB_SLACK || !goesOn(runs, k, i)) w = Math.max(0, w - over)
+            else {
               push({ run: k, at: i }, inked, true)
               width = inked = 0
               brk = null
-              w = tabWidth(para, runs, k, i, para.marL, false, edge)
+              w = next
             }
           }
         } else w = (Math.floor(width / DEFAULT_TAB) + 1) * DEFAULT_TAB - width

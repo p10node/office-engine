@@ -420,8 +420,61 @@
  * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
  *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
  *   compares it
+ * - 157: functions of Excel and Google Sheets give what those do in more cases: an argument left out in IF, CHOOSE, IFERROR
+ *   and IFNA is an empty value to a text (`IF(TRUE,,1)&"|"`) and counts in COUNT, a text among the conditions of AND, OR
+ *   and XOR is left out, `MATCH` with -1 takes the first of equal values, VLOOKUP says #N/A before #REF!, TEXTJOIN without
+ *   its second argument, MARGINOFERROR, SORTN, `skipping` of QUERY, COUNTUNIQUEIFS (`#NAME?` before). In a presentation a
+ *   level line that is moved stays level (`cy="0"`), and an empty placeholder PowerPoint wrote without a text gets one to
+ *   hold what is set on it: a copy of before leaves it as it is. Cells merged get the right and bottom lines of the first
+ *   one along these edges, and the text of a slide says the mark of a bullet and the kind and start of a number
+ * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
+ *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
+ *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
+ * - 159: in a workbook, more formulas give what Excel gives: GROUPBY and PIVOTBY (headers, subtotals, order, shares,
+ *   several functions), a number of 16 digits and more as text, an odd root of a negative number, EDATE and the like
+ *   over a range (`#VALUE!`), the first cell where one value is asked for, lookups across kinds of values, capital
+ *   letters one for one, functions of a deleted cell (`#REF!`), LINEST and LOGEST over columns that depend on each
+ *   other; QUERY has a header over a calculated column, ISURL and ISEMAIL answer as Google Sheets does. SUMIF with a
+ *   short range of sums follows the cells past it, and an array formula the cells merged over its results: a copy of
+ *   before keeps the other values. A formula typed over that of a calculated column goes to every row of the table
+ *   (`calc.over`): a copy of before puts it in the empty cells alone
+ * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its
+ *   text where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and
+ *   dashes; in an .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a
+ *   cloud is one, and points that lie between two units are rounded one way in every browser. In an .rtf and an .odt
+ *   text that runs from right to left says so, and a Western font has the letters of the language of its text; tracked
+ *   rows, and the lines and the space of the cells of a .doc or .rtf, a field of an .rtf without a result, and the
+ *   phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in columns of a
+ *   .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a copy of
+ *   before (each copy converts the upload itself)
+ * - 161: in a workbook, a table that takes the rows typed or pasted under it takes them into the ranges over its columns,
+ *   too: those of formulas, names, charts, rules and lists (`SUM(B2:B5)`). A formula that would read itself then is a
+ *   total, and no row of the table. Cut cells put over part of a range are taken out of it, as in Excel, and Undo of a cut
+ *   gives each reference back by itself. A copy of before leaves the ranges, takes the total for a row, or gives other
+ *   references back.
+ *   A value in the totals row of a table is saved as the formula Excel wants there, marked so that it is read back as the
+ *   value: a copy of before that joins from such a snapshot holds a formula where the others hold a value.
+ *   A dynamic array formula fills no cells of a table, as in Excel: #SPILL! there, where one of before gives values.
+ *   Blanks in the brackets of a structured reference that are of no name (`Stock[ Qty ]`) are not held in a formula.
+ *   What a table filled from outside (by a query, from XML) says of its columns, and the name of the cells the query
+ *   fills, which a formula may read, are brought up to date when the workbook is opened and by each operation that
+ *   changes or moves the table, no more as it is saved: one with none of those columns left takes in what is typed
+ *   beside it. The name goes to another sheet with a table cut to it, where a copy of before leaves it
+ *   The formula of a conditional format or a validation on several ranges is that of the corner of the box around them
+ *   all, and what it reads past an end of the sheet is at the other end. Where rows or columns are inserted or deleted,
+ *   or cells cut or sorted, under such a rule, a copy of before writes it for another cell, or `#REF!`
+ * - 162: some PlantUML and Mermaid texts are drawn as other pictures: messages without `participant` lines, `create` and
+ *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
+ *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
+ *   is not. The picture of a Mermaid Gantt chart has an axis and bars for its length, however short, months and years by
+ *   the calendar, milestones in the middle of their time, and `until` with several tasks; a label of a mind map that
+ *   goes over several lines is one node. A text not drawn is another number of paragraphs than a picture, so older
+ *   operations do not apply to the document of a file with such diagrams: see `DRAWN_REV`.
+ *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
+ *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
+ *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
  */
-export const OPS_REV = 156
+export const OPS_REV = 162
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -439,7 +492,17 @@ export const MARKDOWN_REV = 111
 /** the same for a Markdown file with HTML in it (`OpenResult.readHtml`), which opens as another document since */
 export const MARKDOWN_HTML_REV = 138
 
-/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+/** the same for a Markdown file with a heading as the text of a list item (`OpenResult.itemHeads`): one paragraph since, two before */
+export const MARKDOWN_ITEM_REV = 162
+
+/**
+ * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
+ * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
+ * paragraphs. To raise with every change to which texts are drawn.
+ */
+export const DRAWN_REV = 162
+
+/** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
@@ -457,9 +520,20 @@ export const CSV_REV = 107
  */
 export const DATES_REV = 129
 
-/** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; dateColumns?: string } | undefined): number =>
-  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.readHtml ? MARKDOWN_HTML_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+/** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+  const from = info?.imported
+  return Math.max(
+    info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
+    info?.dateColumns ? DATES_REV : 0,
+    info?.readAnew ? CSV_REV : 0,
+    info?.readHtml ? MARKDOWN_HTML_REV : 0,
+    info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
+    from === 'markdown' ? MARKDOWN_REV : 0,
+    from === 'graphviz' ? DIAGRAM_REV : 0,
+    from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,
+  )
+}
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

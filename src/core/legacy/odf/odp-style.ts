@@ -3,6 +3,7 @@
  * DrawingML fills, lines and shadows of graphic properties (gradients, bitmaps, dashes and markers by name).
  */
 import { escAttr } from '../../raw'
+import { outlineRoom } from '../art/path'
 import { child, children, toHex, toPt, type ONode, type OdfPackage, type OdfStyles } from './common'
 import { dict } from '../../dict'
 
@@ -19,6 +20,8 @@ export interface Props {
   c: Record<string, string>
   /** the `style:tab-stops` of the paragraph properties */
   tabs?: ONode
+  /** the `style:columns` of the graphic properties */
+  cols?: ONode
   /** text:list-style inside the graphic properties (the bullets of presentation outline styles) */
   list?: ONode
   /** style:list-style-name of the style */
@@ -78,6 +81,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
     if (key === 'g') {
       const list = child(g, 'text:list-style')
       if (list) out.list = list
+      out.cols = child(g, 'style:columns') ?? out.cols
     }
   }
   return out
@@ -85,7 +89,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
 
 /** `over` merged onto a copy of `base` */
 export function overlay(base: Props, over: Props): Props {
-  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, tabs: over.tabs ?? base.tabs, list: base.list, listName: base.listName }
+  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, tabs: over.tabs ?? base.tabs, cols: over.cols ?? base.cols, list: base.list, listName: base.listName }
   mergeAttrs(out.g, over.g)
   mergeAttrs(out.p, over.p)
   mergeAttrs(out.t, over.t)
@@ -106,6 +110,8 @@ export class OdpStyles {
   readonly opacities = new Map<string, ONode>()
   /** table templates by name */
   readonly templates = new Map<string, ONode>()
+  /** what is left for the outlines of the file's shapes */
+  readonly outlines = outlineRoom()
   private cache = new Map<string, Props>()
   private defaultCache = new Map<string, Props>()
 
@@ -244,7 +250,14 @@ export function angleDeg(v: string | undefined, tenths = false): number {
 export interface FillEnv {
   styles: OdpStyles
   /** relationship id of the image an element points to (draw:fill-image, draw:image), in the current part */
-  image(el: ONode): Promise<{ rid: string; w?: number; h?: number } | undefined>
+  image(el: ONode): Promise<FillImage | undefined>
+}
+
+/** a picture in a part: its relationship id, and its natural size in points */
+export interface FillImage {
+  rid: string
+  w?: number
+  h?: number
 }
 
 /** the opacity of the fill (0…100000), undefined when opaque */
@@ -317,16 +330,16 @@ export function gradientXml(gr: ONode, alpha?: number, og?: ONode): string {
 
 /**
  * Graphic properties → DrawingML fill (undefined: none). `def` is the fill when draw:fill is not set: solid for
- * shapes, none for frames (text boxes, pictures).
+ * shapes, none for frames (text boxes, pictures). `img`: the picture of `fillImageOf`.
  */
-export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'solid' | 'none', size?: [number, number]): Promise<string | undefined> {
+export function fillOf(g: Record<string, string>, styles: OdpStyles, def: 'solid' | 'none', size?: [number, number], img?: FillImage): string | undefined {
   const kind = g['draw:fill'] ?? def
-  const alpha = fillAlpha(g, env.styles)
+  const alpha = fillAlpha(g, styles)
   const color = toHex(g['draw:fill-color'])
   switch (kind) {
     case 'solid': {
       // a transparency gradient over the color
-      const og = env.styles.opacities.get(g['draw:opacity-name'] ?? '')
+      const og = styles.opacities.get(g['draw:opacity-name'] ?? '')
       if (og) {
         const c = color ?? '729FCF'
         return gradFill(og.attrs, [
@@ -337,13 +350,11 @@ export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'sol
       return solid(color ?? '729FCF', alpha)
     }
     case 'gradient': {
-      const gr = env.styles.gradients.get(g['draw:fill-gradient-name'] ?? '')
-      const og = env.styles.opacities.get(g['draw:opacity-name'] ?? '')
+      const gr = styles.gradients.get(g['draw:fill-gradient-name'] ?? '')
+      const og = styles.opacities.get(g['draw:opacity-name'] ?? '')
       return gr ? gradientXml(gr, alpha, og) : color ? solid(color, alpha) : undefined
     }
     case 'bitmap': {
-      const el = env.styles.fillImages.get(g['draw:fill-image-name'] ?? '')
-      const img = el ? await env.image(el) : undefined
       if (!img) return color ? solid(color, alpha) : undefined
       const blip = `<a:blip r:embed="${img.rid}">${alpha !== undefined ? `<a:alphaModFix amt="${alpha}"/>` : ''}</a:blip>`
       const repeat = g['style:repeat'] ?? 'repeat'
@@ -373,7 +384,7 @@ export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'sol
     }
     case 'hatch': {
       // the lines blended into the background as the eye sees them: their share of the area
-      const h = env.styles.hatches.get(g['draw:fill-hatch-name'] ?? '')
+      const h = styles.hatches.get(g['draw:fill-hatch-name'] ?? '')
       const line = toHex(h?.attrs['draw:color']) ?? '000000'
       const gap = Math.max(0.5, toPt(h?.attrs['draw:distance']) ?? 3)
       const ways = { single: 1, double: 2, triple: 3 }[h?.attrs['draw:style'] ?? 'single'] ?? 1
@@ -386,6 +397,15 @@ export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'sol
     default:
       return undefined
   }
+}
+
+/** the draw:fill-image that graphic properties fill with */
+export const fillImageOf = (g: Record<string, string>, styles: OdpStyles) => (g['draw:fill'] === 'bitmap' ? styles.fillImages.get(g['draw:fill-image-name'] ?? '') : undefined)
+
+/** `fillOf` with the picture put into the current part */
+export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'solid' | 'none', size?: [number, number]): Promise<string | undefined> {
+  const el = fillImageOf(g, env.styles)
+  return fillOf(g, env.styles, def, size, el && (await env.image(el)))
 }
 
 // ---------------------------------------------------------------- lines

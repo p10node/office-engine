@@ -77,11 +77,11 @@ describe('conditional formats in a sort', () => {
     expect(await saved(o)).toEqual(['A2: TRUE', 'A1: TRUE'])
   })
 
-  test('where the formula would read above the first row, the rule stays on its cells', async () => {
+  test('where the formula reads above the first row, it reads the end of the sheet', async () => {
     const grid: CellSpec[][] = [['c', 1], ['b', 2], ['a', 3]]
     const o = await openBook(await make(cf('A3', 'B1=1'), grid))
     await sort(o, 0, 2)
-    expect(await saved(o)).toEqual(['A3: B1=1'])
+    expect(await saved(o)).toEqual(['A1: B1048575=1'])
   })
 
   test('one that would be scattered over more than 1,000 places stays', async () => {
@@ -205,17 +205,19 @@ describe('two sorts of one sheet in a shared room, each taken back by who made i
   }
 
   test('a rule that a sort leaves where it is stays there when that sort is taken back, whatever happened beside it', async () => {
-    // (B1 of the rule on A3 would be read above the first row from A1)
-    const grid: CellSpec[][] = [['c', 1, '', 'y'], ['b', 2, '', 'x'], ['a', 3]]
-    const tail = EXT(bar('A3', 1).replace('B3', 'B1'), bar('D1', 2), bar('A2', 3))
+    // (every second row goes to the front: the rule on the first half would be on more than 1,000 places)
+    const n = 4000
+    const grid = Array.from({ length: n }, (_, i): CellSpec[] => [i < n / 2 ? i * 2 : (i - n / 2) * 2 + 1, i, '', ['y', 'x'][i] ?? ''])
+    const half = `A1:A${n / 2}`
+    const tail = EXT(bar(half, 1).replace(`<xm:f>${half.replace('A', 'B')}`, '<xm:f>B1'), bar('D1', 2), bar('A2', 3))
     const { both, run, sorts, close } = await pair(await make(tail, grid))
-    await sorts('a', 0, 1, 2)
+    await sorts('a', 0, 1, n - 1)
     await sorts('b', 3, 3, 1)
-    expect(await both(bars)).toBe('abc | xy | A3: B1 | D2: D2 | A2: B2')
+    expect(await both(bars)).toBe(`012345 | xy | ${half}: B1 | D2: D2 | A3: B3`)
     await run('a', 'xlsx.undo')
-    expect(await both(bars)).toBe('cba | xy | A3: B1 | D2: D2 | A2: B2')
+    expect(await both(bars)).toBe(`0246810 | xy | ${half}: B1 | D2: D2 | A2: B2`)
     await run('b', 'xlsx.undo')
-    expect(await both(bars)).toBe('cba | yx | A3: B1 | D1: D1 | A2: B2')
+    expect(await both(bars)).toBe(`0246810 | yx | ${half}: B1 | D1: D1 | A2: B2`)
     close()
   })
 

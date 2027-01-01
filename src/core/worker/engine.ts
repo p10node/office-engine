@@ -10,7 +10,7 @@ import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, HttpRangeSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, isZip, namedPdf } from '../filetype'
-import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName, type MarkdownSays } from '../plain'
 import { mhtmlToHtml } from '../mhtml'
 import { declaredEncoding, readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
@@ -129,6 +129,9 @@ function pagesText(pages: Page[]): PagesText {
 
 /** a tag, a comment or another piece of raw HTML may stand in a Markdown text (an address in angle brackets is none) */
 const RAW_HTML = /<(?:[!?]|\/?[a-zA-Z][a-zA-Z0-9-]*(?=[\s/>]))/
+
+/** a code fence of Mermaid or PlantUML, or an element of a class with their names, may stand in a Markdown or HTML text */
+const UML_BLOCK = /(?:```|~~~)[^\S\n]*(?:mermaid|mmd|plantuml|puml|uml)\b|\bclass\s*=\s*(?:"[^"]*|'[^']*|[^\s"'>]{0,99})\b(?:mermaid|mmd|plantuml|puml|uml)\b/i
 
 /** Format-agnostic engine; runs inside the worker (or directly, e.g. in tests). */
 export class Engine {
@@ -252,7 +255,7 @@ export class Engine {
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let undrawn: string | undefined
-    let titles: Record<string, string> | undefined
+    let says: MarkdownSays = {}
     const imp: DelimitedImport | null = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, dateOrder: params.dateOrder, onWarning: (text: string) => this.emit('warning', { text }) } : null
     // (an encoding nobody knows is said when the sheet is loaded)
     const start = imp ? await startOf(imp).catch(() => undefined) : undefined
@@ -261,7 +264,7 @@ export class Engine {
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of), start?.dates)))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (says = of), start?.dates)))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -288,7 +291,7 @@ export class Engine {
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(imported === 'markdown' && this.plainText !== null && RAW_HTML.test(this.plainText) ? { readHtml: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(imported === 'markdown' && this.plainText !== null && RAW_HTML.test(this.plainText) ? { readHtml: true as const } : {}), ...((imported === 'markdown' || imported === 'html') && this.plainText !== null && UML_BLOCK.test(this.plainText) ? { umlBlocks: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...says, ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),

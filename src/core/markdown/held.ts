@@ -693,9 +693,11 @@ export function unitsOfSource(md: string): SourceUnits {
           const [first, last] = lines(item, [from, to])
           const own: Item = { list: b.ordered ? 2 : 1, num: b.ordered ? b.start + n : 0, start: b.ordered ? b.start : 1, listId, checked: item.checked }
           const [head, ...rest] = item.children
-          if (head?.t === 'paragraph') {
+          // (a heading is the item's own text as a paragraph is: `- ## Fruit`)
+          const text = head?.t === 'paragraph' || head?.t === 'heading'
+          if (text) {
             const [a, z] = lines(head, [first, last])
-            textUnit(head.children, 0, q, depth + 1, a, z, al, own)
+            textUnit(head.children, head.t === 'heading' ? head.level : 0, q, depth + 1, a, z, al, own)
           } else {
             // (a block of HTML that shows nothing, as a comment, is no unit that could write the item's line with its
             // own: its lines are the item's)
@@ -706,7 +708,7 @@ export function unitsOfSource(md: string): SourceUnits {
             else if (head && a === first) units[units.length - 1].shares = true
           }
           chain += 'l'
-          walk(head?.t === 'paragraph' ? rest : item.children, q, depth + 1, [first, last], al)
+          walk(text ? rest : item.children, q, depth + 1, [first, last], al)
           chain = chain.slice(0, -1)
         })
       }
@@ -1006,5 +1008,5 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
   // (a picture alone is centered without a word: a drawing is)
   const shownAl = runs.length === 1 && runs[0].pic !== undefined ? undefined : p.ps.align && p.ps.align !== 'left' ? p.ps.align : ''
   if (h) runs = oneLine(runs)
-  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), ...(ruled ? { ruled } : {}), ...(shownAl !== undefined ? { shownAl } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
+  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), ...(ruled ? { ruled } : {}), ...(shownAl !== undefined ? { shownAl } : {}), k: 'text', h, list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
 }

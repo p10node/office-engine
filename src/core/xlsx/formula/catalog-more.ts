@@ -163,6 +163,7 @@ export const CAT_MORE: Record<string, string> = {
   ADD: 'value1, value2|Sum of two numbers (the + operator).',
   ARRAYFORMULA: 'array_formula|Computes a formula over arrays.',
   ARRAY_CONSTRAIN: 'input_range, num_rows, num_cols|An array cut to a given size.',
+  COUNTUNIQUEIFS: 'count_unique_range, criteria_range1, criterion1, [criteria_range2, criterion2], ...|Counts the distinct values of the rows that meet one or more conditions.',
   DIVIDE: 'dividend, divisor|One number divided by another (the / operator).',
   EQ: 'value1, value2|TRUE if two values are equal (the = operator).',
   FLATTEN: 'range1, [range2], ...|All the values of the ranges in one column.',

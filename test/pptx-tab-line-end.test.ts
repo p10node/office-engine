@@ -48,7 +48,7 @@ test('a tab with no text after it makes no line; one that fits stays, and so doe
   // (the text after it does not fit: it alone goes to the next line)
   expect(await laid('00\t000')).toEqual(['00@0', '000@0'])
   expect(await laid('\tb', { tabDef: 400 })).toEqual(['', 'b@0'])
-  expect(await laid('0\tb', { tabDef: 400 })).toEqual(['0@0', '', 'b@0'])
+  expect(await laid('0\tb', { tabDef: 400 })).toEqual(['0@0', 'b@0'])
   // (a stop at the end of the line is on it)
   expect(await laid('00\tb', { tabDef: 280 })).toEqual(['00@0', 'b@0'])
   expect(await laid('00\tb', { tabDef: 280.4 })).toEqual(['00@0', 'b@0'])

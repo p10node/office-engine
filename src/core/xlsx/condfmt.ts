@@ -12,10 +12,12 @@ import { kid, kids, onOff, parseXml, type XEl } from '../xml'
 import { isNode, local, serialize, type RChild } from '../raw'
 import { dict } from '../dict'
 import { INTERSECT } from './formula/parser'
+import { SIDE_BIT, type Side } from './borders'
 import { Area, originOf, within } from './cond-area'
+import { isPattern, Texts, textKey } from './cond-count'
 import { ICON_SETS } from './cond-icons'
 import { getDate1904, hasOrder, isoToSerial, setDate1904, setDayFirst } from './formula/dates'
-import { compare, parseNumberText } from './formula/values'
+import { compare, numEq, parseNumberText } from './formula/values'
 import { ANY_NAME, FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
 import { formatText, formatValue, type ShownSigns } from './numfmt'
 import { borderCss, fillCss } from './styles'
@@ -26,6 +28,8 @@ import { MAX_COL, stylesPartOf, T_BOOL, T_DATE, T_ERR, T_NUM, T_SST, T_STR, type
 
 /** columns past the last one a sheet uses that are still looked at for a rule whose formula reads differently in each */
 export const EMPTY_COLS = 256
+
+const SIDES = Object.keys(SIDE_BIT) as Side[]
 
 // ---------------------------------------------------------------- reading
 
@@ -64,10 +68,7 @@ export function readDxf(el: XEl, col: ColorOf): Dxf {
   return out
 }
 
-/**
- * A formula of a rule: written for the first cell of the rule's origin (`originOf`), and read relative to it by the others.
- * (A reference that would leave the sheet is #REF! here; Excel goes round to the other end of it.)
- */
+/** A formula of a rule: written for the corner of the rule's cells (`originOf`), and read relative to it by each of them (`translateRule`). */
 class Formula {
   private shift: (dr: number, dc: number) => string
   private asts = new Map<string, Ast | null>()
@@ -76,7 +77,7 @@ class Formula {
 
   constructor(private text: string) {
     this.ast = parseFormula(text, undefined, ANY_NAME)
-    this.shift = translator(text)
+    this.shift = translator(text, true)
   }
 
   /** gives the same for every column of a row: what it gives for one empty cell is what it gives for those beside it */
@@ -243,7 +244,10 @@ interface Stats {
   max: number
   sorted?: Float64Array
   moments?: { mean: number; sd: number }
+  /** a cell of the range holds an error */
+  error: boolean
   counts?: Map<string, number>
+  texts?: Texts
 }
 
 interface Rule {
@@ -461,10 +465,14 @@ export function readRules(nodes: RChild[], dxfs: XEl[], col: ColorOf): Rule[] {
       const more = id ? byId.get(id)?.el : undefined
       if (more) paired.add(more)
       const rule = attempt(() => readRule(el, ranges, false, dxfs, col))
-      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays)
+      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays. The
+      // number is hidden where either says so: XlsxWriter writes it in the sheet's rule alone)
       if (rule && more) {
+        const hide = !!(rule.bar ?? rule.icons)?.hide
         if (rule.bar && kid(more, 'dataBar')) rule.bar = attempt(() => barOf(more, true, col, rule.bar!.color)) ?? rule.bar
         if (rule.icons && kid(more, 'iconSet')) rule.icons = attempt(() => iconsOf(more)) ?? rule.icons
+        const shown = rule.bar ?? rule.icons
+        if (shown && hide) shown.hide = true
       }
       rules.push(rule)
     }
@@ -485,10 +493,10 @@ function unwritten(d: SheetData, area: Area, at: number): boolean {
 /**
  * The number a text reads as, as COUNTIF has it (`001`, `1.0`, `1,234`, `50%`, `2024-01-15`); null: none. Nor one with more digits
  * than a number holds (two card numbers that differ in the last digit are not one), or a date that is another day where
- * the day comes first.
+ * the day comes first. A no-break space is no space around a number, of any width.
  */
 function numberIn(text: string, date1904: boolean): number | null {
-  if (!/\d/.test(text)) return null
+  if (!/\d/.test(text) || /[\u00a0\ufeff]/.test(text)) return null
   if (text.length > 15 && text.split(/e[-+]?\d/i)[0].replace(/\D/g, '').replace(/^0+/, '').length > 15) return null
   if (/^\d+$/.test(text)) return Number(text)
   const system = getDate1904()
@@ -504,11 +512,12 @@ function numberIn(text: string, date1904: boolean): number | null {
   }
 }
 
-/** the same for the values that are duplicates of each other: texts without regard to case, a text that reads as a number is that number */
-function countKey(v: number | string | boolean, date1904: boolean): string {
+/** the same for the values that are duplicates of each other, for a text that is no pattern (see `textKey`); a text that reads as a number is that number */
+function countKey(v: number | string | boolean | FormulaError, date1904: boolean): string {
+  if (v instanceof FormulaError) return `e${v.code}`
   if (typeof v === 'boolean') return `b${v}`
   const n = typeof v === 'number' ? v : numberIn(v, date1904)
-  if (n === null) return `s${(v as string).toLowerCase()}`
+  if (n === null) return `s${textKey(v as string)}`
   return `n${Number.isInteger(n) && Math.abs(n) < 1e15 ? n : +n.toPrecision(15)}`
 }
 
@@ -607,8 +616,10 @@ class Pass {
     if (rule.stats && unwritten(this.d, rule.area, rule.stats.at)) return rule.stats
     const at = this.d.writes
     const nums: number[] = []
+    let error = false
     this.each(rule, (v) => {
       if (typeof v === 'number') nums.push(v)
+      else if (v instanceof FormulaError) error = true
     })
     let min = Infinity
     let max = -Infinity
@@ -616,10 +627,40 @@ class Pass {
       if (v < min) min = v
       if (v > max) max = v
     }
-    return (rule.stats = { at, nums: Float64Array.from(nums), min, max })
+    return (rule.stats = { at, nums: Float64Array.from(nums), min, max, error })
   }
 
-  /** every cell of the rule's ranges that holds something, once */
+  /** how many cells of the rule's ranges hold what (r, c) does, as Duplicate and Unique Values count them; 2 may stand for more */
+  private times(rule: Rule, v: number | string | boolean | FormulaError): number {
+    const s = this.stats(rule)
+    if (typeof v === 'string' && isPattern(v)) {
+      if (!s.texts) {
+        const texts: string[] = []
+        this.each(rule, (x) => {
+          if (typeof x === 'string') texts.push(x)
+        })
+        s.texts = new Texts(texts)
+      }
+      const times = s.texts.fit(v)
+      if (times !== undefined) return times
+    }
+    if (!s.counts) {
+      const counts = (s.counts = new Map<string, number>())
+      let empty = rule.area.size
+      this.each(rule, (x) => {
+        if (x === null) return
+        empty--
+        const key = countKey(x as number, this.wb.date1904)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      })
+      // (an empty text is as good as an empty cell)
+      const none = countKey('', this.wb.date1904)
+      counts.set(none, (counts.get(none) ?? 0) + empty)
+    }
+    return s.counts.get(countKey(v, this.wb.date1904)) ?? 0
+  }
+
+  /** every cell of the rule's ranges that holds something, once for each range it is in */
   private each(rule: Rule, take: (v: Value) => void) {
     const { rows } = this.d
     for (const [r0, r1] of rule.area.rows) {
@@ -627,7 +668,7 @@ class Pass {
         const row = rows[r]
         if (!row) continue
         const on = rule.area.row(r)
-        for (let k = 0; k < row.length; k += 4) if (within(on, row[k] as number)) take(this.value(row, k))
+        for (let k = 0; k < row.length; k += 4) if (within(on, row[k] as number)) for (let n = rule.area.times(r, row[k] as number); n > 0; n--) take(this.value(row, k))
       }
     }
   }
@@ -710,22 +751,18 @@ class Pass {
     if (rule.average) {
       if (typeof v !== 'number') return false
       const { above, equal, stdDev } = rule.average
-      const { mean, sd } = moments(this.stats(rule))
+      const s = this.stats(rule)
+      // (an average passes over errors, a deviation is one itself)
+      if (stdDev && s.error) return false
+      const { mean, sd } = moments(s)
       const bound = above ? mean + stdDev * sd : mean - stdDev * sd
-      return (equal && v === bound) || (above ? v > bound : v < bound)
+      // (so many deviations away is far enough. What an average has in its last digits is of its making.)
+      if (numEq(v, bound)) return equal || stdDev > 0
+      return above ? v > bound : v < bound
     }
     if (rule.type === 'duplicateValues' || rule.type === 'uniqueValues') {
-      if (v === null || v instanceof FormulaError) return false
-      const s = this.stats(rule)
-      if (!s.counts) {
-        const counts = (s.counts = new Map<string, number>())
-        this.each(rule, (x) => {
-          if (x === null || x instanceof FormulaError) return
-          const key = countKey(x as number, this.wb.date1904)
-          counts.set(key, (counts.get(key) ?? 0) + 1)
-        })
-      }
-      const times = s.counts.get(countKey(v as number, this.wb.date1904)) ?? 0
+      if (v === null) return false
+      const times = this.times(rule, v as number)
       return rule.type === 'duplicateValues' ? times > 1 : times === 1
     }
     if (rule.type === 'cellIs') {
@@ -806,6 +843,10 @@ class Pass {
     }
     if (!any) return undefined
     const css: CellCss = { ...merged.borders }
+    // (marked as a rule's: the border of the cell beside it gives way, see `borders.ts`)
+    let sides = 0
+    for (const side of SIDES) if (css[side] !== undefined) sides |= SIDE_BIT[side]
+    if (sides) css.ruleSides = sides
     if (merged.background !== undefined) css.background = merged.background
     if (merged.color !== undefined) css.color = merged.color
     if (merged.b !== undefined) css.fontWeight = merged.b ? 700 : 400

@@ -486,6 +486,20 @@ describe('lookup and information', () => {
     expect(ev('GETPIVOTDATA("Salary",A1)', 9, 0, p)).toEqual(E('#REF!'))
   })
 
+  test('ISURL, ISEMAIL and ISDATE of common addresses and dates (#1687)', () => {
+    // the report, and the schemes Google's help page of ISURL names
+    const urls = ['http://localhost', 'mailto:a@b.co', 'https://a.b/c?d=e#f', 'http://localhost:3000/x', 'https://a-b', 'http://127.0.0.1:8080', 'ftp://files/x.zip', 'gopher://a.org', 'telnet://a.org:23', 'news:comp.lang', 'aim:goim', 'MAILTO:a@b.co?subject=Hi']
+    for (const u of [...urls, 'www.google.com', 'google.com', 'www.abc.xyz', 'a.co:80?x#y']) expect([u, ev(`ISURL("${u}")`)]).toEqual([u, true])
+    for (const u of ['localhost', 'a.b', 'a.b/c', 'http://', 'http:// a.b', 'http://a b', 'http://-a', 'http://a..b', 'http://a.b:x', 'http:/a.b', 'file:///c', 'javascript:1', 'mailto:', 'mailto:a', 'a@b.co', '1.5', '']) expect([u, ev(`ISURL("${u}")`)]).toEqual([u, false])
+    for (const m of ['a.b@c.com', 'a@b.co', 'ann+x@mail.example.org', "o'neil@c.com"]) expect([m, ev(`ISEMAIL("${m}")`)]).toEqual([m, true])
+    for (const m of ['a..b@c.com', '..@c.com', 'a@b..com', 'a@b@c.com', 'a b@c.com']) expect([m, ev(`ISEMAIL("${m}")`)]).toEqual([m, false])
+    for (const d of ['Jan 5', 'July 20', '5-Jan', 'July 20 1969']) expect([d, ev(`ISDATE("${d}")`)]).toEqual([d, true])
+    for (const d of ['July', 'Feb 30', '5']) expect([d, ev(`ISDATE("${d}")`)]).toEqual([d, false])
+    // a long text is told at once
+    const t = performance.now()
+    for (const x of ['REPT("a",32000)', '"http://"&REPT("a-",16000)', '"http://"&REPT("a.",16000)&"!"', 'REPT("-",32000)', 'REPT("a",32000)&"@"&REPT("b-",300)', 'REPT("a.",15000)&"@"']) ev(`ISURL(${x})&ISEMAIL(${x})`)
+    expect(performance.now() - t).toBeLessThan(1500)
+  })
   test('ISDATE, ISEMAIL, ISURL, FILTERXML', () => {
     expect(ev('ISDATE("7/20/1969")')).toBe(true)
     expect(ev('ISDATE("hello")')).toBe(false)
@@ -564,7 +578,7 @@ describe('Google Sheets functions', () => {
     expect(arr('QUERY(A1:C5,"select Col1 where Col2 = \'Ops\' and not Col3 < 100",1)')).toEqual([['Name'], ['Ann']])
     expect(arr('QUERY(A2:C5,"select A where B starts with \'D\' limit 1 offset 1",0)')).toEqual([['Dee']])
     expect(arr('QUERY(A1:C5,"select A, C*2 where A like \'_o%\' or A contains \'nn\'")')).toEqual([
-      ['Name', ''],
+      ['Name', 'product(Salary2())'],
       ['Ann', 240],
       ['Bob', 400],
     ])
@@ -840,6 +854,15 @@ describe('range functions and errors', () => {
     expect(ev('IFNA(MATCH("x",#REF!,0),"not in the list")')).toEqual(E('#REF!'))
     // An error inside a real range still just does not match.
     expect(ev('COUNTIF(E1:E4,"x")')).toBe(0)
+  })
+
+  test('a function of a deleted cell gives the error of the reference, not one of its own', () => {
+    const of = ['ROW(#REF!)', 'COLUMN(#REF!)', 'ROWS(#REF!)', 'COLUMNS(#REF!)', 'COUNTBLANK(#REF!)', 'CELL("row",#REF!)', 'CELL("contents",#REF!)', 'ISFORMULA(#REF!)', 'FORMULATEXT(#REF!)', 'SHEETS(#REF!)', 'AREAS(#REF!)', 'PHONETIC(#REF!)', 'GETPIVOTDATA("Salary",#REF!)', 'FILTER(#REF!,C2:C5)', 'FILTER(C2:C5,#REF!)', 'SORTBY(#REF!,C2:C5)', 'SORTBY(C2:C5,#REF!)', 'DROP(#REF!,1)', 'GROUPBY(#REF!,C2:C5,SUM)', 'PIVOTBY(C2:C5,#REF!,C2:C5,SUM)', 'SUMXMY2(#REF!,C2:C5)', 'CHISQ.TEST(C2:C5,#REF!)', 'QUERY(#REF!,"select A")']
+    for (const f of of) expect([f, ev(f)]).toEqual([f, E('#REF!')])
+    // (what is no reference, and no error, is still a wrong value)
+    expect(ev('ROW(1)')).toEqual(E('#VALUE!'))
+    expect(ev('COUNTBLANK("")')).toEqual(E('#VALUE!'))
+    expect(ev('CELL("row",1)')).toEqual(E('#VALUE!'))
   })
 })
 
