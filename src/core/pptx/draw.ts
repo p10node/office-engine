@@ -659,7 +659,8 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
+    // (`tabBreaks`: as on the slide, where the tabs of vertical text are the browser's)
+    for (const [i, p] of t.paras.entries()) out.push(Object.assign(await this.para(p, i), { tabBreaks: !t.vert }))
     return out
   }
 
@@ -823,7 +824,7 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, breakAt: colW, ...how, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }

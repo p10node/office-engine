@@ -282,13 +282,23 @@ function tabbedParas(text: TextBody): Set<TPara> {
   return out
 }
 
+/** takes back where lines of `root` were ended before a tab (see `tabs.ts`): also in paragraphs that have no tab any more */
+function unended(root: Element) {
+  for (const el of root.querySelectorAll<HTMLElement>('[data-ends]')) delete el.dataset.ends
+}
+
 /** lays out the tabs of `paras`, all read before any is written (one text after another would lay the page out once for each) */
 function layUpright(paras: Iterable<HTMLElement>) {
   // (measured upright: the boxes of turned text are not those of its lines)
   const turned = new Map<HTMLElement, string>()
   for (const p of paras) for (let e = p.parentElement; e; e = e.parentElement) if (e.style.transform.includes('rotate')) turned.set(e, e.style.transform)
   for (const e of turned.keys()) e.style.transform = 'none'
+  // (a block centred between the sides is as wide as its text, which the tabs make wider: they are laid out in all the
+  // width there is, as in the PDF)
+  const blocks = new Set(Array.from(paras, (p) => p.closest<HTMLElement>('[data-ctr]')).filter((e) => e !== null))
+  for (const e of blocks) e.style.width = '100%'
   layoutParas(paras)
+  for (const e of blocks) e.style.width = ''
   for (const [e, t] of turned) e.style.transform = t
 }
 
@@ -332,6 +342,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
       const paras = el.querySelectorAll<HTMLElement>('[data-tabs]')
       const cols = el.querySelectorAll<HTMLElement>('[data-cols]')
       laid = !(paras.length || cols.length) || el.getBoundingClientRect().width > 0
+      unended(el)
       if (laid && paras.length) layUpright(paras)
       if (laid) cols.forEach(fitColumns)
     }
@@ -355,6 +366,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
     was.current = now
     const paras = Array.from(boxes).flatMap((b) => (b && el.contains(b) ? Array.from(b.querySelectorAll<HTMLElement>('[data-tabs]')) : []))
     const cols = Array.from(boxes).flatMap((b) => (b && el.contains(b) ? Array.from(b.querySelectorAll<HTMLElement>('[data-cols]')) : []))
+    boxes.forEach((b) => b && unended(b))
     if (!(el.getBoundingClientRect().width > 0)) return
     if (paras.length) layUpright(paras)
     cols.forEach(fitColumns)
@@ -455,6 +467,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
       style={anchored ? colsStyle : style}
       data-placeholder={prompt}
       data-cols={anchored && cols ? '' : undefined}
+      data-ctr={centred && !cols ? '' : undefined}
       contentEditable={edit ? true : undefined}
       suppressContentEditableWarning
       spellCheck={edit ? false : undefined}

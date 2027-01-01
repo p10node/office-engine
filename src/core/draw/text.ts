@@ -7,6 +7,7 @@
 import { mirrored, orderLine, resolveBidi, RTL } from '../bidi'
 import { around, type Around } from '../font/joining'
 import { decimalAt } from '../decimal'
+import { hasInk, TAB_SLACK } from '../tab-line'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
@@ -89,11 +90,15 @@ export interface ParaSpec {
    */
   tabs?: { pos: number; a: 'left' | 'center' | 'right' | 'decimal' }[]
   tabDef?: number
+  /** a tab whose stop is past the line's end begins the next line, before the text after it (PowerPoint); else that text alone goes there */
+  tabBreaks?: boolean
 }
 
 export interface LayoutOptions {
   /** break lines at the width (default true) */
   wrap?: boolean
+  /** the width lines are broken and tabs are set at, where they are then aligned in another: a block as wide as its text has the lines of its box */
+  breakAt?: number
   /**
    * a line longer than the width runs over on the sides its alignment gives: centred on both, right-aligned to the
    * left (without it, every such line starts at the left)
@@ -395,8 +400,9 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const bulletW = place ? Math.max(place.room, markW) : 0
     const marR = p.marR ?? 0
     const firstX = place ? place.at + bulletW : p.marL + p.indent
-    const avail = (first: boolean) => Math.max(0, width - marR - (first ? firstX : p.marL))
-    const lines = breakLines(runs, avail, opts.wrap !== false, p, width - marR, firstX)
+    const edge = (opts.breakAt ?? width) - marR
+    const avail = (first: boolean) => Math.max(0, edge - (first ? firstX : p.marL))
+    const lines = breakLines(runs, avail, opts.wrap !== false, p, edge, firstX)
     const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
     if (empty) {
       // an empty paragraph is one line of its end size
@@ -439,7 +445,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       }
       y += lead(above + below, size)
       const baseline = y + above
-      const room = avail(li === 0)
+      const room = Math.max(0, width - marR - (li === 0 ? firstX : p.marL))
       const extra = Math.max(0, room - line.width)
       const free = opts.spill ? room - line.width : extra
       // justified: the room left goes to the spaces between words (not to those that end the line)
@@ -559,6 +565,13 @@ function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number
   return Math.max(0, w - (stop.a === 'center' ? after / 2 : after))
 }
 
+/** whether text stands after the tab at (`k`, `i`), before the paragraph ends or a line break: more than spaces and tabs */
+function goesOn(runs: Measured[], k: number, i: number): boolean {
+  let text = ''
+  for (let kk = k, at = i + 1; kk < runs.length && !runs[kk].br && !/[\n\r\v]/.test(text); kk++, at = 0) text += runs[kk].text.slice(at)
+  return hasInk(text)
+}
+
 /** greedy line breaking: a line ends at the last break opportunity that fits, or inside a word longer than the line */
 function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean, para: ParaSpec, edge: number, firstX: number): Line[] {
   const lines: Line[] = []
@@ -600,6 +613,18 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
           const first = lines.length === 0
           // (from the box's left: where the line starts, and what is on it)
           w = tabWidth(para, runs, k, i, width + (first ? firstX : para.marL), first, wrap ? edge : Infinity)
+          const over = width + w - avail(first)
+          if (wrap && para.tabBreaks && over > 0) {
+            const next = tabWidth(para, runs, k, i, para.marL, false, edge)
+            // (a hair past it is at the end; with no text after it, or no room on the next line either, it ends this one)
+            if (over <= TAB_SLACK || !width || next > avail(false) + TAB_SLACK || !goesOn(runs, k, i)) w = Math.max(0, w - over)
+            else {
+              push({ run: k, at: i }, inked, true)
+              width = inked = 0
+              brk = null
+              w = next
+            }
+          }
         } else w = (Math.floor(width / DEFAULT_TAB) + 1) * DEFAULT_TAB - width
         r.adv[i] = w
       }
