@@ -480,8 +480,11 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 165: a page break or a column break in a table cell of a document is a character of its paragraph. It was none, and
+ *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others.
+ *   And the empty paragraph that ends a section has no list number and is not counted
  */
-export const OPS_REV = 163
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

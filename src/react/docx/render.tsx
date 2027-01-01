@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { cellDecimal } from '../../core/docx/cell-decimal'
-import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
+import { gone, goneBlock, goneParagraph, goneRow, drawsNothing } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
@@ -378,6 +378,8 @@ const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontS
 export interface Space {
   above?: number
   below?: number
+  /** the paragraph takes no line: it only ends its section (see `flatEnd`) */
+  flat?: boolean
 }
 
 /** The space around `b` between its neighbours, as `spaceOf` says it (`cell`: they are those of a table cell). */
@@ -1197,7 +1199,7 @@ interface ParaProps {
 function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: ParaProps) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
   const floats = p.runs.filter((x) => lifted(x, ctx))
-  const onlyFloats = floats.length > 0 && floats.length === p.runs.length
+  const onlyFloats = p.runs.length > 0 && p.runs.every((x) => drawsNothing(x) || lifted(x, ctx))
   const visible = p.runs.length > 0 && !onlyFloats
   const style = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
   if (!visible) {
@@ -1206,13 +1208,15 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   // (nor is a float kept inside it: it goes over and under what its own place says)
+  const none = markOnly(p) || space.flat
   // (and beside a floating table or a drop cap the box is under that)
   const held = floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind)
   const near = strips !== undefined && ctx.float === 'body' && !ctx.cell
-  const boxed = frame && !markOnly(p) ? (near || (p.ps.shd && held) ? 'under' : p.ps.shd ? 'shd' : '') : undefined
+  const boxed = frame && !none ? (near || (p.ps.shd && held) ? 'under' : p.ps.shd ? 'shd' : '') : undefined
   if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined, !!ctx.flow))
-  // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
-  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
+  // the mark left behind a page break, or a paragraph that only ends its section, takes no line of its page, as in the PDF
+  // (the caret still goes there)
+  if (none) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
   const first = from === 0
   const last = to === undefined
   if (!first) style.paddingTop = style.textIndent = undefined
@@ -1344,7 +1348,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
     >
       {round?.floats}
       {ahead}
-      {first && p.marker && (
+      {first && p.marker && !space.flat && (
         <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
       )}
       {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
@@ -1710,6 +1714,8 @@ export interface BlockViewProps extends RowParts {
   pa?: string
   above?: number
   below?: number
+  /** see `Space` */
+  flat?: boolean
   /** how it stands in the box of its borders (see `frameOf`) */
   frame?: string
   nested?: boolean
@@ -1744,12 +1750,12 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
 const holdsFloats = (t: Table): boolean =>
   t.rows.some((r) => r.cells.some((c) => c.blocks.some((b) => (b.t === 'tbl' ? holdsFloats(b) : b.t === 'p' && b.runs.some(takesNoRoom)))))
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, flat, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
     case 'p': {
-      const props = { p: block, ctx, pa, space: { above, below }, frame, from, to, height, gone, place, strips }
+      const props = { p: block, ctx, pa, space: { above, below, flat }, frame, from, to, height, gone, place, strips }
       const boxes = from || (gone ?? goneParagraph(block)) ? [] : boxesBeside(block, ctx)
       return boxes.length ? <ParaByBoxes {...props} boxes={boxes} /> : <ParaView {...props} />
     }

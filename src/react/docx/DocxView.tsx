@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import { capOf } from '../../core/docx/wrap'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageBorders, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
-import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
+import { columnsIn, borderBox, dropOf, flatEnd, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
 import { screenLine, type LineSide } from '../../core/docx/border-lines'
 import { fitBody, fitParts } from '../../core/docx/rel-size'
@@ -51,7 +51,7 @@ import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
 import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
-import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
+import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
@@ -459,7 +459,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     stale.current = { secs, from: found[0] ?? 0, left: found.length > 10 }
   }
   /** the space around block `i` of the body */
-  const spaceIn = (i: number) => spaceAround(st.blocks[i], beside(st.blocks, i, -1), beside(st.blocks, i, 1), meta?.addSpace)
+  const spaceIn = (i: number): Space => ({ ...spaceAround(st.blocks[i], beside(st.blocks, i, -1), beside(st.blocks, i, 1), meta?.addSpace), flat: flatEnd(st.blocks, i, meta?.modern) })
   /** the paragraph beside block `i` is measured again when that one leaves it another space than it was measured with */
   const respaced = (i: number, d: 1 | -1) => {
     const b = beside(st.blocks, i, d)
@@ -473,6 +473,10 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   for (let i = 0; i < Math.min(st.frontier, total); i++) {
     const was = st.framed.get(st.blocks[i])
     if (was && was !== joinsOf(st.blocks, i)) st.dirty.add(st.blocks[i])
+    // (an empty paragraph, when it has come to end a section or to be one like others: it takes no line, or one again)
+    const b = st.blocks[i]
+    const space = b.t === 'p' && !b.runs.length ? st.spaced.get(b) : undefined
+    if (space && space.flat !== flatEnd(st.blocks, i, meta?.modern)) st.dirty.add(b)
   }
   for (const b of st.dirty) {
     if (queue.length >= 50) break
@@ -552,7 +556,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   /** what the pages show: the body, then the blocks of the endnotes */
   const allBlocks = pageNotes.ends.length ? [...st.blocks, ...pageNotes.ends] : st.blocks
   const noteIds = useNoteIds()
-  const cutKey = useMemo(() => `${meta?.final}|${hfVersion}|${secs.map((s) => `${s.avail},${s.widths ?? s.cols},${+s.breaks}`).join(';')}`, [meta, secs, hfVersion]) + `|${pageNotes.version}|${pageNotes.ends.length}|${pageNotes.footnotes ? 1 : 0}`
+  const cutKey = useMemo(() => `${meta?.final}|${meta?.modern}|${hfVersion}|${secs.map((s) => `${s.avail},${s.widths ?? s.cols},${+s.breaks}`).join(';')}`, [meta, secs, hfVersion]) + `|${pageNotes.version}|${pageNotes.ends.length}|${pageNotes.footnotes ? 1 : 0}`
   const c0 = cut.current
   let laid: PageSlice[]
   if (c0 && c0.key === cutKey && c0.total === total && (c0.version === version || soon)) laid = c0.pages
@@ -562,7 +566,6 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const asked = new Set<string>()
     const round = new Map<Block, { b: Block; i: number; sig: string }>()
     const wraps: PageWraps = {
-      addSpace: meta?.addSpace,
       plain: (b) => st.plain.get(b),
       sized: (b, sig) => st.banded.get(b)?.get(sig),
       want: (b, i, sig) => void round.set(b, { b, i, sig }),
@@ -580,7 +583,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           },
         }
       : undefined
-    laid = paginate(allBlocks, st.heights, pageNotes.ends.length ? allBlocks.length : Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas, pageNotes.footnotes, wraps)
+    laid = paginate(allBlocks, st.heights, pageNotes.ends.length ? allBlocks.length : Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn, uneven, areas, pageNotes.footnotes, wraps, meta ?? undefined)
     cut.current = { version, key: cutKey, total, pages: laid, wants, round: [...round.values()] }
   }
   const wants = cut.current!.wants.filter((x) => st.blocks[x.i] === x.b && !queued.has(x.b) && !sized.current.get(x.b)?.has(`${x.w}:${x.o}`))
@@ -709,7 +712,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const from = bi === pages[pi].start ? pages[pi].from : 0
     const brk = bi === pages[pi].start ? pages[pi].fromRow : undefined
     const l = from || brk ? st.lines.get(b) : undefined
-    return l ? h - l.ys[from] - (brk?.used ?? 0) : h
+    return (l ? h - l.ys[from] - (brk?.used ?? 0) : h) - (from ? 0 : (pages[pi].bare?.[bi] ?? 0))
   }
   const blockTop = (pi: number, bi: number) => {
     let y = tops[pi] + (pages[pi].area?.mt ?? boxes[pi].mt) * PX * z
@@ -2838,7 +2841,9 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
       const cutAt = fromRow || toRow ? `:${fromRow ? JSON.stringify(fromRow.cur) : ''}:${toRow ? JSON.stringify(toRow.cur) : ''}` : ''
       // (what of its strips is beside the lines shown here, before `from` and `to` are told as characters)
       const linesAt = slice.wraps?.[i] === undefined ? undefined : lines.get(b)
-      const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : 0, linesAt.ys[to ?? linesAt.ys.length - 1] - 0.5)
+      // (at the top of a page or column it may stand without the space above it)
+      const bare = from ? 0 : (slice.bare?.[i] ?? 0)
+      const strips = linesAt && partStrips(slice.wraps![i], from ? linesAt.ys[from] : bare, linesAt.ys[to ?? linesAt.ys.length - 1] - 0.5)
       if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail) : undefined
       else if (b.t === 'p' && (from || to !== undefined)) {
         // lines [from, to): the characters they hold, the height they take
@@ -2847,10 +2852,10 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         const z = to !== undefined ? l?.at?.[to] : undefined
         if (!l || a === undefined || (to !== undefined && z === undefined)) {
           // where its lines start is being read (before this is painted): the place is kept
-          items.push(<div key={`${i}:wait:${from}:${to}`} style={{ height: l ? l.ys[to ?? l.ys.length - 1] - (from ? l.ys[from] : 0) : 0 }} />)
+          items.push(<div key={`${i}:wait:${from}:${to}`} style={{ height: l ? l.ys[to ?? l.ys.length - 1] - (from ? l.ys[from] : bare) : 0 }} />)
           continue
         }
-        if (to !== undefined) height = l.ys[to] - (from ? l.ys[from] : 0)
+        if (to !== undefined) height = l.ys[to] - (from ? l.ys[from] : bare)
         from = a
         to = z
       } else from = to = undefined
@@ -2870,6 +2875,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           ctx={note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }}
           pa={note === undefined && (editable(b) || b.t === 'tbl') ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
+          {...(bare ? { above: 0 } : {})}
+          flat={note === undefined && flatEnd(blocks, i, meta?.modern)}
           gone={gone(blocks, i)}
           frame={frameOf(blocks, i)}
           from={from || undefined}

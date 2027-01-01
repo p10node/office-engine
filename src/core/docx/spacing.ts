@@ -35,7 +35,7 @@ function ownAfter(p: Paragraph, next: Block | undefined, add: boolean, cell: boo
 }
 
 function ownBefore(p: Paragraph, prev: Block | undefined, add: boolean): number {
-  if (onePara(prev, p) || oneStyle(p, prev)) return 0
+  if ((onePara(prev, p) && !p.leads) || oneStyle(p, prev)) return 0
   if (!p.ps.beforeAuto) return p.ps.before ?? 0
   if (oneList(p, prev)) return 0
   if (add) return AUTO_ADDED.before
@@ -44,11 +44,28 @@ function ownBefore(p: Paragraph, prev: Block | undefined, add: boolean): number 
 
 /**
  * The space above and below a paragraph (pt), as its neighbours leave it. Between two paragraphs is the larger of the
- * space after the first and the space before the second: the second gives up as much of its own as the first has,
- * also at the top of a page. The parts a page break cuts a paragraph into leave each other none. `add`: the document has the two added up (w:doNotUseHTMLParagraphAutoSpacing). `cell`:
- * `next` undefined is the end of a table cell, where an automatic space is left out, as at the top of a text.
+ * space after the first and the space before the second: the second gives up as much of its own as the first has.
+ * (At the top of a page there may be none at all, see `dropsSpace`.) The parts a page break cuts a paragraph into leave
+ * each other none. `add`: the document has the two added up (w:doNotUseHTMLParagraphAutoSpacing). `cell`: `next`
+ * undefined is the end of a table cell, where an automatic space is left out, as at the top of a text.
  */
 export function spaceOf(p: Paragraph, prev: Block | undefined, next: Block | undefined, add = false, cell = false): { before: number; after: number } {
   const before = ownBefore(p, prev, add)
   return { before: add || prev?.t !== 'p' ? before : Math.max(0, before - ownAfter(prev, p, add, cell)), after: ownAfter(p, next, add, cell) }
 }
+
+/**
+ * How the page or column began that a paragraph stands at the top of: with the document or a section, by a break of the
+ * paragraph itself ("page break before", or the break its text begins with), or after the text before it, which filled the
+ * page or ended with a break
+ */
+export type Begun = 'section' | 'own' | 'after'
+
+/** the last two of them, for a paragraph (or the part of one behind a break) that begins a page or column */
+export const breakOf = (p: Paragraph): Begun => (p.br && !p.leads ? 'after' : 'own')
+
+/**
+ * Whether the space above a paragraph is left out at the top of a page or column that began so, as in Word. `modern`: the
+ * document is laid out as from Word 2013 on (`DocxMeta.modern`); in one from before, a break of its own keeps the space.
+ */
+export const dropsSpace = (begun: Begun, modern: boolean | undefined): boolean => begun === 'after' || (begun === 'own' && !!modern)

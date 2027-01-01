@@ -167,6 +167,8 @@ export interface ParaRecord {
   markRs?: RunStyle
   /** it takes no place, hidden whole (`goneParagraph`): it takes no number */
   gone?: boolean
+  /** it is empty and ends a section: it has no number, and is not counted */
+  ends?: boolean
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
   /** the runs in a tracked change that show nothing, or may, and that something is made of: hidden ones, those of a page number */
@@ -762,6 +764,8 @@ export class Converter {
   /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
   private pointSeq = 0
   private tableDepth = 0
+  /** what is read is the text of a table cell, not of a text box in it: Word breaks no page and no column there */
+  private inCell = false
   /** the shapes the groups of this part's drawings may still hold together (see `PART_SHAPES`) */
   private shapesLeft = { shapes: PART_SHAPES }
   /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
@@ -913,7 +917,9 @@ export class Converter {
     }
     // (a paragraph whose mark is hidden takes its number once it is known that something of it shows)
     const first = cur
-    if (!markRs.vanish) numberIt()
+    // (nor is it known yet of one that ends a section whether it is empty; one with a text box is not)
+    const late = !!markRs.vanish || (!!d.sectPr && !descAll(el, 'txbxContent').length)
+    if (!late) numberIt()
     const rec: ParaRecord = {
       layer,
       num: numPr && numPr.numId !== '0' ? numPr : undefined,
@@ -931,6 +937,8 @@ export class Converter {
     if (cmOf) this.paraMarks = { start: new Set(), end: new Set() }
     const saved = this.cur
     this.cur = { pid, runs: collectRuns(el), forced, rec }
+    // (one converted again by itself: only a cell gives its text a layer)
+    if (forced) this.inCell = !!layer
     const savedField = this.inField
     const savedMarks = this.fieldMarks
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
@@ -993,9 +1001,11 @@ export class Converter {
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
         // (the paragraph goes on in the next column: no first line, and no space above it)
-        const { before: _before, indFirst: _indFirst, ...rest } = ps
-        const on = br.col ? rest : ps
-        cur = { t: 'p', ps: on, runs: [], markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
+        const { before, indFirst: _indFirst, ...rest } = ps
+        // (the space above a paragraph that begins with a break goes with its text)
+        const leads = this.columns && !this.boxDepth && !cur.runs.length && (parts.length === 1 || !!cur.leads)
+        const on = br.col ? { ...rest, ...(leads && before !== undefined ? { before } : {}) } : ps
+        cur = { t: 'p', ps: on, runs: [], ...(leads ? { leads } : {}), markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -1007,7 +1017,11 @@ export class Converter {
       if (parts.length === 1 && !first.pb && first.runs.every(drawsNothing) && !(forced && !first.runs.length)) {
         first.gone = rec.gone = true
         delete first.marker
-      } else {
+      }
+    }
+    if (late && !rec.gone) {
+      if (d.sectPr && parts.length === 1 && !first.runs.length) rec.ends = true
+      else {
         numberIt()
         rec.lst = first.lst
         rec.marker = first.marker
@@ -1043,7 +1057,11 @@ export class Converter {
     }
     // (a page break that ends its paragraph leaves its mark alone behind it)
     // (of the body: not in a table cell, which has its layer, or a text box; headers and notes have their own converter)
-    if (parts.length > 1 && !cur.runs.length && this.markFree && !layer && !this.boxDepth) cur.mark = true
+    // (behind a column break it takes a line of the new column)
+    if (parts.length > 1 && !cur.runs.length && this.markFree && !cur.br?.col && !layer && !this.boxDepth) {
+      cur.mark = true
+      delete cur.leads
+    }
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)
@@ -1255,7 +1273,12 @@ export class Converter {
     // several objects in one run, or text next to one: each object is told which it is, or saving would write the whole run once per object
     const objs = src && src.length === 2 ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
     // (a comment's reference too: the writer writes it with its range, so no object of the run may carry it along)
-    const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n) || (this.readsMarks && c.n === 'commentReference')))
+    // (a page or column break in a table cell does nothing: the text around it goes on, and the break is kept as a piece of its own)
+    const idle = (c: XEl) => this.inCell && c.n === 'br' && (c.a.type === 'page' || c.a.type === 'column')
+    const shared =
+      objs.length > 1 ||
+      (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n) || (this.readsMarks && c.n === 'commentReference'))) ||
+      (src?.length === 2 && r.c.some(idle) && r.c.filter((c) => RUN_TEXT.has(c.n) || RUN_OBJECTS.has(c.n)).length > 1)
     const texts = shared ? r.c.filter((c) => RUN_TEXT.has(c.n)) : []
     const marks = objs.some((c) => c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText')
     const absTab = (pt: XEl): PTab => {
@@ -1292,11 +1315,11 @@ export class Converter {
       sink.push({ t: 'ref', text, s, ...(rt ? { ruby: { text: rt, s: { ...look, ...own, sz, szCs: own.szCs ?? sz } } } : {}), ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
-    // a column break where text is in no column of the page (a table cell, a header), a break that clears a float, an
+    // a column break where text is in no column of the page (a header, a text box), a break that clears a float, an
     // absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
     // (not an absolute tab beside a field's mark, which has a piece of its own, below)
     const inColumns = this.columns && !this.cur?.rec.layer && !this.tableDepth && !this.boxDepth
-    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
+    const special = r.c.some((c) => c.n === 'br' && !idle(c) && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
     if (src && !this.fields.length && (special || (!marks && r.c.some((c) => c.n === 'ptab')))) {
       const pt = r.c.find((c) => c.n === 'ptab')
       const ptab = pt && absTab(pt)
@@ -1325,8 +1348,8 @@ export class Converter {
       if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}), ...linkOf(fc) })
     }
     /** what else of a shared run is in an instruction: not shown, and kept as a piece of its own */
-    const unseen = (c: XEl) => {
-      if (shared && src && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: [src[0], src[1], objs.length + texts.indexOf(c)], ...(tc ? { tc } : {}) })
+    const unseen = (c: XEl, idle = false) => {
+      if (shared && src && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, ...(idle ? { idle } : {}), src: [src[0], src[1], objs.length + texts.indexOf(c)], ...(tc ? { tc } : {}) })
     }
     /** a tab, a break or a hyphen: part of the result of a field worked out on each page where it is in one */
     const pageText = (t: string) => {
@@ -1437,7 +1460,10 @@ export class Converter {
         case 'cr':
         case 'noBreakHyphen':
         case 'softHyphen':
-          if (c.n === 'br' && (c.a.type === 'page' || (c.a.type === 'column' && inColumns))) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
+          if (idle(c)) {
+            if (shared) unseen(c, true)
+            else if (src) sink.push({ t: 'shape', w: 0, h: 0, idle: true, src, ...(tc ? { tc } : {}) })
+          } else if (c.n === 'br' && (c.a.type === 'page' || (c.a.type === 'column' && inColumns))) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
           else if (hidden) unseen(c)
           else pageText(runText(c.n, () => '')!)
           break
@@ -1522,9 +1548,12 @@ export class Converter {
     // (a link around the box is not one around what is written in it)
     const link = this.lk
     this.lk = undefined
+    const { inCell } = this
+    this.inCell = false
     this.boxDepth++
     for (const t of roots) for (const c of t.c) this.blocks(c, blocks)
     this.boxDepth--
+    this.inCell = inCell
     this.lk = link
     this.cur = saved
     return blocks
@@ -1811,10 +1840,12 @@ export class Converter {
         const prev = this.tableLayer
         this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide, heads).map((p) => p[0]))
         const blocks: Block[] = []
-        const { room } = this
+        const { room, inCell } = this
+        this.inCell = true
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
         for (const c of tc.c) if (c.n !== 'tcPr') this.blocks(c, blocks)
         this.room = room
+        this.inCell = inCell
         this.tableLayer = prev
         // (the tables it holds are found again in the XML by their place, when the table around them is written)
         let nested = 0
@@ -2219,7 +2250,6 @@ export class DocxDocument {
     await doc.readDiagrams(mainPath, rels)
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
-      doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
       doc.trackRevisions = on(kid(settings, 'trackRevisions'))
       doc.protection = protectionOf(kid(settings, 'documentProtection'))
@@ -2233,7 +2263,10 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
-      doc.tighten = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
+      doc.modern = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
+      // (Word 2013 and later do not go by these)
+      doc.unbalanced = !doc.modern && on(path(settings, 'compat', 'noColumnBalance'))
+      doc.splitMark = !doc.modern && on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2287,8 +2320,10 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file has the columns before a continuous section break filled one after the other (w:noColumnBalance) */
+  unbalanced = false
   /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
-  tighten = false
+  modern = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2571,7 +2606,8 @@ export class DocxDocument {
       ...(this.ulTrail ? { ulTrail: true } : {}),
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
-      ...(this.tighten ? { tighten: true } : {}),
+      ...(this.unbalanced ? { unbalanced: true } : {}),
+      ...(this.modern ? { modern: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []
@@ -2838,7 +2874,7 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num && !inf.gone) {
+      if (inf.num && !inf.gone && !inf.ends) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
         const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
         if (m) {

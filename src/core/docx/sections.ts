@@ -2,6 +2,7 @@
  * Which section a page belongs to, what it shows from it and what number it has: one rule, for the pages of a PDF
  * (`layout/flow.ts`) and those of the view (`react/docx`).
  */
+import { gone } from './hidden'
 import { formatNumber } from './numbering'
 import type { Block, DocxMeta, LineNumbers, PageSetup, SectExtra, Paragraph } from './types'
 
@@ -167,6 +168,28 @@ export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.
  * the view and in the PDF alike, from what it holds now (not the half without the break that a split of it makes)
  */
 export const markOnly = (p: Paragraph): boolean => !!p.mark && !!p.pb && !p.runs.length && !p.marker
+
+/** whether block `i` of the body is an empty paragraph that ends a section: Word begins no page for the line it may have */
+export const endsEmpty = (blocks: readonly Block[], i: number): boolean => {
+  const p = blocks[i]
+  return p?.t === 'p' && !p.runs.length && blocks[i + 1]?.t === 'sect'
+}
+
+/**
+ * Whether such a paragraph only carries the break: it has no line, no number, no border and no space of its own then. Not
+ * where it is all the text of its section, nor after a floating table or a drop cap (which go with it), nor, from Word 2013 on
+ * (`DocxMeta.modern`), after any table.
+ */
+export const flatEnd = (blocks: readonly Block[], i: number, modern: boolean | undefined): boolean => {
+  // (the mark behind a column break has its line)
+  if (!endsEmpty(blocks, i) || (blocks[i] as Paragraph).br?.col) return false
+  let j = i - 1
+  while (j >= 0 && gone(blocks, j)) j--
+  const prev = blocks[j]
+  // (after a hidden paragraph it has its line: from Word 2013 on always, before that where a page break comes before them)
+  if ((j < i - 1 || (blocks[i] as Paragraph).behind) && (modern || (prev?.t === 'p' && markOnly(prev)))) return false
+  return (prev?.t === 'p' && !prev.ps.cap) || (prev?.t === 'tbl' && !prev.fl && !modern)
+}
 
 /** the count of the numbered lines: the last number given, and the page and section it is of */
 export interface LineCount {

@@ -215,7 +215,7 @@ export interface MPara {
   breakShort?: boolean
   /** the lines under and through text go on under the spaces a line ends with (`Env.ulTrail`) */
   ulTrail?: boolean
-  /** the spaces of a justified line may be made narrower for one more word (`Env.tighten`) */
+  /** the spaces of a justified line may be made narrower for one more word (`Env.modern`) */
   tighten?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
@@ -963,7 +963,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     decimal: env.decimal,
     breakShort: env.breakShort,
     ulTrail: env.ulTrail,
-    tighten: env.tighten,
+    tighten: env.modern,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
     ...(soft.size ? { soft } : {}),

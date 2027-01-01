@@ -7,14 +7,14 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { shownBlocks } from '../hidden'
+import { shownBlocks, gone } from '../hidden'
 import { breakRows, keepBreak, keptRows, repeatsHead, startsPage } from '../keep-rows'
 import { withoutHidden } from '../table-look'
 import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
-import { beside, spaceOf } from '../spacing'
+import { columnsIn, borderBox, countLine, countsLines, dropOf, endsEmpty, flatEnd, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
+import { beside, breakOf, dropsSpace, spaceOf, type Begun } from '../spacing'
 import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTableFloat, stacked, takenDown, underText } from './place'
 import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
@@ -103,6 +103,8 @@ interface PageState extends PageNumbering {
   level: Map<DrawItem, number>
   anchors: { name: string; y: number }[]
   outline: { title: string; level: number; y: number }[]
+  /** how the page, or the column the text is in, began (see `dropsSpace`) */
+  begun: Begun
   /** something is on the page: a page break before a paragraph is not one more page */
   content: boolean
   /** in text columns: what was placed, line by line and row by row (columns are balanced from it) */
@@ -136,6 +138,14 @@ interface Unit {
   tie: Tie
   /** what of its height may go past the foot of the column (see `fitH`) */
   below: number
+  /** the space above it, in its height but where it was left out at the top of its column (`bare`) */
+  space?: number
+  bare?: boolean
+}
+
+/** `lost`: the space above it that was left out at the top of the page or column (px) */
+interface Boxed extends PBox {
+  lost?: number
 }
 
 /** what a pass found: what the next pass shows in NUMPAGES, SECTIONPAGES, PAGEREF */
@@ -241,7 +251,8 @@ function withoutGone(input: FlowInput): FlowInput {
   const notes = (m: Map<string, Block[]>) => new Map([...m].map(([id, blocks]) => [id, shownBlocks(blocks)]))
   return {
     ...input,
-    blocks: shownBlocks(input.blocks),
+    // (what is hidden before it matters to a paragraph that begins a page, and to the empty one that ends a section)
+    blocks: shownBlocks(input.blocks.map((b, i) => (b.t === 'p' && (b.pb || endsEmpty(input.blocks, i)) && gone(input.blocks, i - 1) ? { ...b, behind: true } : b))),
     hf: async (id) => {
       const blocks = await input.hf(id)
       return blocks && shownBlocks(blocks)
@@ -368,7 +379,7 @@ class Flow {
   async run(): Promise<{ pages: Page[]; known: Known; hfMoved: boolean }> {
     for (let s = 0; s < this.sections.length; s++) {
       const sec = this.sections[s]
-      if (s === 0) await this.newPage(s)
+      if (s === 0) await this.newPage(s, 'section')
       else await this.startSection(s)
       const blocks = sec.blocks
       for (let i = 0; i < blocks.length; i++) {
@@ -443,7 +454,7 @@ class Flow {
     if (held && --held.pages <= 0) this.hfBoxes.delete(key)
   }
 
-  private async newPage(sec: number, blank = false): Promise<PageState> {
+  private async newPage(sec: number, begun: Begun, blank = false): Promise<PageState> {
     if (this.pages.length >= LIMIT_PAGES) throw new Error(`The document has more than ${LIMIT_PAGES} pages`)
     // (the page left is done: what it holds is counted now, not when the pages are written)
     if (this.pages.length) this.holdPage(this.page)
@@ -452,7 +463,7 @@ class Flow {
     const setup = sidesOf(section.page, no.number)
     const page: PageState = {
       ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], feet: [], done: [],
-      body: [], back: [], front: [], level: new Map(), anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
+      body: [], back: [], front: [], level: new Map(), anchors: [], outline: [], begun, content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
     }
     // the body starts below the header and ends above the footer when they reach past the margins
     const ids = this.hfIds(no)
@@ -560,15 +571,19 @@ class Flow {
     const units = page.units.slice(page.region).filter((u) => u.h > 0 || u.items[1] > u.items[0])
     this.keptNext = false
     // (lines cannot be moved between columns of different widths)
-    if (n < 2 || units.length < 2 || page.broken || page.setup.colOwn) return
+    if (n < 2 || units.length < 2 || page.broken || page.setup.colOwn || this.input.meta.unbalanced) return
     const top = page.frames[0].top
+    const spaceOver = (i: number) => units[i].space ?? 0
+    const whole = (u: Unit) => u.h + (u.bare ? u.space! : 0)
+    /** the space above a unit that begins a column: left out at the top of the page */
+    const dropped = (i: number) => ((i ? top <= page.top + 0.01 : units[i].bare) ? spaceOver(i) : 0)
     /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
     let runs: number[] = []
     /** what of that may go past the columns' end */
     let below: number[] = []
     let hi = 0
     for (const least of [1, 2, 3, 4]) {
-      runs = units.map((u) => u.h)
+      runs = units.map(whole)
       below = units.map((u) => u.below)
       for (let i = units.length - 1; i > 0; i--) if (units[i].tie >= least) (runs[i - 1] += runs[i]), (runs[i] = 0), (below[i - 1] = below[i])
       const fits = (t: number) => {
@@ -577,12 +592,12 @@ class Flow {
         for (const [i, h] of runs.entries()) {
           if (y > 0 && h && y + h - below[i] > t + 0.01) (col++, (y = 0))
           if (col >= n) return false
-          y += h
+          y += h - (y ? 0 : dropped(i))
         }
         return true
       }
-      let lo = runs.reduce((a, h, i) => Math.max(a, h - below[i]), 0)
-      hi = units.reduce((a, u) => a + u.h, 0)
+      let lo = runs.reduce((a, h, i) => Math.max(a, h - below[i] - dropped(i)), 0)
+      hi = units.reduce((a, u) => a + whole(u), 0)
       for (let k = 0; k < 40 && hi - lo > 0.5; k++) {
         const mid = (lo + hi) / 2
         if (fits(mid)) hi = mid
@@ -603,8 +618,9 @@ class Flow {
     let bottom = top
     for (const [i, u] of units.entries()) {
       if (y > 0 && runs[i] && y + runs[i] - below[i] > hi + 0.01) (col++, (y = 0))
+      const less = y ? 0 : dropped(i)
       const dx = page.frames[col].x - page.frames[u.col].x
-      const dy = top + y - u.y
+      const dy = top + y - less - u.y + (u.bare ? u.space! : 0)
       if (dx || dy) {
         shift(page.body, u.items[0], u.items[1], dx, dy)
         for (let a = u.anchors[0]; a < u.anchors[1]; a++) page.anchors[a].y += dy
@@ -612,7 +628,7 @@ class Flow {
       }
       u.col = col
       u.y = top + y
-      y += u.h
+      y += whole(u) - less
       bottom = Math.max(bottom, top + y)
     }
     page.col = col
@@ -636,26 +652,53 @@ class Flow {
       page.used[page.col] = Math.max(page.used[page.col], page.y)
       this.balance(page)
       const top = Math.max(page.y, ...page.used)
-      // (no room left under it: the section starts on the next page)
-      if (this.footOf(page).full || top > page.bottom - this.footH(page) - 1) {
-        await this.newPage(s)
+      // (no room left under it: the section starts on the next page, unless it only holds an empty paragraph, whose line
+      // hangs below the text, or begins with something hidden and a page break behind it)
+      const [first] = sec.blocks
+      const hangs = first?.t === 'p' && ((sec.blocks.length === 1 && this.endsSection(first)) || (!!first.pb && !!first.behind))
+      if (this.footOf(page).full || (!hangs && top > page.bottom - this.footH(page) - 1)) {
+        await this.newPage(s, 'section')
         return
       }
       page.setup = { ...sidesOf(sec.page, page.number), mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
       this.frames(page, top)
+      page.begun = 'section'
       this.sectionOf.set(page, s)
       return
     }
     if (sec.kind === 'nextColumn' && same && page.col + 1 < page.frames.length) {
       // (its text goes on in the next column; the pages after it are the new section's)
-      this.nextColumn()
+      this.nextColumn('section')
       this.sectionOf.set(page, s)
       return
     }
+    // (a page that holds nothing but the mark behind a page break, or an empty paragraph that ends its section, is the new section's)
+    const left = this.pages.length > 1 && !page.content && !page.col && !page.floats.length && !this.footOf(page).notesH ? this.dropPage() : []
+    await this.beginSection(s)
+    for (const { name } of left) {
+      this.bookmarks.delete(name)
+      this.sinkOf(this.page).anchor(name, this.page.top)
+    }
+  }
+
+  /** the page just begun is not one after all: takes it back, and gives the bookmarks on it */
+  private dropPage() {
+    const { anchors, hfKeys } = this.pages.pop()!
+    for (const k of hfKeys) this.releaseHf(k)
+    this.page = this.pages[this.pages.length - 1]
+    // (it is counted once more when the next page begins)
+    for (const items of [this.page.back, this.page.body, this.page.front]) this.units -= held(items)
+    return anchors
+  }
+
+  /** a section that begins a page */
+  private async beginSection(s: number) {
+    const page = this.page
+    const sec = this.sections[s]
     // a section on an even or odd page: an empty page between, without header and footer, when it would not be
     const want = parityOf(sec.kind)
-    if (want !== undefined && numberPage(page, s, sec.sx, this.input.meta.evenOdd).number % 2 !== want) await this.newPage(s, true)
-    await this.newPage(s)
+    if (want !== undefined && numberPage(page, s, sec.sx, this.input.meta.evenOdd).number % 2 !== want) await this.newPage(s, 'section', true)
+    await this.newPage(s, 'section')
   }
 
   /** the sections continuous breaks brought onto a page that began in another (their text's section) */
@@ -666,22 +709,24 @@ class Flow {
     return this.sectionOf.get(this.page) ?? this.page.sec
   }
 
-  private nextColumn() {
+  private nextColumn(begun: Begun) {
     const page = this.page
     page.used[page.col] = Math.max(page.used[page.col], page.y)
     page.col++
     page.y = page.frames[page.col].top
+    // (below another section's text it is not at the top of the page)
+    page.begun = page.y > page.top + 0.01 ? 'section' : begun
     // (the rest of a note goes on under this column)
     this.foot.open(this.footOf(page), page.frames[page.col].top)
   }
 
   /** the rest of the column or page is left empty: the next column, else a new page */
-  private async advance() {
+  private async advance(begun: Begun = 'after') {
     const page = this.page
-    if (page.col + 1 < page.frames.length) this.nextColumn()
+    if (page.col + 1 < page.frames.length) this.nextColumn(begun)
     else {
       page.used[page.col] = Math.max(page.used[page.col], page.y)
-      await this.newPage(this.curSec())
+      await this.newPage(this.curSec(), begun)
     }
   }
 
@@ -747,17 +792,27 @@ class Flow {
 
   // ---- paragraphs ---------------------------------------------------------------
 
-  private async box(p: Paragraph, blocks: Block[], i: number, frame: Frame, top: number | null): Promise<PBox> {
+  private async box(p: Paragraph, blocks: Block[], i: number, frame: Frame, top: number | null, bare = false): Promise<Boxed> {
     const page = this.page
     const past = pastRight(p.ps)
-    const room = top !== null && page.floats.length ? (t: number, h: number) => {
-      const r = lineRoom(page.floats, frame.x, frame.w + past, top + t, h, frame.w)
-      return { ...r, top: r.top - top }
-    } : undefined
     // (the space around it knows the paragraphs of the sections beside its own)
     const at = this.bodyAt.get(p)
     const space = at === undefined ? spaceOf(p, blocks[i - 1], blocks[i + 1], this.env.addSpace) : spaceOf(p, beside(this.input.blocks, at, -1), beside(this.input.blocks, at, 1), this.env.addSpace)
-    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
+    /** left out at the top of the page, but not above a line that a float there pushes down */
+    const above = bare ? space.before * PX : 0
+    if (bare) space.before = 0
+    const room = top !== null && page.floats.length ? (t: number, h: number, first: boolean) => {
+      const r = lineRoom(page.floats, frame.x, frame.w + past, top + t, h, frame.w)
+      return { ...r, top: r.top - top + (first && r.top > top + t + 0.01 ? above : 0) }
+    } : undefined
+    const box = await paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
+    return { ...box, lost: above }
+  }
+
+  /** whether it is an empty paragraph of the body that ends a section */
+  private endsSection(p: Paragraph): boolean {
+    const at = this.bodyAt.get(p)
+    return at !== undefined && endsEmpty(this.input.blocks, at)
   }
 
   /** the height of the smallest first part of a paragraph the keep rules allow (whole when it cannot be cut) */
@@ -778,7 +833,8 @@ class Flow {
     const page = this.page
     let need = 0
     let end = from
-    const limit = this.bottom - frame.top
+    // (the page it would go to leaves out the space above it)
+    const limit = this.bottom - page.top + (own && from ? own.before : 0)
     // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
     let memo = this.chain
     if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
@@ -814,9 +870,15 @@ class Flow {
       else if (b.t !== 'p') {
         h = 0
         last = true
+      } else if (this.endsSection(b)) {
+        // (an empty paragraph that ends the section has no line, or one that may hang below the text)
+        h = 0
+        last = true
       } else {
         const mine = end === from && own
-        last = !b.ps.keepNext
+        // (the last of its section, or before a page break, has nothing to be kept with)
+        const next = blocks[end + 1]
+        last = !b.ps.keepNext || !next || (next.t === 'p' && !!next.pb)
         const bb = mine && !last ? mine : await this.box(b, blocks, end, frame, null)
         h = last ? this.firstPart(b, bb) : partH(bb, 0, bb.lines.length)
         if (!mine) h += takenDown(b, LINE, frame.x, frame.w, page.setup, (x) => bb.m.floats.find((fo) => fo.inl === x)?.h)
@@ -867,7 +929,7 @@ class Flow {
   /** whether a floating table as laid out floats: one higher than a page or with a footnote call is in the flow */
   private floats(tb: TBox): boolean {
     const h = tb.rows.reduce((a, r) => a + r.h, 0)
-    return floatsTable(h, this.bottom - this.frame.top) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
+    return floatsTable(h, this.bottom - this.page.top) && !tb.rows.some((r) => r.cells.some((c) => c.content.notes.some((n) => n.ref[0] === 'foot')))
   }
 
   /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
@@ -890,12 +952,19 @@ class Flow {
   /** Places paragraph `i` of a section (and returns the index placed last). */
   private async placeParas(blocks: Block[], i: number): Promise<number> {
     const p = blocks[i] as Paragraph
+    const at = this.bodyAt.get(p)
+    // (nor does an empty paragraph that ends a section)
+    const flat = at !== undefined && flatEnd(this.input.blocks, at, this.env.modern)
     if (p.br?.col) {
       this.page.broken = true
-      await this.advance()
-    } else if (p.pb && this.page.content) await this.newPage(this.curSec())
+      await this.advance(breakOf(p))
+    } else if (p.pb && !(flat && !p.br)) {
+      // (a page that holds something hidden stays, and shows nothing)
+      if (this.page.content || p.behind) await this.newPage(this.curSec(), breakOf(p))
+      else if (this.page.begun === 'after') this.page.begun = 'own'
+    }
     // the mark left behind a page break takes no line of the new page (a number of its own would be drawn there)
-    if (markOnly(p)) {
+    if (markOnly(p) || flat) {
       for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
       return i
     }
@@ -908,7 +977,7 @@ class Flow {
     }
     let riding: Stood[] = []
     let k = 0
-    let pb: PBox | null = null
+    let pb: Boxed | null = null
     /** takes the paragraph's floats off the page it leaves */
     let unplace = () => {}
     for (let guard = 0; ; guard++) {
@@ -955,15 +1024,27 @@ class Flow {
           page.front.length = nf
           page.back.length = nb
         }
-        const free = await this.box(p, blocks, i, frame, null)
+        // (the space above it is left out at the top of most pages, not above the first paragraph of a section)
+        const bare = (i > 0 || (!!p.behind && !!p.pb)) && top <= frame.top + 0.01 && dropsSpace(page.begun, this.env.modern)
+        const free = await this.box(p, blocks, i, frame, null, bare)
         const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
         // (one the page was made with keeps the room it has there: only its drawing is placed now)
         free.m.floats.forEach((fo, n) => this.putFloat(fo, frame.x, frame.w, top + free.before, page, this.early.at.get(this.floatKey(p, n))?.page !== page.index, tags))
         riding = this.riders.map((r) => r.stand(top, top + free.before))
         for (const r of riding) if (r.box) page.floats.push(r.box)
-        pb = await this.box(p, blocks, i, frame, top)
+        pb = await this.box(p, blocks, i, frame, top, bare)
         const n = pb.lines.length
         const whole = fitH(pb, 0, n)
+        /** what it needs less at the top of the next page, where the space above it is left out */
+        const spare = i > 0 ? pb.before : 0
+        // (the line of an empty paragraph that ends a section begins no page, but with a floating table or a drop cap)
+        if (whole > this.room + 0.01 && !this.atTop && !riding.length && this.endsSection(p)) {
+          unplace()
+          for (const name of p.bm ?? []) this.sinkOf(page).anchor(name, page.y)
+          // (it has its height all the same: what goes on below it begins the next page)
+          page.y += partH(pb, 0, n)
+          return i
+        }
         // what goes with it does not fit below here: both go on
         if (!this.atTop && riding.some((r) => r.low > this.bottom + 0.01)) {
           unplace()
@@ -971,17 +1052,17 @@ class Flow {
           continue
         }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
-        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
+        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)) {
           const { need, end } = await this.chainNeed(blocks, i, i, pb)
-          if (need > this.bottom - frame.top) (this.loose = end), (this.looseIn = blocks)
-          else if (need > this.room + 0.01) {
+          if (need > this.bottom - page.top + spare) (this.loose = end), (this.looseIn = blocks)
+          else if (need > this.room + 0.01 && !this.atTop) {
             unplace()
             await this.advance()
             continue
           }
         }
         // keep lines together: the whole paragraph on the next page when it fits one
-        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && whole <= this.bottom - frame.top) {
+        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && whole <= this.bottom - page.top + spare) {
           unplace()
           await this.advance()
           continue
@@ -1042,6 +1123,7 @@ class Flow {
         page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
       }
       for (let x = k; x < j; x++) for (const r of box.lines[x].notes) await this.addNote(r, end, page.frames.length > 1 ? units + x - k : undefined)
+      if (k === 0 && units < page.units.length) Object.assign(page.units[units], { space: box.lost || box.before, bare: !!box.lost })
       this.mark(page)
       if (j === n) {
         this.keptNext = !!p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)
@@ -1383,7 +1465,7 @@ class Flow {
     let continued = false
     for (let guard = 0; n > 0; guard++) {
       if (guard > LIMIT_PAGES + n) throw new Error('A table could not be placed on the pages')
-      if (!at?.used && this.page.content && breaks.includes(at?.ri ?? 0)) await this.newPage(this.curSec())
+      if (!at?.used && this.page.content && breaks.includes(at?.ri ?? 0)) await this.newPage(this.curSec(), 'own')
       tb = await this.tableBox(t)
       // (it is not laid over a floating table or a drop cap: it begins below)
       if (!at && this.page.floats.length) this.page.y = belowSolid(this.page.floats, this.frame.x + tb.x, tb.w, this.page.y, tb.rows.reduce((a, r) => a + r.h, 0))
@@ -1412,7 +1494,7 @@ class Flow {
       // rows that keep with the next are not parted from it: the part ends before the first of them that do not fit
       const from = at?.ri ?? 0
       const used = at?.used ?? 0
-      const limit = this.bottom - frame.top
+      const limit = this.bottom - page.top
       // (a chain too long for a page, the table in it, is cut as any text)
       const loose = this.looseIn === blocks && i <= this.loose
       const keeps = loose ? [] : this.keptOf(t, tb, limit)

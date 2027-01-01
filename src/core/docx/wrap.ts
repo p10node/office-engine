@@ -133,6 +133,14 @@ export interface Band {
   right: number
 }
 
+/** the strips of a paragraph whose first line floats push down from its top (no room beside them): `by` further down (px) */
+export function lowered(bands: Band[], w: number, by: number): Band[] {
+  const first = bands[0]
+  if (!by || !first || first.y > 0.01 || first.left < w - 0.01) return bands
+  const end = first.h + by
+  return [{ ...first, h: end }, ...bands.slice(1).flatMap((b) => (b.y + b.h > end + 0.01 ? [{ ...b, y: Math.max(b.y, end), h: b.y + b.h - Math.max(b.y, end) }] : []))]
+}
+
 /**
  * The strips beside the floats of the column or cell `w` wide from `x`, from `top` down, for lines `lh` high: each line
  * is asked for as the PDF asks (`lineRoom`), so two floats that leave different sides of one line leave it what they
