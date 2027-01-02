@@ -235,6 +235,8 @@ export class Numbering {
   private begun = new Set<string>()
   /** abstract list → the one it takes its levels from (numStyleLink → styleLink) */
   private linked = new Map<string, string>()
+  /** how many items were counted, in all */
+  items = 0
 
   constructor(root: XEl | undefined, theme: Theme) {
     if (!root) return
@@ -337,6 +339,7 @@ export class Numbering {
     const inst = this.nums.get(numId)
     const level = this.level(numId, ilvl)
     if (!inst || !level) return undefined
+    this.items++
     // (the lists of one definition count together, those that set a start of their own too)
     const key = this.linked.get(inst.abstractId) ?? inst.abstractId
     let c = this.counters.get(key)

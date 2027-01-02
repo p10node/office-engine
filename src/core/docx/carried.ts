@@ -40,13 +40,22 @@ export function carriedOnce(list: Carried[]): Carried[] {
   return once.length < 2 || !once.some(isPart) ? once : united(spansOf(list))
 }
 
+/** what is in `list`, by the paragraph of the file it is of */
+export const carriedIn = (list: Carried[]) => byPid(spansOf(list))
+function byPid(spans: Span[]): ReadonlyMap<number, Span[]> {
+  const out = new Map<number, Span[]>()
+  for (const s of spans) {
+    const same = out.get(s.pid)
+    if (same) same.push(s)
+    else out.set(s.pid, [s])
+  }
+  return out
+}
+
 function united(spans: Span[]): Carried[] {
   const out: Carried[] = []
-  const done = new Set<number>()
-  for (const { pid } of spans) {
-    if (done.has(pid)) continue
-    done.add(pid)
-    const mine = spans.filter((s) => s.pid === pid).sort((a, b) => a.from - b.from)
+  for (const [pid, mine] of byPid(spans)) {
+    mine.sort((a, b) => a.from - b.from)
     const joined: Span[] = []
     for (const s of mine) {
       const last = joined[joined.length - 1]
@@ -73,10 +82,9 @@ export function carriedCut(list: Carried[], cut: (pid: number) => number): [Carr
 }
 
 /** `list` without what is in `given` */
-export function carriedLess(list: Carried[], given: Carried[]): Carried[] {
-  const cut = spansOf(given)
+export function carriedLess(list: Carried[], given: ReturnType<typeof carriedIn>): Carried[] {
   return spansOf(list).flatMap((s) => {
-    const less = cut.filter((x) => x.pid === s.pid && x.from < s.to && x.to > s.from).sort((a, b) => a.from - b.from)
+    const less = (given.get(s.pid) ?? []).filter((x) => x.from < s.to && x.to > s.from).sort((a, b) => a.from - b.from)
     if (!less.length) return said(s)
     const out: Carried[] = []
     let { from } = s

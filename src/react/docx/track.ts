@@ -12,7 +12,7 @@
  * Pictures and other objects are tracked as text is, every kind of them: pictures, text boxes, shapes (charts, lines,
  * the marks of a field), page number fields, equations, notes and references. Not tracked: formatting.
  */
-import { carriedLess, carriedOnce } from '../../core/docx/carried'
+import { carriedIn, carriedLess, carriedOnce } from '../../core/docx/carried'
 import type { Block, Carried, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
@@ -99,6 +99,9 @@ function runsOf(toks: Char[]): Inline[] {
   flush()
   return normalize(out as RRun[]) as Inline[]
 }
+
+/** the paragraphs of the file whose marks `q` has */
+const origOf = (q: Paragraph): Carried[] => q.orig ?? (q.pid === (q.from ?? q.pid) ? [q.pid!] : [])
 
 /**
  * The edit `before` → `next` (paragraphs at `pa0`, the caret `sel` after it, `selBefore` before it) made by the author
@@ -193,6 +196,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // the paragraphs of `next`, the kept text put back where the removal was, the new text and paragraph marks marked. A
   // paragraph mark that is kept ends a paragraph again: the one it was the mark of, as that one was
   const out: Paragraph[] = []
+  const ids = new Set<number | undefined>()
   let toks: Char[] = []
   /** what follows the last mark or page break that was kept is this one, until a boundary of `next` ends it */
   let after: Paragraph | undefined
@@ -207,6 +211,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     const runs = runsOf(toks)
     // (one that is as it was is left so, not written anew. A copy of a room leaves what a change does not say anything
     // about as the file has it, and all copies must write alike)
+    ids.add(shell.pid)
     out.push(whole.has(shell) && shell.end === end && said(shell.runs) === said(runs) ? shell : { ...shell, runs, edited: true, ...(end || shell.end ? { end } : {}) })
     toks = []
   }
@@ -216,7 +221,6 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // something of it was there before the author's insertions, else that of the mark that follows.
   /** the first paragraph since the last mark that was kept */
   let from = B.slice(0, p).filter((t) => t.b).length
-  const origOf = (q: Paragraph) => q.orig ?? (q.pid === (q.from ?? q.pid) ? [q.pid!] : [])
   /** the paragraph that says how one ending in the mark of `before[k]` looks, the marks from `from` on having gone */
   const owner = (k: number): Paragraph => {
     const ended = before[k]
@@ -224,7 +228,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     // or not, has the start of its paragraph before it)
     const first = before.slice(from, k).find((q, i) => (!added(q) || (!i && !!q.br)) && q.pid !== ended.pid)
     // (what came in may be written as that paragraph already)
-    let was = first && !out.some((q) => q.pid === first.pid) ? { ...first, orig: [...origOf(first), ...origOf(ended)] } : ended
+    let was = first && !ids.has(first.pid) ? { ...first, orig: [...origOf(first), ...origOf(ended)] } : ended
     // (whether a page starts there is said by the first: Enter at the start of a paragraph leaves the break above)
     const lead = before[from]
     if (lead && lead !== was && out[out.length - 1]?.end?.k !== 'ins' && added(lead) && !lead.br && !opening && !!lead.pb !== !!was.pb) was = { ...was, pb: lead.pb, pd: { ...was.pd, pageBreak: !!lead.pb }, edited: true }
@@ -242,7 +246,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
       const was = owner(t.of)
       from = t.of + 1
       // (what came in stands in this one: it is the paragraph the edit has it in)
-      const typed = leads && next[j].pid !== was.pid && !out.some((q) => q.pid === next[j].pid)
+      const typed = leads && next[j].pid !== was.pid && !ids.has(next[j].pid)
       // (the second half of a split does not start a page, and a reject of the mark before takes that from the first)
       const second = out[out.length - 1]?.end?.k === 'ins' ? { pb: next[j].pb, pd: { ...was.pd, pageBreak: next[j].pd?.pageBreak } } : {}
       const shell = typed ? { ...was, pid: next[j].pid, from: was.from ?? was.pid, orig: next[j].orig, ...second } : was
@@ -257,7 +261,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     // (the paragraph the edit ends in, where marks before it went, has its own mark still: see above)
     const theirs = tail && lastOut > from && before[lastOut] ? owner(lastOut) : undefined
     const shell = after ?? next[j]
-    close(theirs && theirs.pid !== next[j].pid && !out.some((q) => q.pid === theirs.pid) ? theirs : shell, end)
+    close(theirs && theirs.pid !== next[j].pid && !ids.has(theirs.pid) ? theirs : shell, end)
     if (tail) from = before.length
     after = undefined
     j++
@@ -295,20 +299,23 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // (what a paragraph of the file carries, its bookmarks, goes with it: the first of several that the edit joined has it
   // of all of them, and those that stay have their own again)
   // (but for what went to the other half of one that is cut in two)
-  const given = next.filter((q) => !before.some((b) => b.pid === q.pid)).flatMap((q) => q.orig ?? [])
-  const theirOwn = new Map(before.filter((b) => out.some((q) => q.pid === b.pid)).map((b) => [b.pid, carriedLess(origOf(b), given)]))
-  const taken = [...theirOwn.values()].flat()
+  const old = new Set(before.map((b) => b.pid))
+  const given = carriedIn(next.filter((q) => !old.has(q.pid)).flatMap((q) => q.orig ?? []))
+  /** where each is in `out`: the first part of it */
+  const places = new Map(out.map((q, k) => [q.pid, k] as const).reverse())
+  const theirOwn = new Map(before.filter((b) => places.has(b.pid)).map((b) => [b.pid, carriedLess(origOf(b), given)]))
+  const taken = carriedIn([...theirOwn.values()].flat())
   out.forEach((q, k) => {
     const orig = carriedOnce([...(theirOwn.get(q.pid) ?? []), ...carriedLess(origOf(q), taken)])
     if (orig.join() !== origOf(q).join()) out[k] = { ...q, orig, edited: true }
   })
   // (one that went without a trace, the author's Enter at the start of a paragraph, gives it to the next that stays)
-  const held = out.flatMap(origOf)
+  const held = carriedIn(out.flatMap(origOf))
   let homeless: Carried[] = []
   let page = false
   for (const b of before) {
-    const k = out.findIndex((q) => q.pid === b.pid)
-    if (k < 0) {
+    const k = places.get(b.pid)
+    if (k === undefined) {
       homeless.push(...carriedLess(origOf(b), held))
       // (a break in the text goes or stays by itself)
       page ||= !!b.pb && !b.br
@@ -520,19 +527,26 @@ export function findLive(runs: Inline[], q: string, max: number, search: (text: 
  * (a selection that ends inside a paragraph leaves what the edit leaves with tracking off: the first one's look).
  * Decided from all the blocks: a part of them does not tell. (And from nothing that accepting another change takes away,
  * such as the mark before it: one at a time gives what all at once does.)
+ * To ask for many of them, ask the one function: what it walked over for one it does not walk over again.
  */
-export function wholeDeleted(blocks: readonly Block[], i: number): boolean {
+export function wholeDeletedOf(blocks: readonly Block[]): (i: number) => boolean {
   const struck = (b: Block | undefined): b is Paragraph => b?.t === 'p' && b.runs.every((r) => r.tc?.k === 'del')
-  const p = blocks[i]
-  if (!struck(p)) return false
-  const before = blocks[i - 1]
-  if (before?.t === 'p' && p.pid !== undefined && before.pid === p.pid) return false
-  if (p.pid !== undefined && (blocks[i + 1] as Paragraph | undefined)?.pid === p.pid) return false
-  let j = i + 1
-  while (struck(blocks[j]) && (blocks[j] as Paragraph).end?.k === 'del') j++
-  const next = blocks[j]
-  return !(next?.t === 'p' && next.runs[0]?.tc?.k === 'del')
+  /** the last walk: each of these was struck out with its mark, and the one at `to` was not */
+  let [from, to] = [0, 0]
+  return (i) => {
+    const p = blocks[i]
+    if (!struck(p)) return false
+    const before = blocks[i - 1]
+    if (before?.t === 'p' && p.pid !== undefined && before.pid === p.pid) return false
+    if (p.pid !== undefined && (blocks[i + 1] as Paragraph | undefined)?.pid === p.pid) return false
+    let j = i + 1
+    while (j !== to && struck(blocks[j]) && (blocks[j] as Paragraph).end?.k === 'del') j = from <= j && j < to ? to : j + 1
+    ;[from, to] = [i + 1, j]
+    const next = blocks[j]
+    return !(next?.t === 'p' && next.runs[0]?.tc?.k === 'del')
+  }
 }
+export const wholeDeleted = (blocks: readonly Block[], i: number) => wholeDeletedOf(blocks)(i)
 
 /** whether nothing of a paragraph, or of a part of one, was there before what was inserted */
 export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br || p.br.tc?.k === 'ins')
@@ -557,7 +571,18 @@ export function resolveMarks(
   mayGo = false,
   verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
 ): Paragraph[] {
+  /** the first paragraph of those that are done, with every part of it; the others are in `rest`, the last one first */
   const out: Paragraph[] = []
+  const rest: Paragraph[] = []
+  const put = (p: Paragraph) => {
+    if (out.length && out[0].pid !== p.pid) rest.push(...out.splice(0).reverse())
+    out.unshift(p)
+  }
+  const goes = (i: number) => !!paras[i]?.end && chosen(i) && verdict(paras[i].end!, i) === null
+  /** what lines with nothing left in them carry, the last first, for the line before them: it goes as well, and each of thousands would copy what all after it carry */
+  const handed: Carried[][] = []
+  /** the paragraphs something of was there before what was inserted */
+  const stood = new Set(accept ? [] : paras.flatMap((q) => (added(q) ? [] : [q.pid])))
   /** the parts before a page break of a paragraph whose other parts are now of another one (`page`: which starts a page) */
   const moved = new Map<number, { of: Paragraph; page: boolean }>()
   for (let i = paras.length - 1; i >= 0; i--) {
@@ -573,21 +598,23 @@ export function resolveMarks(
     else if (out.length && p.pid === out[0].pid && p.orig?.join() !== out[0].orig?.join()) p = { ...p, orig: out[0].orig, edited: true }
     const left = p.end && chosen(i) ? verdict(p.end, i) : undefined
     if (!p.end || !chosen(i) || left === p.end) {
-      out.unshift(p)
+      put(p)
       continue
     }
     const b = out[0]
     // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
     if (!b && mayGo && !accept && left === null && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
     if (!b || left !== null) {
-      out.unshift({ ...p, end: left ?? undefined, edited: true })
+      put({ ...p, end: left ?? undefined, edited: true })
       continue
     }
-    const joined = join(p, b, normalize([...p.runs, ...b.runs] as RRun[]) as Inline[])
+    handed.push(origOf(p))
+    const on = !p.runs.length && goes(i - 1) && !paras[i - 1].runs.length
+    const joined = join({ ...p, orig: on ? [] : handed.splice(0).reverse().flat() }, b, normalize([...p.runs, ...b.runs] as RRun[]) as Inline[])
     const yields = accept
       ? // (a page break made here stays with the paragraph it was made before)
         gone(i) && !b.pd?.pageBreak
-      : paras.every((q) => q.pid !== paras[i].pid || added(q)) && out.some((q) => q.pid === b.pid && !added(q))
+      : !stood.has(paras[i].pid) && out.some((q) => q.pid === b.pid && !added(q))
     if (!yields) out[0] = joined
     else {
       const page = !!b.pb && !b.br
@@ -598,7 +625,7 @@ export function resolveMarks(
     const pid = out[0].pid
     for (let k = 1; k < out.length && out[k].pid === b.pid; k++) out[k] = { ...out[k], pid, from: out[0].from ?? pid, orig: out[0].orig, edited: true }
   }
-  return out
+  return [...out, ...rest.reverse()]
 }
 
 export const hasChanges = (p: Paragraph) => !!p.br?.tc || !!p.end || p.runs.some((r) => !!markOf(r))

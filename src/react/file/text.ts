@@ -19,7 +19,7 @@ import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '.
 import { slug } from '../docx/anchors'
 import { live } from '../docx/rows'
 import { gapsOf } from '../docx/tables'
-import { resolveMarks, wholeDeleted } from '../docx/track'
+import { resolveMarks, wholeDeletedOf } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
@@ -139,13 +139,28 @@ interface Cell {
   of: TableCell
 }
 
+/**
+ * `paras` with the text of whole lines deleted one after the other in the first of them: they are joined to what follows
+ * one at a time, from the last, and would hand on the text of thousands each time.
+ */
+function gathered(paras: Paragraph[]): Paragraph[] {
+  const whole = (p: Paragraph | undefined) => p?.end?.k === 'del' && p.runs.every((r) => r.tc?.k === 'del')
+  const out = [...paras]
+  for (let from = 0, to = 1; from < paras.length; from = to++) {
+    while (whole(paras[to - 1]) && whole(paras[to])) to++
+    if (to - from > 1) for (let i = from; i < to; i++) out[i] = { ...paras[i], runs: i > from ? [] : paras.slice(from, to).flatMap((p) => p.runs) }
+  }
+  return out
+}
+
 /** `blocks` with the paragraphs a tracked deletion of their marks joins, as it reads accepted */
 function joined(blocks: Block[]): Block[] {
   if (!blocks.some((b) => b.t === 'p' && b.end?.k === 'del')) return blocks
   const out: Block[] = []
   let run: Paragraph[] = []
   const flush = () => {
-    out.push(...resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), (i) => wholeDeleted(run, i)))
+    const whole = wholeDeletedOf(run)
+    for (const p of resolveMarks(gathered(run), (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), whole)) out.push(p)
     run = []
   }
   for (const b of blocks) {
@@ -654,7 +669,8 @@ function mdTable(rows: Cell[][], ctx: MdCtx): string {
     // (a bar with a backslash of its own before it is escaped already)
     return cell.replace(/\\[\s\S]|\|/g, (m) => (m === '|' ? '\\|' : m))
   }).map((r) => r.map((c) => c || ' '))
-  const n = Math.max(...grid.map((r) => r.length))
+  // (not spread into a call: a table may have more rows than a call takes arguments)
+  const n = grid.reduce((most, r) => Math.max(most, r.length), 0)
   const line = (r: string[]) => `| ${Array.from({ length: n }, (_, k) => r[k] ?? ' ').join(' | ')} |`
   return [line(grid[0]), `|${' --- |'.repeat(n)}`, ...grid.slice(1).map(line)].join('\n')
 }

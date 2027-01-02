@@ -414,7 +414,7 @@ const paraIdOf = (id: string, k: number | 'last') => paraIdFrom(`docx comment\n$
  */
 export function numbering(store: DocxComments): (id: string) => number {
   const given = new Map<string, number>()
-  let next = Math.max(-1, ...store.byNum.keys()) + 1
+  let next = [...store.byNum.keys()].reduce((n, x) => Math.max(n, x), -1) + 1
   return (id) => {
     const o = store.orig.get(id)
     if (o) return o.num

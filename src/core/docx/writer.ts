@@ -32,18 +32,19 @@ import { farFields, partFieldList, partLines, type FarField, type PartLine } fro
 import { FIELD_TOKEN, likeness, lineEdits, pairLines } from './hf-lines'
 import { FORM_FIELD } from './form'
 import { textContentXml } from './run-text'
-import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
+import { countsBy, fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, Carried, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
 import { mathOmml, OE_NS } from '../math/omml'
 import { hash128, hash128Bytes, hexOf } from '../hash'
+import { spliceIn } from '../splice'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
@@ -1217,6 +1218,9 @@ function noteMade(doc: DocxDocument, spec: ParaSpec) {
 function pointMarks(doc: DocxDocument, spec: ParaSpec) {
   const queues: { pid: number; list: PointMark[]; i: number; runs: number; ended: Set<string>; met?: boolean }[] = []
   const has = spec.orig ?? (spec.pid === spec.from ? [spec.from] : [])
+  /** what it has of each */
+  const parts = new Map<number | undefined, Carried[]>()
+  for (const c of has) parts.set(carriedPid(c), [...(parts.get(carriedPid(c)) ?? []), c])
   for (const pid of carriedInOrder(has, carriedFrom(spec.parts.flat()))) {
     const op = origPara(doc, pid)
     if (!op) continue
@@ -1263,7 +1267,7 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
       return RUN_STOP.has(l)
     }, DOCX_UNDERSTOOD)
     // (one without any too: what stood before its text is of the paragraph joined before it)
-    const mine = carriedMarks(list, has.filter((c) => carriedPid(c) === pid))
+    const mine = carriedMarks(list, parts.get(pid)!)
     if (mine.length || queues.length) queues.push({ pid, list: mine, i: 0, runs, ended: new Set(mine.flatMap((m) => (!m.start && m.key ? [m.key] : []))) })
   }
   const xmlOf = (m: PointMark, to: Scope) => m.xml ?? serialize(moved(m.node!, scopeOf(doc, m.node!), to))
@@ -2687,10 +2691,10 @@ function putBy(doc: DocxDocument, ids: number[], op: BlockPlace, own?: Place): P
     if (own && by === 'near' && at.item <= own.item) break
     const g = groupFor(doc, at)
     const i = g.indexOf(ref as number)
-    g.splice(i < 0 ? (after ? 0 : g.length) : i + after, 0, ...ids)
+    spliceIn(g, i < 0 ? (after ? 0 : g.length) : i + after, 0, ids)
     return { item: at.item, ord: at.ord }
   }
-  if (own) groupFor(doc, own).unshift(...ids)
+  if (own) spliceIn(groupFor(doc, own), 0, 0, ids)
   return own
 }
 
@@ -2731,7 +2735,7 @@ export function settled(doc: DocxDocument, ranges = unsettled(doc)): Map<string,
   const out = new Map(doc.groups)
   for (const [from, to] of ranges) {
     const places: Place[] = []
-    for (let item = from; item <= to; item++) places.push(...placesIn(doc, item))
+    for (let item = from; item <= to; item++) for (const p of placesIn(doc, item)) places.push(p)
     settlePlaces(doc, places, out)
   }
   // (what a cell holds stays in it: each is looked at by itself)
@@ -2850,12 +2854,14 @@ function settlePlaces(doc: DocxDocument, all: Place[], out: Map<string, number[]
   })
 }
 
-function detach(doc: DocxDocument, pid: number) {
-  const inf = doc.info.get(pid)
-  if (!inf) return
-  const g = groupFor(doc, inf)
-  const i = g.indexOf(pid)
-  if (i >= 0) g.splice(i, 1)
+/** takes paragraphs out of where they stand, all of a place at once: they may be thousands */
+function detach(doc: DocxDocument, pids: number[]) {
+  const out = new Set(pids)
+  for (const g of new Set(pids.flatMap((pid) => (doc.info.has(pid) ? [groupFor(doc, doc.info.get(pid)!)] : [])))) {
+    let n = 0
+    for (const pid of g) if (!out.has(pid)) g[n++] = pid
+    g.length = n
+  }
 }
 
 /**
@@ -2877,14 +2883,16 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
   const anchor = doc.info.get(op.anchor)
   if (!anchor) throw new Error(`Unknown paragraph ${op.anchor}`)
   checkIds(op.list.map((x) => x.pid))
+  const counted = doc.listsCounted
   doc.markEdited()
   // list numbering only needs recomputing when list paragraphs or paragraph properties are involved
   const involved = [op.anchor, ...op.list.map((x) => x.pid), ...(op.remove ?? [])]
   await pastedLists(doc, op.list)
   const listy = op.list.some(mayList) || involved.some((pid) => doc.info.get(pid)?.num)
   const listPids = op.list.map((s) => s.pid)
+  const listed = new Set(listPids)
   const noted = notesIn(doc, op.beside ? listPids : [op.anchor, ...(op.remove ?? [])])
-  for (const pid of [...listPids, ...(op.remove ?? [])]) if (pid !== op.anchor || op.beside) detach(doc, pid)
+  detach(doc, [...listPids, ...(op.remove ?? [])].filter((pid) => pid !== op.anchor || op.beside))
   let at: Place = anchor
   const group = op.beside ? [] : groupFor(doc, at)
   const idx = group.indexOf(op.anchor)
@@ -2892,21 +2900,21 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const put = putBy(doc, listPids, op.beside)
     // (no block next to them has a place: where the file had them)
     if (put) at = put
-    else groupFor(doc, at).unshift(...listPids)
+    else spliceIn(groupFor(doc, at), 0, 0, listPids)
   } else if (idx >= 0) {
     // nothing takes its place: remember where it stood
     if (!listPids.length) doc.gone.set(op.anchor, group[idx - 1])
-    group.splice(idx, 1, ...listPids)
+    spliceIn(group, idx, 1, listPids)
   } else {
     // removed on its own, it comes back the same way (collaboration reverting that removal: tables around it, no
     // paragraph to place it by): to where it stood
     if (!doc.gone.has(op.anchor) || !listPids.includes(op.anchor)) throw new Error(`Paragraph ${op.anchor} is not in the document`)
     const after = doc.gone.get(op.anchor)
     doc.gone.delete(op.anchor)
-    group.splice(after === undefined ? 0 : group.indexOf(after) + 1, 0, ...listPids)
+    spliceIn(group, after === undefined ? 0 : group.indexOf(after) + 1, 0, listPids)
   }
   for (const pid of [...(op.beside ? [] : [op.anchor]), ...(op.remove ?? [])]) {
-    if (listPids.includes(pid)) continue
+    if (listed.has(pid)) continue
     doc.genXml.delete(pid)
     doc.sectFrom.delete(pid)
     doc.genSect.delete(pid)
@@ -2914,6 +2922,10 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
 
   const { item, ord } = at
   const blocks: Record<number, Block[]> = {}
+  // (text typed beside a reference does not move it)
+  const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
+  /** whether the lists are as they were counted: one paragraph written in its place, that counts for them as it did */
+  let same = still && idx >= 0 && !!counted
   for (const spec of op.list) {
     const prev = doc.info.get(spec.pid)
     const x = await paraXml(doc, spec)
@@ -2925,10 +2937,11 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
     if (turnsPrompt(doc, spec.pid, x.unasked) || op.want) blocks[spec.pid] = bl
+    same &&= countsBy(prev) === countsBy(rec)
   }
-  // (text typed beside a reference does not move it)
-  const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
-  return { ...editResult(doc, blocks, listy || op.list.some((x) => doc.info.get(x.pid)?.num)), ...recounted(doc, noted, listPids, still) }
+  // (nor does a conversion have counted others, in text boxes)
+  if (same && counted!.by === doc.numbering && counted!.items === doc.numbering.items) doc.listsCounted = counted
+  return { ...editResult(doc, blocks, !doc.listsCounted && (listy || op.list.some((x) => doc.info.get(x.pid)?.num))), ...recounted(doc, noted, listPids, still) }
 }
 
 /** the references to notes in these paragraphs, in order */
@@ -3985,7 +3998,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
         return isControl(out, 'repeatingSectionItem') ? unwrapped(out) : [out]
       })
     }
-    list.splice(list.indexOf(section), 1, ...unwrapped(section))
+    spliceIn(list, list.indexOf(section), 1, unwrapped(section))
     for (const [tr, x] of items) if (x.section === section) items.delete(tr)
   }
 
@@ -4097,7 +4110,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
         if (last ? t.at < at : t.at !== at) continue
         const found = tableAt(t.src)
         if (!found?.node) continue
-        all.push(...idsIn(found.node))
+        for (const id of idsIn(found.node)) all.push(id)
         next.push({ of: found.node, xml: found.node, from: found.tc })
       }
     }
@@ -4240,7 +4253,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const down = take(vm && c.tc ? below.get(c.tc) : undefined)
       // (the cell of the file that went on from it is that still: with its own properties and what it holds)
       if (down && !claimed.has(down)) {
-        all.push(...idsIn(down))
+        for (const id of idsIn(down)) all.push(id)
         const pr = cellPr(down, true, inRow, at, span, vm, c.cell)
         setCellChange(pr, c.cell)
         tcs.push({ of: down, xml: serialize(withPr(down, pr)) })

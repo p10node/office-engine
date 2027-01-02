@@ -672,6 +672,12 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   }
 }
 
+/** the number a paragraph has in its list; none where it takes no place */
+const numOf = (p: ParaRecord | undefined) => (p?.gone ? undefined : p?.num)
+
+/** what a paragraph says that its number and those after it go by, and the look of its own (see `DocxDocument.recomputeMarkers`) */
+export const countsBy = (p: ParaRecord | undefined) => JSON.stringify([numOf(p), p?.markRs])
+
 const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'moveFrom'])
 
 /** the mark of what stands in the change element `c`, inside what has the mark `around` */
@@ -1932,17 +1938,19 @@ function tablePlace(tblPr: XEl | undefined): { fl: Float } | undefined {
 /** the directions of a cell's text that turn it, by the names of both editions of the format (the others are read as text is) */
 const TURNS: Record<string, TableCell['turn']> = dict({ tbRl: 'rl', rl: 'rl', tbRlV: 'rl', rlV: 'rl', tbLrV: 'rl', lrV: 'rl', btLr: 'lr', lr: 'lr' })
 
-function flatten(el: XEl, name: string): XEl[] {
-  const out: XEl[] = []
+function flatten(el: XEl, name: string, out: XEl[] = []): XEl[] {
   for (const c of el.c) {
     if (c.n === name) out.push(c)
-    else if (c.n === 'sdt') out.push(...flatten(kid(c, 'sdtContent') ?? c, name))
-    else if (c.n === 'customXml' || c.n === 'sdtContent') out.push(...flatten(c, name))
+    else if (c.n === 'sdt') flatten(kid(c, 'sdtContent') ?? c, name, out)
+    else if (c.n === 'customXml' || c.n === 'sdtContent') flatten(c, name, out)
   }
   return out
 }
 
 // ---------------------------------------------------------------------------
+
+/** the most blocks handed over at once: who takes them may spread them into a call, and a call takes some 60,000 arguments at most */
+const BATCH = 10_000
 
 export interface DocxStreamCallbacks {
   onBlocks(blocks: Block[]): void
@@ -2255,7 +2263,11 @@ export class DocxDocument {
 
   markEdited() {
     this.edited = true
+    this.listsCounted = undefined
   }
+
+  /** the lists were counted (`recomputeMarkers`), and nothing was edited since that they are counted by: what counted them, and how many items it had by then */
+  listsCounted?: { by: Numbering; items: number }
 
   /** tracked changes were accepted or rejected in the XML the document is read from (see `settleChanges`) */
   settled = false
@@ -2623,7 +2635,7 @@ export class DocxDocument {
     capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
-      cb.onBlocks(pending)
+      for (let i = 0; i < pending.length; i += BATCH) cb.onBlocks(pending.slice(i, i + BATCH))
       pending = []
       lastFlush = Date.now()
     }
@@ -2809,13 +2821,15 @@ export class DocxDocument {
     const out: number[] = []
     /** the tables of the file named so far: each stands in one place */
     const named = new Set<number>()
+    // (one at a time: a table may have more cells than a call takes arguments)
+    const add = (pids: number[]) => pids.forEach((pid) => out.push(pid))
     const block = (id: number) => {
-      if (id >= 0) out.push(...(this.newTables.get(id) ?? [id]))
+      if (id >= 0) add(this.newTables.get(id) ?? [id])
       else if (!named.has(id)) {
         named.add(id)
         const { item, nth } = placeOfTable(tableOf(id))
         const t = this.tables.get(item)?.[nth]
-        if (this.itemXml.has(tableOf(id))) out.push(...(this.itemTables.get(tableOf(id)) ?? []))
+        if (this.itemXml.has(tableOf(id))) add(this.itemTables.get(tableOf(id)) ?? [])
         else if (t) paras(item, t.from, t.to)
       }
     }
@@ -2838,9 +2852,10 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num && !inf.gone) {
+      const num = numOf(inf)
+      if (num) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
-        const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
+        const m = markerOf(this.numbering, num, inf.markRs ?? {})
         if (m) {
           next = m.marker
           lst = m.lst
@@ -2853,6 +2868,7 @@ export class DocxDocument {
       }
     }
     this.order().forEach(visit)
+    this.listsCounted = { by: this.numbering, items: this.numbering.items }
     return changed
   }
 }

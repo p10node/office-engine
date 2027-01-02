@@ -105,6 +105,18 @@ describe('mail messages', () => {
     expect(text).toContain('November 2026')
     expect(v.errors).toEqual([])
   })
+
+  // (all its lines were given to one call, which takes some 60,000 arguments in a worker: "Maximum call stack size exceeded")
+  test('a plain-text message of 90,000 lines opens whole', async () => {
+    const eml = `Subject: Log\r\n\r\n${Array.from({ length: 90_000 }, (_, i) => `line ${i + 1}`).join('\r\n')}`
+    const v = await viewer({ src: 'samples/sample.eml' })
+    await v.chooseFile(() => v.menu('Open…'), { name: 'log.eml', mimeType: 'message/rfc822', buffer: Buffer.from(eml) })
+    await v.page.getByText('line 1', { exact: true }).waitFor()
+    const { text } = await v.downloadAs('Plain text')
+    expect(text.trimEnd().split('\n').slice(-90_000).filter((l, i) => l !== `line ${i + 1}`)).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+
   test("a change of language writes a mail message's header again in its words; another document keeps its edits", async () => {
     const mail = await viewer({ src: 'samples/sample.eml' })
     expect(await mail.page.locator('.de-page-inner').first().innerText()).toContain('From')

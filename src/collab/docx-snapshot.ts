@@ -70,7 +70,7 @@ function tableOps(was: Table, now: Table, places: Places): DocxOp[] | null {
       if (c.blocks === cells[ci].blocks) continue
       const cell = cellOps(c.blocks, cells[ci].blocks, places)
       if (!cell) return null
-      ops.push(...cell)
+      for (const op of cell) ops.push(op)
     }
   }
   return ops
