@@ -527,7 +527,9 @@
  *   most of them: a copy of before takes the one of the first cell. A cell of an `.ods` file whose formula is none of
  *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
  *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
- *   the upload itself)
+ *   the upload itself). A comparison, a top 10, an average or a month in a filter of the file takes numbers as a formula
+ *   does, so 0.7+0.1 is `>= 0.8`, as `=A2>=0.8` says: where a copy works out which rows that leaves hidden (another
+ *   column filtered, a group opened), a copy of before hides others
  */
 export const OPS_REV = 165
 

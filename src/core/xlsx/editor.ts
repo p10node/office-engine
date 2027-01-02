@@ -46,7 +46,7 @@ import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothi
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
 import { nameFrom, refsBack } from './formula'
-import { compare, hundredth } from './formula/values'
+import { compare, hasLike, hundredth } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
@@ -567,6 +567,8 @@ interface ListIndex {
   all: Set<string>
   plain: Set<string>
   nums: Set<number>
+  /** the same in order, to find one that counts as equal */
+  sorted?: Float64Array
   upper: Set<string>
   /** what the dropdown shows where the signs of the locale make that another text (`ListItem.label`) */
   labels: Set<string>
@@ -592,6 +594,9 @@ function listIndex(l: ListRead, signs?: ShownSigns): ListIndex {
   listIndexes.set(l, x)
   return x
 }
+
+/** whether a list has the number `x`, as `=` has it: 0.8 is a value of a list whose cell holds 0.7+0.1 */
+const holdsNumber = (l: ListIndex, x: number) => l.nums.has(x) || hasLike((l.sorted ??= Float64Array.from(l.nums).sort()), x)
 
 const ERROR_INPUT = /^#(?:N\/A|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|NULL!)$/i
 
@@ -2766,7 +2771,7 @@ export class XlsxEditor {
       // one, a date or a time, by what it is alone. Text that was not typed now is taken by what a value shows.)
       // (a sum made of what starts with a sign is no value of the list)
       const ok =
-        f !== undefined ? false : e[0] === T_NUM ? index.nums.has(e[1] as number) || (shows && (ctx.year === 0 || !!readTyped(text, opts.locale))) : shows || (e[0] === T_BOOL && index.upper.has(e[1] ? 'TRUE' : 'FALSE'))
+        f !== undefined ? false : e[0] === T_NUM ? holdsNumber(index, e[1] as number) || (shows && (ctx.year === 0 || !!readTyped(text, opts.locale))) : shows || (e[0] === T_BOOL && index.upper.has(e[1] ? 'TRUE' : 'FALSE'))
       if (!ok) return { r, c, ...(v.a.errorTitle ? { title: v.a.errorTitle } : {}), message: v.a.error || LIST_REFUSED }
     }
     return null

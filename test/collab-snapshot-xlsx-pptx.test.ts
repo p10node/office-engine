@@ -520,6 +520,36 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(xml).not.toContain('<filters')
   })
 
+  test('hides the rows a comparison of the file hides of computed numbers, as the others do', async () => {
+    const hub = new CollabHub()
+    const list: Parameters<typeof rows>[0] = [['Share', 'Kind'], [0.8, 1], [{ f: '0.7+0.1' }, 2], [{ f: '0.9-0.1' }, 2], [0.7, 2], [0.9, 2]]
+    let xml = rows(list)
+    for (const r of [3, 4, 5, 6]) xml = xml.replace(`<row r="${r}"`, `<row r="${r}" hidden="1"`)
+    const filter = '<autoFilter ref="A1:B6"><filterColumn colId="0"><customFilters><customFilter operator="greaterThanOrEqual" val="0.8"/></customFilters></filterColumn><filterColumn colId="1"><filters><filter val="1"/></filters></filterColumn></autoFilter>'
+    const file = await book({ sheets: [{ name: 'S', rows: xml, tail: filter }] })
+    const [a, b] = [await join('xlsx', hub, 'Ann', file), await join('xlsx', hub, 'Bob', file)]
+    const hidden = async (c: Copy) => [...(await parts(c))['xl/worksheets/sheet1.xml'].matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => +m[1])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: null })
+    await settle([a, b])
+    expect([await hidden(a), await hidden(b)]).toEqual([[5], [5]])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    await j.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['2'] })
+    await settle([a, b, j])
+    expect(await hidden(a)).toEqual([2, 5])
+    await same([a, b, j])
+    await j.client.call('xlsx.undo')
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    expect(await hidden(j)).toEqual([3, 4, 5, 6])
+    await same([a, b, j])
+    await a.client.call('xlsx.redo')
+    await settle([a, b, j])
+    expect(await hidden(j)).toEqual([5])
+    await same([a, b, j])
+  })
+
   test('writes the drawing of a sheet\'s notes as the others do after the sheets changed places', async () => {
     const { hub, file, a, b } = await room()
     const sheet = a.client.info.xlsx!.sheets[0].path

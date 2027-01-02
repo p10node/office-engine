@@ -329,6 +329,32 @@ export function compare(a: Value, b: Value): number {
 }
 
 /**
+ * Two numbers as a rule or a filter of a sheet compares them: as a formula does, so that 0.7+0.1 is at least 0.8 for an
+ * icon as it is for `=A2>=0.8`. (Excel's icons, color scales, bars and top 10 go by the last binary digit: of cells that
+ * all show 0.8, one is yellow there and the others green.) But two whole numbers that differ stay two (1234567890123456 and the next one): whole
+ * numbers are computed to their last digit, so what parts them is no rest of a calculation.
+ */
+export function compareNumbers(a: number, b: number): number {
+  if (a === b) return 0
+  if (!(Number.isSafeInteger(a) && Number.isSafeInteger(b)) && numEq(a, b)) return 0
+  return a < b ? -1 : 1
+}
+
+/** whether `sorted` (ascending) has another number than `x` that counts as equal to it (`compareNumbers`) */
+export function hasLike(sorted: Float64Array, x: number): boolean {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (sorted[mid] < x) lo = mid + 1
+    else hi = mid
+  }
+  let next = lo
+  while (next < sorted.length && sorted[next] === x) next++
+  return (lo > 0 && compareNumbers(sorted[lo - 1], x) === 0) || (next < sorted.length && compareNumbers(sorted[next], x) === 0)
+}
+
+/**
  * `compare` as the lookups of Excel have it: two numbers are equal to them only when they are the same one to the last
  * binary digit. `=0.1+0.2=0.3` is TRUE, and COUNTIF finds it, but `MATCH(0.1+0.2,{0.3},0)` is #N/A, and the next step of a
  * scale begins at 0.3, not a hair before it.
