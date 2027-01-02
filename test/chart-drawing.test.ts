@@ -857,6 +857,8 @@ describe('trend lines, error bars, the data table, drop lines', () => {
     // too large to have all its digits, and too small to be written out: as a cell writes it
     expect((await of('linear', (x) => 1.23456e17 * x))[0]).toBe('y = 1.23456E+17x')
     expect((await of('linear', (x) => 1.2345e-7 * x + 3e-7))[0]).toBe('y = 1.2345E-07x + 0.0000003')
+    const { coefficient } = await import('../src/core/xlsx/chart-stats')
+    expect([coefficient(1234567890123456789, 0.01, 0), coefficient(123456789012345, 1e9, 2000)]).toEqual(['1.23456789012346E+18', '1.2345678901E+14'])
     // what is only the noise of the last digits is no term
     expect((await of('log', (x) => 4 * Math.log(x)))[0]).toBe('y = 4ln(x)')
     expect((await of('poly', (x) => 0.1 * x ** 4 - 2 * x, '<c:order val="4"/>'))[0]).toBe('y = 0.1x⁴ - 2x')
@@ -877,6 +879,22 @@ describe('trend lines, error bars, the data table, drop lines', () => {
         }, 0)
         const spread = Math.max(...y) - Math.min(...y)
         for (const v of x) expect(Math.abs(read(v) - fit.at(v)) / spread).toBeLessThan(5e-4)
+      }
+  })
+
+  test('the curves through logarithms are found again over dates too', async () => {
+    const { coefficient, fitTrend } = await import('../src/core/xlsx/chart-stats')
+    const t = { order: 2, period: 2, forward: 0, backward: 0, equation: true, rSquared: true, line: null }
+    for (const from of [1, 45000])
+      for (const size of [0.001, 1e6]) {
+        const x = Array.from({ length: 24 }, (_, i) => from + i * 30)
+        const y = x.map((_, i) => size * (100 + Math.sin(i) * 7 + i * 3))
+        for (const type of ['exp', 'log', 'power'] as const) {
+          const fit = fitTrend({ ...t, type }, x, y)!
+          const js = fit.equation(coefficient).slice(4).replace(/(\d)e\^/, '$1*e^').replace(/(\d)ln/, '$1*ln').replace(/(\d)x/g, '$1*x').replace(/e\^/, 'Math.E**').replace('ln', 'Math.log').replace('^', '**')
+          const read = new Function('x', `return ${js}`) as (x: number) => number
+          for (const v of x) expect(Math.abs(read(v) - fit.at(v)) / (Math.max(...y) - Math.min(...y))).toBeLessThan(2e-4)
+        }
       }
   })
 
