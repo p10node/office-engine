@@ -153,6 +153,67 @@ describe('what a download of a document holds', () => {
     expect(docxToHtml(blocks)).toContain('<td><ul style="list-style-type:none">\n<li>(1) second para</li></ul></td><td><a href="#here">link</a> and <strong>bold</strong></td>')
   })
 
+  test('Markdown: a link has its address again when the file is read, with a parenthesis, a backslash or a reference in it', async () => {
+    const at = 'https://example.org/'
+    const written: [address: string, as?: string][] = [
+      // (in pairs they need nothing, as it was)
+      [`${at}Rome_(city)`],
+      [`${at}(a(b))?c=(d)`],
+      [`${at}a)`, `<${at}a)>`],
+      [`${at}?q=(a`, `<${at}?q=(a>`],
+      [`${at})a(`, `<${at})a(>`],
+      // (a reader may stop at three in one another)
+      [`${at}((((a))))`, `<${at}((((a))))>`],
+      ['mailto:ann@example.org?subject=Order 12) now', '<mailto:ann@example.org?subject=Order%2012)%20now>'],
+      ['docs\\_plan (1).docx', 'docs\\\\_plan%20(1).docx'],
+      [`${at}a\\`, `${at}a\\\\`],
+      // (GitHub reads the names in an address before its backslashes)
+      [`${at}?a=1&copy;=2`, `${at}?a=1&amp;copy;=2`],
+      [`${at}a|b)`, `<${at}a|b)>`],
+    ]
+    for (const [address, as = address] of written) {
+      const p: Paragraph = { t: 'p', ps: {}, runs: [{ t: 'text', text: 'See ', s: {} }, { t: 'text', text: 'page', s: {}, href: address }, { t: 'text', text: ' for more', s: {} }] }
+      const md = docxToMarkdown([p, { t: 'tbl', rows: [{ cells: [{ blocks: [p] }] }] } as unknown as Block])
+      expect(md).toBe(`See [page](${as}) for more\n\n| See [page](${as.replace('|', '\\|')}) for more |\n| --- |\n`)
+      const { blocks } = await blocksOf(md, 'a.md')
+      const runs = blocks.flatMap((b) => (b.t === 'p' ? b.runs : b.t === 'tbl' ? (b.rows[0].cells[0].blocks[0] as Paragraph).runs : []))
+      const same = ['See ', 'page', address.replace(/ /g, '%20'), ' for more']
+      expect(runs.flatMap((r) => (r.t !== 'text' ? [] : r.href ? [r.text, r.href] : [r.text]))).toEqual([...same, ...same])
+    }
+  })
+
+  test('Markdown: an address in the text is the one of the document, with no backslash of ours in it or behind it', async () => {
+    const at = 'https://example.org/'
+    const written: [text: string, as?: string][] = [
+      // (as it was: nothing in it to escape)
+      [`See ${at}snake_case, "${at}a(b)" or www.example.org.`],
+      [`See ${at}~ann/, for`, `See <${at}~ann/>, for`],
+      [`"${at}Rome_(city)"`, `"<${at}Rome_(city)>"`],
+      [`见“${at}#a.__b”。`, `见“<${at}#a.__b>”。`],
+      ['HTTPS://example.org/[a]', '<HTTPS://example.org/[a]>'],
+      ['ftp://example.org/~ann/', '<ftp://example.org/~ann/>'],
+      // (GitHub takes what is right behind it up to the next space)
+      [`Ann <${at}x> and ${at}y*`, `Ann \\<<${at}x>\\> and <${at}y>\\*`],
+      // (what angle brackets do not say)
+      ['Look!www.example.org/~ann/ now', 'Look\\![www.example.org/\\~ann/](https://www.example.org/~ann/) now'],
+      [`${at}?a=1&copy;=2`, `[${at}?a=1\\&copy;=2](${at}?a=1&amp;copy;=2)`],
+      // (a mail address is read from the text, without its backslashes)
+      ['ann_@example.org ~', 'ann\\_@example.org \\~'],
+    ]
+    for (const [text, as = text] of written) {
+      const p: Paragraph = { t: 'p', ps: {}, runs: [{ t: 'text', text, s: {} }] }
+      const md = docxToMarkdown([p, { t: 'tbl', rows: [{ cells: [{ blocks: [p] }] }] } as unknown as Block])
+      expect(md).toBe(`${as}\n\n| ${as} |\n| --- |\n`)
+      const { blocks } = await blocksOf(md, 'a.md')
+      const words = (b: Block) => (b.t === 'p' ? b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('') : '')
+      expect(blocks.map((b) => (b.t === 'tbl' ? words(b.rows[0].cells[0].blocks[0]) : words(b)))).toEqual([text, text])
+    }
+    // (in bold text, and in the words of a link, where an address is text)
+    const runs = (...of: Paragraph['runs']) => docxToMarkdown([{ t: 'p', ps: {}, runs: of }])
+    expect(runs({ t: 'text', text: `See ${at}~ann/`, s: { b: true } }, { t: 'text', text: ' now', s: {} })).toBe(`**See <${at}~ann/>** now\n`)
+    expect(runs({ t: 'text', text: `See ${at}~ann/`, s: {}, href: `${at}x` } as never)).toBe(`[See ${at}\\~ann/](${at}x)\n`)
+  })
+
   test('a numbered heading is a heading with its number; lists keep their numbers and markers (#401)', async () => {
     const h = (n: number) => `<w:outlineLvl w:val="${n}"/>`
     const { blocks } = await docxBlocks(

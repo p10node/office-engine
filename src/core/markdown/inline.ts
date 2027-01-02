@@ -319,6 +319,18 @@ function webEnd(s: string, from: number, bracketed: boolean): number {
   return end > prefix ? end : -1
 }
 
+/** whether an address written bare, with white space around it, is read as a link of all of it, and as it stands (`a\(b` is taken for `a(b`) */
+export function readBare(address: string): boolean {
+  const [f] = find(address, false)
+  return f?.start === 0 && (f.kind === 'web' ? webEnd(address, 0, false) : f.end) === address.length && unescapeText(address) === address
+}
+
+/** whether a text is read as it stands: but for its addresses, which are links, nothing of it is a mark, an escape or a character named */
+export function readPlain(s: string): boolean {
+  const words = (of: Inline[]): string => of.map((i) => (i.t === 'text' ? i.text : i.t === 'link' ? words(i.children) : '')).join('')
+  return words(parseInline(s, { defs: new Map(), left: 0 }, true)) === s
+}
+
 // ---------------------------------------------------------------- the scan
 
 type Mark = 'em' | 'strong' | 'del'

@@ -870,6 +870,76 @@ describe('two of a like are told apart by where each came from, not by what it l
     expect(await after(md, link)).toEqual(as(md.replace('visit example.com', 'visit [example.com](http://example.com)')))
   })
 
+  test('a link that says its own address, which is not read to its end where it stands bare', async () => {
+    const at_ = 'https://example.org/'
+    const made: [text: string, address: string, saved: string][] = [
+      [`${at_}a(b)`, `${at_}a(b)`, `${at_}a(b)`],
+      [`${at_}a)`, `${at_}a)`, `<${at_}a)>`],
+      [`${at_}a|b)`, `${at_}a|b)`, `<${at_}a|b)>`],
+      [`${at_}datamodel.html#object.__init__`, `${at_}datamodel.html#object.__init__`, `<${at_}datamodel.html#object.__init__>`],
+      ['www.example.org/a)', 'http://www.example.org/a)', '[www.example.org/a)](<http://www.example.org/a)>)'],
+      ['root@10.0.0.1', 'mailto:root@10.0.0.1', '[root@10.0.0.1](mailto:root@10.0.0.1)'],
+      ['ann@example.org', 'mailto:ann@example.org', 'ann@example.org'],
+    ]
+    const file = (x: string) => `see ${x} now\n\n| a | b |\n| --- | --- |\n| of ${x.replace('|', '\\|')} then | c |\n`
+    for (const [text, address, saved] of made) {
+      const link = async (d: Doc) => {
+        for (const word of ['see ', 'of ']) {
+          const [pa, p] = find(d, word)
+          const o = textOf(p).indexOf('here')
+          opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } }, text)
+          await d.ed.setLink(address, { a: { pa, o }, f: { pa, o: o + text.length } })
+        }
+      }
+      expect(await after(file('here'), link)).toEqual(as(file(saved)))
+      const d = await open(file(saved))
+      const links = paragraphs(d).flatMap(([, p]) => p.runs.flatMap((r) => (r.t === 'text' && r.href ? [[r.text, r.href]] : [])))
+      d.client.destroy()
+      expect(links).toEqual([[text, address], [text, address]])
+    }
+  })
+
+  test('an address typed over a word that has letters of it is written as it is read: no backslash in it', async () => {
+    const file = (x: string) => `See ${x} for *more*\n\n| a | b |\n| --- | --- |\n| See ${x} then | c |\n`
+    const over = (text: string) => async (d: Doc) => {
+      for (const [pa, p] of paragraphs(d)) {
+        const o = textOf(p).indexOf('page')
+        if (o >= 0) opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } }, text)
+      }
+    }
+    for (const address of ['https://example.org/~ann/', 'https://example.org/a_(b)_c', 'www.example.org/~page/?q=[a]&r=*', 'https://example.org/$a$/x'])
+      expect(await after(file('page'), over(address))).toEqual(as(file(address)))
+    // (but for what ends a cell)
+    const [b, p] = file('page').split('\n\n')
+    expect(await after(file('page'), over('https://example.org/a|b'))).toEqual(as(`${b.replace('page', 'https://example.org/a|b')}\n\n${p.replace('page', 'https://example.org/a\\|b')}`))
+    // (what is no address keeps its backslashes)
+    expect(await after(file('page'), over('~a~ *p* _g_ [e]'))).toEqual(as(file('\\~a\\~ \\*p\\* \\_g\\_ \\[e\\]')))
+    // (nor does one in the text of a link, where it is no address)
+    const linked = (x: string) => file(`[the ${x} now](https://other.example/)`)
+    expect(await after(linked('page'), over('https://example.org/_a_/~x'))).toEqual(as(linked('https://example.org/\\_a\\_/\\~x')))
+  })
+
+  test('an address with a `&copy;` or a `\\(` in it: text where it is text, and a link that both readers take to the same address', async () => {
+    const file = (x: string) => `See ${x} for *more*\n`
+    const html = (x: string) => `<div>See ${x} for more</div>\n`
+    const typed = (text: string, address?: string) => async (d: Doc) => {
+      const [pa, p] = find(d, 'page')
+      const o = textOf(p).indexOf('page')
+      opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } }, text)
+      if (address) await d.ed.setLink(address, { a: { pa, o }, f: { pa, o: o + text.length } })
+    }
+    for (const end of ['?p=1&copy;=2', '?p=1&amp;b=2', '?p=1&#38;b']) {
+      const [url, text] = [`https://example.org/${end}`, end.replace('&', '\\&')]
+      // (bare, GitHub takes it as it stands and this reader for the character)
+      expect(await after(file('page'), typed(url))).toEqual(as(file(`https\\://example.org/${text}`)))
+      // (GitHub reads the names in the address of a link before its backslashes)
+      expect(await after(file('page'), typed(url, url))).toEqual(as(file(`[https://example.org/${text}](${url.replace('&', '&amp;')})`)))
+      expect(await after(html('page'), typed(url))).toEqual(as(html(url.replace('&', '&amp;'))))
+    }
+    // (so does GitHub with a backslash, which this reader takes out of a bare address: in angle brackets both leave it)
+    for (const url of ['https://example.org/a\\(b', 'https://example.org/\\~ann/']) expect(await after(file('page'), typed(url, url))).toEqual(as(file(`<${url}>`)))
+  })
+
   test('a line break deleted beside its tag written as text', async () => {
     const md = 'type \\<br> to break<br> now\n'
     const cut = (d: Doc) => {
@@ -965,6 +1035,166 @@ describe('two of a like are told apart by where each came from, not by what it l
     expect(out.lost).toEqual([])
     d.client.destroy()
   }, 120_000)
+})
+
+// (GitHub takes an address for a link behind any sign but a letter, with all that follows up to the next space: a
+// backslash in it, or behind it, is a part of that link and shows)
+describe('an address in a text, for both readers', () => {
+  const H = 'https://example.org/'
+  const file = (x: string) => `_See_ ${x} for __more__\n\n| a | b |\n| --- | --- |\n| _See_ ${x} then | c |\n`
+  const wordsOf = (d: Doc) => paragraphs(d).map(([, p]) => textOf(p))
+
+  /** the file `edit` leaves; opened again it shows what was shown */
+  async function saved(md: string, edit: (d: Doc) => unknown) {
+    const d = await open(md)
+    await edit(d)
+    await d.settled()
+    const shown = wordsOf(d)
+    const out = await save(md, d)
+    d.client.destroy()
+    const again = await open(out.text)
+    expect(wordsOf(again)).toEqual(shown)
+    again.client.destroy()
+    return out
+  }
+  /** `text` in the place of "page" in every paragraph */
+  const over = (text: string) => (d: Doc) => {
+    for (const [pa, p] of paragraphs(d)) {
+      const o = textOf(p).indexOf('page')
+      if (o >= 0) opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } }, text)
+    }
+  }
+  const kept = (text: string) => ({ text, lost: [] })
+
+  test('typed behind a quote mark or another sign it is written as it stands', async () => {
+    for (const beside of ['"page"', "'page'", '“page”', 'a,page', '见page。'])
+      for (const address of [`${H}~ann/`, `${H}Rome_(city)`, `${H}a_/b_`]) expect(await saved(file(beside), over(address))).toEqual(kept(file(beside.replace('page', address))))
+  })
+
+  test('so is one with its scheme in capitals, and one of FTP', async () => {
+    for (const beside of ['page', '"page"'])
+      for (const address of ['HTTPS://example.org/~ann/', 'Http://example.org/Rome_(city)', 'ftp://example.org/~ann/']) expect(await saved(file(beside), over(address))).toEqual(kept(file(beside.replace('page', address))))
+  })
+
+  test('where its signs would be marks it is text, and for GitHub too', async () => {
+    const rows: [beside: string, text: string, saved: string][] = [
+      ['"page"', `${H}#object.__init__`, '"https\\://example.org/#object.\\_\\_init\\_\\_"'],
+      ['"page"', 'HTTPS://example.org/*a*', '"HTTPS\\://example.org/\\*a\\*"'],
+      // (each address in it)
+      ['"page"', `https://archive.example/${H}_a_`, '"https\\://archive.example/https\\://example.org/\\_a\\_"'],
+      // (none to GitHub)
+      ['"page"', 'www.example.org/_a_', '"www.example.org/\\_a\\_"'],
+      // (this reader takes the backslash out of one that stands bare, GitHub does not)
+      ['page', `${H}a\\(b`, 'https\\://example.org/a\\\\(b'],
+      // (a sign right behind it that has to be escaped)
+      ['page', `Ann <${H}x>`, 'Ann \\<https\\://example.org/x\\>'],
+    ]
+    for (const [beside, text, as] of rows) expect(await saved(file(beside), over(text))).toEqual(kept(file(as)))
+    // (a mark with one that the line has)
+    expect(await saved('_see "page" for_\n', over(`${H}Rome_(city)`))).toEqual(kept('_see "https\\://example.org/Rome\\_(city)" for_\n'))
+    // (in a word neither sees an address)
+    expect(await saved('~~mypages~~\n', over(`${H}~ann`))).toEqual(kept('~~myhttps://example.org/\\~anns~~\n'))
+  })
+
+  /** `text` typed into a new paragraph behind "one", and what the file then has there */
+  const typed = (text: string, edit?: (d: Doc, pa: string) => unknown) =>
+    saved('one\n', async (d) => {
+      opEnter(d.ed, at('0', 3))
+      opInsert(d.ed, at('1', 0), text)
+      await edit?.(d, '1')
+    })
+  const anew = (text: string) => kept(`one\n\n${text}\n`)
+
+  test('in a paragraph that is new', async () => {
+    for (const text of [`"${H}~ann/"`, `"${H}Rome_(city)", ${H}_a_/b`]) expect(await typed(text)).toEqual(anew(text))
+    expect(await typed(`"${H}#object.__init__"`)).toEqual(anew('"https\\://example.org/#object.\\_\\_init\\_\\_"'))
+    // (signs of two addresses that make one mark)
+    expect(await typed(`"${H}_next/a" and "${H}Rome_(city)"`)).toEqual(anew('"https\\://example.org/\\_next/a" and "https\\://example.org/Rome\\_(city)"'))
+  })
+
+  test('right behind code or a link, where this reader has none and GitHub one', async () => {
+    for (const thing of ['`code`', '[other](https://other.example/)', '<https://other.example/>']) {
+      const line = (x: string) => `See ${thing}${x} for more\n`
+      expect(await saved(line('page'), over(`${H}_a_`))).toEqual(kept(line('https\\://example.org/\\_a\\_')))
+      expect(await saved(line('page'), over(`${H}~ann/`))).toEqual(kept(line(`${H}~ann/`)))
+    }
+    // (the same in a paragraph that is new)
+    expect(await typed(`other${H}_a_ now`, (d, pa) => d.ed.setLink('https://other.example/', { a: { pa, o: 0 }, f: { pa, o: 5 } }))).toEqual(anew('[other](https://other.example/)https\\://example.org/\\_a\\_ now'))
+  })
+
+  test('right before code, a formula or a link, which one of them would take into it, it is text', async () => {
+    const link = '[other](https://other.example/)'
+    const line = (x: string) => `See ${x} for more\n`
+    for (const thing of ['`code`', '$x$', link])
+      for (const [address, as] of [[`${H}_a_`, 'https\\://example.org/\\_a\\_'], ['ftp://example.org/x', 'ftp\\://example.org/x'], ['www.example.org/x', 'www\\.example.org/x'], ['ann_b@example.org', 'ann_b@example.org']])
+        expect(await saved(line(`page${thing}`), over(address))).toEqual(kept(line(as + thing)))
+    // (a "<" ends it for both)
+    expect(await saved(line('page<https://other.example/>'), over(`${H}_a_`))).toEqual(kept(line(`${H}_a_<https://other.example/>`)))
+    expect(await typed(`${H}_a_other`, (d, pa) => d.ed.setLink('https://other.example/', { a: { pa, o: 23 }, f: { pa, o: 28 } }))).toEqual(anew(`https\\://example.org/\\_a\\_${link}`))
+    // (a part of one is made a link)
+    expect(await typed(`${H}x`, (d, pa) => d.ed.setLink('https://other.example/', { a: { pa, o: 8 }, f: { pa, o: 15 } }))).toEqual(anew('https\\://[example](https://other.example/).org/x'))
+  })
+
+  test('a tag ends it where its text goes on without a space', async () => {
+    const words = '(ftp://example.org/_a_'
+    const edit = (d: Doc, pa: string) => {
+      d.ed.input.sel = () => ({ a: { pa, o: 4 }, f: { pa, o: 4 + words.length } })
+      d.ed.toggle('i')
+    }
+    expect(await typed(`see ${words}more`, edit)).toEqual(anew('see <em>(ftp\\://example.org/\\_a\\_</em>more'))
+  })
+
+  test('in the words of a link it is text, in which both read marks', async () => {
+    const other = 'https://other.example/'
+    /** the words linked, and behind them those of a second link */
+    const linked = (words: string, more = '') =>
+      typed(words + more, (d, pa) => {
+        d.ed.setLink(other, { a: { pa, o: 0 }, f: { pa, o: words.length } })
+        if (more) d.ed.setLink(`${other}2`, { a: { pa, o: words.length }, f: { pa, o: words.length + more.length } })
+      })
+    // (no sign of it is a mark)
+    for (const words of [`see ${H}a_b/x now`, `see ${H}~ann/ now`, `see ${H}Rome_(city)`]) expect(await linked(words)).toEqual(anew(`[${words}](${other})`))
+    expect(await linked(`see ${H}_a_/x now`)).toEqual(anew(`[see ${H}\\_a\\_/x now](${other})`))
+    // (this reader takes a sign at the end off the address, and would leave the backslash before it)
+    expect(await linked(`see ${H}_a_ now`)).toEqual(anew(`[see https\\://example.org/\\_a\\_ now](${other})`))
+    expect(await linked(`see ${H}_a_`, 'more')).toEqual(anew(`[see https\\://example.org/\\_a\\_](${other})[more](${other}2)`))
+    // (one typed there, in a line of the file)
+    const line = (x: string) => `_See_ [the ${x} now](${other}) for __more__\n`
+    expect(await saved(line('page'), over(`${H}~ann/`))).toEqual(kept(line(`${H}~ann/`)))
+    expect(await saved(line('page'), over(`${H}_a_`))).toEqual(kept(line('https\\://example.org/\\_a\\_')))
+  })
+
+  test('what is typed behind one in quotes, or into one, leaves the rest of its paragraph as the file has it', async () => {
+    const rows: [address: string, word: string, text: string][] = [
+      [`"${H}x"`, 'x"', ','],
+      [`"${H}x"`, 'x"', 'y'],
+      [`"${H}a.html"`, 'a.', 'b'],
+      [`${H}a.html`, 'a.', 'b'],
+      [`"${H}x"`, 'org/', '~'],
+    ]
+    for (const [address, word, text] of rows) {
+      const line = (x: string) => `_See_ ${x} for __more__\n`
+      expect(await saved(line(address), (d) => typeAfter(d, word, text))).toEqual(kept(line(address.replace(word, word + text))))
+    }
+  })
+
+  test('a line break behind one is written as two spaces, for GitHub takes a backslash there into the address', async () => {
+    /** Shift+Enter in the place of the space before a word */
+    const enter = (word: string) => (d: Doc) => {
+      const [pa, p] = find(d, ` ${word}`)
+      const o = textOf(p).indexOf(` ${word}`)
+      opInsert(d.ed, { a: { pa, o }, f: { pa, o: o + 1 } }, '\n', { label: 'linebreak' })
+    }
+    expect(await saved(`*See* ${H}x for more\n`, enter('for'))).toEqual(kept(`*See* ${H}x  \nfor more\n`))
+    expect(await saved(`- see **"www.example.org"** for more\n`, enter('for'))).toEqual(kept(`- see **"www.example.org"**  \n  for more\n`))
+    // (a mail address and angle brackets end before it)
+    for (const other of ['ann@example.org', `<${H}x>`]) expect(await saved(`*See* ${other} for more\n`, enter('for'))).toEqual(kept(`*See* ${other}\\\nfor more\n`))
+    // one typed before a break of the file, which stays as it is before another word, and where something else is typed
+    const line = (web: string, end = '\\', phone = 'Phone') => `_Web_: ${web}${end}\n${phone}\n`
+    for (const around of ['page', '"page".']) expect(await saved(line(around), over(`${H}x`))).toEqual(kept(line(around.replace('page', `${H}x`), '  ')))
+    expect(await saved(line('page'), over('none'))).toEqual(kept(line('none')))
+    expect(await saved(line(`${H}x`), (d) => typeAfter(d, 'Phone', ': 1'))).toEqual(kept(line(`${H}x`, '\\', 'Phone: 1')))
+  })
 })
 
 describe('a marked stretch whose text is no longer the words of its construct', () => {
