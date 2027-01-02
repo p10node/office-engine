@@ -60,10 +60,12 @@ export interface RichHost<P extends RichPara = RichPara> {
   carryOver?(pas: string[], p: P, o: number, first: P, last: P): [P, P]
   join(a: P, b: P, runs: RRun[]): P
   /**
-   * The paragraph `b` when the line before it, `a` at `pa`, goes: all of it is deleted and nothing of `b`, or it has
-   * nothing in it. Undefined: they are joined like any two (none given: always)
+   * What `a` at `pa` and `b` after it become when nothing of `a` is left: `b`, with `runs` (all it has, when not given).
+   * Undefined: they are joined like any two (none given: always)
    */
-  without?(a: P, b: P, pa: string): P | undefined
+  without?(a: P, b: P, pa: string, runs?: RRun[]): P | undefined
+  /** `run`, the look of what is put over `a` at `pa` and the start of `b`, as it is said in what the two become (see `without`) */
+  lookInto?(run: RRun, a: P, b: P, pa: string): RRun
   /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
   unseen?(pa: string): boolean
   /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
@@ -155,7 +157,7 @@ export interface RichHost<P extends RichPara = RichPara> {
   /** all of the text is selected (see `RichInput.selectingAll`) */
   allSelected?(): boolean
   /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported. `bare`: nothing is put in its place */
-  deleteAcross?(s: Pos, e: Pos, bare?: boolean): Pos | null
+  deleteAcross?(s: Pos, e: Pos): Pos | null
   /**
    * Text was typed (not pasted) at `at`; `entered`: Enter was pressed there. What typing it finished (an address, a
    * quoted word) may be changed now, as a step of its own.
@@ -318,7 +320,7 @@ interface Plan<P extends RichPara> {
   applied?: boolean
   /** see `ReplaceOpts.keep` */
   keep?: [head: number, tail: number]
-  /** the paragraph is the one after what was deleted, as it was (see `RichHost.without`) */
+  /** the paragraph is the one the deletion ended in (see `RichHost.without`) */
   whole?: boolean
 }
 
@@ -343,8 +345,8 @@ export function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: num
   return [a, b]
 }
 
-/** Removes the selected content (in memory); null when the selection spans containers. `bare`: nothing is put in its place */
-function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = false): Plan<P> | null {
+/** Removes the selected content (in memory); null when the selection spans containers */
+function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | null {
   const [s, e] = ordered(host, sel)
   if (s.pa === e.pa) {
     const p = host.para(s.pa)
@@ -354,7 +356,7 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = fals
   }
   const list = host.span(s.pa, e.pa)
   if (!list) {
-    const at = host.deleteAcross?.(s, e, bare)
+    const at = host.deleteAcross?.(s, e)
     const p = at && host.para(at.pa)
     return at && p ? { pas: [at.pa], paras: [p], at, applied: true } : null
   }
@@ -368,20 +370,19 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = fals
   const all = list.flatMap((pa) => host.para(pa)?.runs ?? [])
   const stays = staying(all, o, plen(all) - plen(last.runs) + end)
   const runs = normalize([...splitRuns(first.runs, o)[0], ...stays, ...splitRuns(last.runs, end)[1]])
-  const next = bare && !o && !end && !stays.length ? host.without?.(first, last, s.pa) : undefined
+  const next = o ? undefined : host.without?.(first, last, s.pa, runs)
   return { pas: list, paras: [next ?? host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end], whole: !!next }
 }
 
-/** `over`: something is put in its place, as typing over it does */
-export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts, over = false) {
+export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
   const gone = goneFrom(host, sel)
-  const plan = planDelete(host, sel, !over)
+  const plan = planDelete(host, sel)
   if (!plan || plan.applied) return
   const now = host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
   const at = now ? now.f : plan.at
-  // (the caret is in the paragraph after what was deleted, of which nothing was: what is typed is like the text there)
+  // (the caret is in the paragraph the deletion ended in: what is typed is like the text there)
   if (plan.whole) mend(host, at, undefined)
   else mend(host, at, within, held ?? null, gone)
 }
@@ -465,6 +466,14 @@ function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
 export function lookOver(host: RichHost, sel: Sel, within = linkIn(host, sel)): RRun | undefined {
   if (collapsed(sel)) return undefined
   const [s, e] = ordered(host, sel)
+  const look = firstLook(host, s, e, within)
+  // (what is left is the paragraph the selection ends in: the look the first one gave its text is to be said there)
+  const [a, b] = s.o || s.pa === e.pa ? [] : [host.para(s.pa), host.para(e.pa)]
+  return look && a && b && host.lookInto ? host.lookInto(look, a, b, s.pa) : look
+}
+
+/** `lookOver` of [s, e), as its text has it */
+function firstLook(host: RichHost, s: Pos, e: Pos, within: string | undefined): RRun | undefined {
   const p = host.para(s.pa)
   const runs = p?.runs ?? []
   // (over several paragraphs: of the first one. From its very end what is replaced first is its mark: the look at the caret)
@@ -668,7 +677,10 @@ function opInsertRunsHere(
   for (let i = 1; i < lines.length; i++) {
     const isLast = i === lines.length - 1
     const body = fill(lines[i])
-    const [a, b0] = host.split(cur, cur.runs, normalize([...body, ...(isLast ? right : [])]), !isLast)
+    const rest = normalize([...body, ...(isLast ? right : [])])
+    const [a, line] = host.split(cur, cur.runs, rest, !isLast)
+    // (the text behind the caret is still of its paragraph, also where the lines before it are not: those after a heading)
+    const b0 = isLast && plen(right) ? host.split(p, left, rest, false)[1] : line
     out.push(a)
     cur = props?.[i] ? props[i](b0) : b0
   }

@@ -4,16 +4,22 @@
  * name another it answers (PowerPoint 2013 to 2019). A slide's comments are written back as modern comments only
  * (PowerPoint repairs a file that has both for the same slide).
  *
- * A thread points at a point of its slide, in slide pixels (96 per inch, as the slide model).
+ * A thread points at a point of its slide, in slide pixels (96 per inch, as the slide model). One made on a shape goes
+ * with it: what is kept is the shape's id and the way from its corner, as the file has it, and where that is on the slide
+ * is worked out for the views (`said`). A shape that moves so changes no comment, and one that goes and comes back
+ * (an undo) has its comments again, in every copy of a room. While it is gone they are shown where they were last, and
+ * a file saved then has them there, on the slide. (Not one a room is joined from: it goes on naming the shape, which may
+ * come back, and says beside that where it was, see `gone`.)
  */
-import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, hasZone, isDateTime, isoOf } from '../comments'
+import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, type ShapePoint, asDateTime, hasZone, isDateTime, isoOf } from '../comments'
 import { relsOfType, type OpcPackage, type Rels } from '../opc'
-import { el, escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RNode } from '../raw'
+import { el, escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, setAttr, walkOoxml, type RChild, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
 import { kid, kids, num, parseXml, textOf, type XEl } from '../xml'
 
 const P188 = 'http://schemas.microsoft.com/office/powerpoint/2018/8/main'
 const PC = 'http://schemas.microsoft.com/office/powerpoint/2013/main/command'
+const AC = 'http://schemas.microsoft.com/office/drawing/2013/main/command'
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const REL_MODERN = 'http://schemas.microsoft.com/office/2018/10/relationships/comments'
@@ -41,16 +47,8 @@ function saidBy(a: Author | undefined): CommentUser {
   return u
 }
 
-/** what a modern comment was read from: its anchor and position as written (they may point at a shape) */
+/** what a modern comment was read from */
 interface PptxOrig {
-  slide: string
-  anchor?: string
-  pos?: string
-  /** the position read, in slide px (the anchor is written back while the thread stays there) */
-  x?: number
-  y?: number
-  /** the position as the file counts it: from the corner of the shape the anchor names, when it names one (slide px) */
-  rel?: { x: number; y: number }
   /** the author the file named for it, by who they are (`userKey`) */
   people?: Map<string, string>
 }
@@ -67,13 +65,101 @@ function userOf(u: CommentUser): CommentUser {
   return out
 }
 
-/** where the placeholders of slide `slide` stand, by their ids: also those whose place only the layout or the master says */
-type Placeholders = (slide: string) => Promise<Map<number, { x: number; y: number }>>
+/** where the top left corners of the shapes of slide `slide` are on it (px), by the shapes' ids */
+type Corners = (slide: string) => Promise<Map<number, { x: number; y: number }>>
+type On = { slide: string; x: number; y: number; on: ShapePoint }
+/** a thread that goes with a shape */
+type Tied = DocComment & { at: On }
+/** a shape that is gone, which threads go with, and where its top left corner was on its slide (px) */
+export type Gone = [slide: string, shape: number, x: number, y: number]
 
 export class PptxComments extends CommentStore<PptxOrig> {
-  constructor(readonly placeholders: Placeholders = async () => new Map()) {
+  constructor(private readonly corners: Corners = async () => new Map()) {
     super()
   }
+  /** `corners` of the slides that have a thread on a shape, as last read */
+  private known = new Map<string, Awaited<ReturnType<Corners>>>()
+  /** and where each of those shapes was seen last: one that is gone leaves its threads there */
+  private last = new Map<string, { x: number; y: number }>()
+
+  /** the threads of slide `slide` (undefined: of all) that go with a shape */
+  private tied(slide?: string): Tied[] {
+    return this.list().filter((c): c is Tied => !!c.at && 'slide' in c.at && !!c.at.on && (slide === undefined || c.at.slide === slide))
+  }
+
+  /** the ids of the shapes the threads of `slide` go with, also of those that are gone: no other shape is to get one */
+  tiedTo(slide: string): number[] {
+    return this.tied(slide).map((c) => c.at.on.shape)
+  }
+
+  /** a thread goes with a shape of a slide of which it was not read yet where the shapes are */
+  get unsettled(): boolean {
+    return this.tied().some((c) => !this.known.has(c.at.slide))
+  }
+
+  /** the corner thread place `at` is told from: undefined for that of the slide, or where that of its shape is not known */
+  private corner({ slide, on }: { slide: string; on?: ShapePoint }) {
+    return on && (this.known.get(slide)?.get(on.shape) ?? this.last.get(`${slide} ${on.shape}`))
+  }
+
+  /** Notes where the shapes of `slide` are, before a change that may take one away: a comment made on it elsewhere may still come */
+  async look(slide: string) {
+    for (const [shape, p] of await this.corners(slide)) this.last.set(`${slide} ${shape}`, p)
+  }
+
+  /** a thread is made at `at`: where its shape is by that, when it is gone and was never seen here */
+  seen({ slide, x, y, on }: On) {
+    const key = `${slide} ${on.shape}`
+    if (!this.last.has(key)) this.last.set(key, { x: x - on.x, y: y - on.y })
+  }
+
+  /**
+   * Reads where the shapes are now that threads go with, and tells the views of the threads that are elsewhere for it
+   * (and of those on slide `also`, which just got one, where that was not known before).
+   */
+  async settle(also?: string) {
+    const slides = new Set(this.tied().map((c) => c.at.slide))
+    for (const s of slides) {
+      const known = this.known.has(s)
+      const now = await this.corners(s)
+      const all = this.tied(s)
+      const were = all.map((c) => this.corner(c.at))
+      this.known.set(s, now)
+      all.forEach((c, i) => {
+        const [was, is] = [were[i], this.corner(c.at)]
+        if (is) this.last.set(`${s} ${c.at.on.shape}`, is)
+        if ((known || s === also) && (was?.x !== is?.x || was?.y !== is?.y)) this.onChange?.(c.id, c)
+      })
+    }
+  }
+
+  override said(c: DocComment): DocComment {
+    if (!c.at || !('slide' in c.at) || !c.at.on) return c
+    const { slide, on } = c.at
+    const from = this.corner(c.at)
+    return from ? { ...c, at: { slide, ...this.point(from.x + on.x, from.y + on.y), on } } : c
+  }
+
+  /** the shapes that threads go with and that are gone, with the place each had */
+  get gone(): Gone[] {
+    const all = this.tied().filter(({ at }) => !this.known.get(at.slide)?.has(at.on.shape))
+    return all.flatMap(({ at }) => (((p) => (p ? [[at.slide, at.on.shape, p.x, p.y] as Gone] : []))(this.corner(at))))
+  }
+  set gone(all: Gone[]) {
+    for (const [slide, shape, x, y] of all) this.last.set(`${slide} ${shape}`, { x, y })
+  }
+
+  /** the threads as a file saved now has them: on the slide where their shape is gone, see above */
+  saved() {
+    const gone = new Set(this.gone.map(([slide, shape]) => `${slide} ${shape}`))
+    return this.threads().map((t) => {
+      const at = t.root.at as Tied['at'] | undefined
+      if (!at?.on || !gone.has(`${at.slide} ${at.on.shape}`)) return t
+      const { x, y } = this.said(t.root).at as Tied['at']
+      return { ...t, root: { ...t.root, at: { slide: at.slide, x, y } } }
+    })
+  }
+
   readonly authors = new Map<string, Author>()
   authorsPath?: string
   /** the slide's size (px): a thread points inside it */
@@ -96,11 +182,10 @@ export class PptxComments extends CommentStore<PptxOrig> {
     const out: DocComment = { id: c.id, author: userOf(c.author), time: readTime(writeTime(fileText(c.time))) || this.undated, text }
     if (c.parent) out.parent = c.parent
     else if (c.at && 'slide' in c.at) {
-      const p = this.point(c.at.x, c.at.y)
-      // (where the file had the thread, when it has not moved by half a pixel: its anchor is written back as it was)
-      const o = this.orig.get(c.id)
-      const there = o?.anchor && o.x !== undefined && o.slide === c.at.slide && Math.abs(o.x - p.x) < 0.5 && Math.abs(o.y! - p.y) < 0.5
-      out.at = { slide: c.at.slide, x: there ? o!.x! : p.x, y: there ? o!.y! : p.y }
+      const { slide, on } = c.at
+      const emu = (v: number) => Math.round(v * EMU_PER_PX) / EMU_PER_PX
+      // (on a shape: only the way from its corner is kept, see above)
+      out.at = on ? { slide, ...this.point(on.x, on.y), on: { shape: on.shape, x: emu(on.x), y: emu(on.y) } } : { slide, ...this.point(c.at.x, c.at.y) }
     }
     // The file holds no mention: when it is read they are found again in the text, among the people it lists (a name
     // and an id, the longest name first). Kept the same way here, among the people the comment was given.
@@ -109,38 +194,6 @@ export class PptxComments extends CommentStore<PptxOrig> {
     if (c.done && !c.parent) out.done = true
     return out
   }
-}
-
-/** the shapes of one slide, as its comments ask for them: its placeholders are read once, when one is asked for */
-class SlideShapes {
-  private read?: ReturnType<Placeholders>
-  constructor(private store: PptxComments, private slide: string, readonly xml: string) {}
-  placeholder = async (id: number) => (await (this.read ??= this.store.placeholders(this.slide))).get(id)
-}
-
-/** where the anchor a thread was read with puts it now (slide px): the shape it names may have moved, or gone */
-async function anchored(store: PptxComments, o: PptxOrig, on: SlideShapes): Promise<{ x: number; y: number } | undefined> {
-  if (!o.anchor || !o.rel) return undefined
-  const from = /sldMkLst/.test(o.anchor.slice(0, 20)) ? undefined : await shapeOrigin(on, o.anchor)
-  return store.point(o.rel.x + (from?.x ?? 0), o.rel.y + (from?.y ?? 0))
-}
-
-/**
- * Whether a thread read with an anchor that names a shape is no longer where that anchor says (the shape was moved or
- * deleted, the thread was not): the file as it is would give it back elsewhere, so the comments are written again,
- * the thread anchored to its slide where the document has it.
- */
-export async function staleAnchors(pkg: OpcPackage, store: PptxComments, slides: { path: string }[]): Promise<boolean> {
-  const shapes = new Map<string, SlideShapes>()
-  const has = new Set(slides.map((s) => s.path))
-  for (const c of store.map.values()) {
-    const o = store.orig.get(c.id)
-    if (c.parent || !o?.anchor || !o.rel || /sldMkLst/.test(o.anchor.slice(0, 20)) || !c.at || !('slide' in c.at) || !has.has(c.at.slide) || !pkg.has(c.at.slide)) continue
-    if (!shapes.has(c.at.slide)) shapes.set(c.at.slide, new SlideShapes(store, c.at.slide, await pkg.text(c.at.slide)))
-    const p = await anchored(store, o, shapes.get(c.at.slide)!)
-    if (!p || p.x !== c.at.x || p.y !== c.at.y) return true
-  }
-  return false
 }
 
 const isModern = (type: string) => type === REL_MODERN
@@ -202,26 +255,21 @@ function legacyId(slide: string, key: string): string {
   return `{${x.slice(0, 8)}-${x.slice(8, 12)}-4${x.slice(13, 16)}-9${x.slice(17, 20)}-${x.slice(20, 24)}00000000}`
 }
 
-/**
- * The top left corner (px) of the shape a moniker list names (`id` of its cNvPr), if the slide has it. A placeholder
- * that was never moved says none: its layout (or master) does.
- */
-async function shapeOrigin({ xml, placeholder }: SlideShapes, anchor: string): Promise<{ x: number; y: number } | undefined> {
-  const m = /<(?:\w+:)?(?:sp|pic|grpSp|graphicFrame|cxnSp)Mk\b[^>]*\sid="(\d+)"/.exec(anchor)
-  if (!m) return undefined
-  // (a Fallback says a shape a second time, maybe under another's id)
-  xml = xml.replace(/<mc:Fallback\b(?![^>]*\/>)[^>]*>[\s\S]*?<\/mc:Fallback>/g, '')
-  const at = new RegExp(`<(?:\\w+:)?cNvPr\\b[^>]*\\sid="${m[1]}"`).exec(xml)
-  if (!at) return undefined
-  // (what comes before the next `cNvPr` is this shape's own: after it, that of the next shape, or of one inside this one)
-  const rest = xml.slice(at.index + at[0].length)
-  const next = rest.search(/<(?:\w+:)?cNvPr\b/)
-  const off = /<(?:\w+:)?off\b[^>]*\sx="(-?\d+)"[^>]*\sy="(-?\d+)"/.exec(next < 0 ? rest : rest.slice(0, next))
-  return off ? { x: Number(off[1]) / EMU_PER_PX, y: Number(off[2]) / EMU_PER_PX } : placeholder(Number(m[1]))
+/** the shape an anchor names (the `id` of its cNvPr): none for one that names the slide only */
+function shapeNamed(anchor: string | undefined): number | undefined {
+  const m = /<(?:\w+:)?(?:sp|pic|grpSp|graphicFrame|cxnSp)Mk\b[^>]*\sid="(\d+)"/.exec(anchor ?? '')
+  return m ? Number(m[1]) : undefined
 }
 
-export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: { path: string }[], size: { w: number; h: number }, placeholders?: Placeholders): Promise<PptxComments> {
-  const store = new PptxComments(placeholders)
+/** where a thread is that the file has at `pos` (px) from the corner of shape `shape`, or of slide `slide` */
+const placeAt = (store: PptxComments, slide: string, shape: number | undefined, pos: { x: number; y: number }) => ({
+  slide,
+  ...store.point(pos.x, pos.y),
+  ...(shape ? { on: { shape, x: pos.x, y: pos.y } } : {}),
+})
+
+export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: { path: string }[], size: { w: number; h: number }, corners?: Corners): Promise<PptxComments> {
+  const store = new PptxComments(corners)
   store.size = { w: size.w, h: size.h }
   store.undated = await savedTime(pkg)
   const ar = relsOfType(presRels, 'authors').find((r) => r.type === REL_AUTHORS && !r.external && pkg.has(r.target))
@@ -237,7 +285,6 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
   const named = (id: string | undefined, u: CommentUser): Map<string, string> | undefined => (id && store.authors.has(id) ? new Map([[userKey(u), id]]) : undefined)
   for (const s of slides) {
     const rels = [...(await pkg.rels(s.path)).values()].filter((r) => !r.external && pkg.has(r.target))
-    let shapes: SlideShapes | undefined
     for (const r of rels.filter((x) => isModern(x.type))) {
       const text = await pkg.text(r.target)
       for (const cm of kids(await pkg.xml(r.target), 'cm')) {
@@ -245,22 +292,17 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         if (!id || store.map.has(id)) continue
         const raw = new RegExp(`<(\\w+:)?cm\\b[^>]*\\sid="${id.replace(/[{}]/g, '\\$&')}"[\\s\\S]*?<\\/\\1cm>`).exec(text)?.[0] ?? ''
         const anchor = /<(\w+:)?(sldMkLst|deMkLst|txMkLst|unknownAnchor)\b(?:[^>]*\/>|[\s\S]*?<\/\1\2>)/.exec(raw)?.[0]
-        const posRaw = /<(\w+:)?pos\b[^>]*\/>/.exec(raw.replace(/<(\w+:)?replyLst\b[\s\S]*?<\/\1replyLst>/, ''))?.[0]
         const pos = kid(cm, 'pos')
-        const rel = { x: num(pos?.a.x, 0)! / EMU_PER_PX, y: num(pos?.a.y, 0)! / EMU_PER_PX }
-        // (the position is relative to the shape the comment points at, when it points at one)
-        if (anchor && !/sldMkLst/.test(anchor.slice(0, 20))) shapes ??= new SlideShapes(store, s.path, await pkg.text(s.path))
-        const o: PptxOrig = { slide: s.path, anchor, pos: posRaw, rel }
-        const { x, y } = anchor ? (await anchored(store, o, shapes ?? new SlideShapes(store, s.path, '')))! : store.point(rel.x, rel.y)
-        const root: DocComment = { id, author: author(cm.a.authorId), time: timeOf(cm.a.created, store.undated), text: bodyText(kid(cm, 'txBody')), at: { slide: s.path, x, y } }
+        const at = placeAt(store, s.path, shapeNamed(anchor), { x: num(pos?.a.x, 0)! / EMU_PER_PX, y: num(pos?.a.y, 0)! / EMU_PER_PX })
+        const root: DocComment = { id, author: author(cm.a.authorId), time: timeOf(cm.a.created, store.undated), text: bodyText(kid(cm, 'txBody')), at }
         if (cm.a.status === 'resolved' || cm.a.status === 'closed') root.done = true
         store.map.set(id, root)
-        store.orig.set(id, { ...o, x, y, people: named(cm.a.authorId, root.author) })
+        store.orig.set(id, { people: named(cm.a.authorId, root.author) })
         for (const rp of kids(kid(cm, 'replyLst'), 'reply')) {
           if (!rp.a.id || store.map.has(rp.a.id)) continue
           const reply: DocComment = { id: rp.a.id, parent: id, author: author(rp.a.authorId), time: timeOf(rp.a.created, store.undated), text: bodyText(kid(rp, 'txBody')) }
           store.map.set(rp.a.id, reply)
-          store.orig.set(rp.a.id, { slide: s.path, people: named(rp.a.authorId, reply.author) })
+          store.orig.set(rp.a.id, { people: named(rp.a.authorId, reply.author) })
         }
       }
     }
@@ -277,7 +319,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         // legacy positions are in master units (576 per inch)
         const { x, y } = store.point((num(pos?.a.x, 0)! * 96) / 576, (num(pos?.a.y, 0)! * 96) / 576)
         store.map.set(id, { id, author: u, time: timeOf(legacyTime(cm), store.undated), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
-        store.orig.set(id, { slide: s.path })
+        store.orig.set(id, {})
         const up = legacyParent(cm)
         if (up) parents.set(id, legacyId(s.path, up))
       }
@@ -387,6 +429,23 @@ async function slideMonikers(pkg: OpcPackage, presPath: string, slide: string): 
   return { sldId, cId: cId ?? String(h % 4_000_000_000) }
 }
 
+/** how a comment names shape `id` of the slide `nodes`: by its kind, its id and the id it was made with, where it has one */
+function shapeMoniker(nodes: RChild[], id: number): string {
+  let kind = 'sp'
+  let made = '{00000000-0000-0000-0000-000000000000}'
+  for (const n of nodes) {
+    if (!isNode(n)) continue
+    walkOoxml(n, (c) => {
+      const own = /^(sp|pic|grpSp|graphicFrame|cxnSp)$/.test(local(c.q)) ? kidOf(kidsOf(c)[0], 'cNvPr') : undefined
+      if (!own || Number(getAttr(own, 'id')) !== id) return
+      kind = local(c.q)
+      for (const x of kidsOf(kidOf(own, 'extLst'), 'ext')) made = getAttr(kidOf(x, 'creationId') ?? x, 'id') ?? made
+      return true
+    })
+  }
+  return `<ac:${kind}Mk id="${id}" creationId="${made}"/>`
+}
+
 /** the slide's extension list pointing at its comments part `rid` (null: at none) */
 function linkSlide(xml: string, rid: string | null): string {
   const ext = new RegExp(`<(\\w+:)?ext\\b[^>]*uri="${EXT_URI.replace(/[{}]/g, '\\$&')}"[\\s\\S]*?<\\/\\1ext>`)
@@ -413,10 +472,10 @@ function linkSlide(xml: string, rid: string | null): string {
  * Writes into `pkg` (a copy of the presentation's package, made for one save) the comments of every slide that has
  * (or had) some, as modern comments. A comment the file holds as a modern one is its element as it is there
  * (reactions, formatting, tasks, extensions), with what the document says differently now written into it. Nothing
- * is kept from one save to the next.
+ * is kept from one save to the next. `keep`: the file is one a room is joined from.
  */
-export async function writePptxComments(pkg: OpcPackage, presPath: string, store: PptxComments, slides: { path: string }[]): Promise<void> {
-  const threads = store.threads()
+export async function writePptxComments(pkg: OpcPackage, presPath: string, store: PptxComments, slides: { path: string }[], keep = false): Promise<void> {
+  const threads = keep ? store.threads() : store.saved()
   // The authors this save names: those of the comments there are and the people they mention, and no other (the list
   // is what the comments are, made again at every save). A comment keeps the author the file named for it while it
   // says the same of them; any other is an author made from who they are (the same on every replica and at every save).
@@ -471,25 +530,24 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
       continue
     }
     const { sldId, cId } = await slideMonikers(pkg, presPath, s.path)
-    const shapes = new SlideShapes(store, s.path, await pkg.text(s.path))
+    const nodes = list.some((t) => t.root.at && 'slide' in t.root.at && t.root.at.on) ? parseRaw(await pkg.text(s.path)) : []
     let body = ''
     for (const t of list) {
       const c = t.root
-      const at = c.at as { x: number; y: number }
+      const at = c.at as { x: number; y: number; on?: ShapePoint }
       const n = element('cm', c, kept.cms.get(c.id))
       const status = getAttr(n, 'status')
       if ((status === 'resolved' || status === 'closed') !== !!c.done) setAttr(n, 'status', c.done ? 'resolved' : undefined)
-      // The anchor read stays while it still puts the thread where the document has it (it may point at a shape: one
-      // that moved, or went, would take the thread along when the file is read again). Else the thread is anchored to
-      // its slide, where it is.
+      // The anchor read stays while it says where the document has the thread (it may say more: which words of a shape).
       const anchor = n.c.filter(isNode).find((x) => ANCHOR.test(local(x.q)))
       const pos = kidOf(n, 'pos')
-      const rel = { x: (Number(pos && getAttr(pos, 'x')) || 0) / EMU_PER_PX, y: (Number(pos && getAttr(pos, 'y')) || 0) / EMU_PER_PX }
-      const says = anchor && (await anchored(store, { slide: s.path, anchor: serialize(anchor), rel }, shapes))
-      if (!says || says.x !== at.x || says.y !== at.y) {
+      const says = anchor && placeAt(store, s.path, shapeNamed(serialize(anchor)), { x: (Number(pos && getAttr(pos, 'x')) || 0) / EMU_PER_PX, y: (Number(pos && getAttr(pos, 'y')) || 0) / EMU_PER_PX })
+      if (!says || says.x !== at.x || says.y !== at.y || says.on?.shape !== at.on?.shape || says.on?.x !== at.on?.x || says.on?.y !== at.on?.y) {
         n.c = n.c.filter((x) => x !== anchor && x !== pos)
-        const now = parseRaw(`<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`) as RNode[]
-        n.c.unshift(...now)
+        const slide = `<pc:docMk xmlns:pc="${PC}"/><pc:sldMk xmlns:pc="${PC}" cId="${cId}" sldId="${sldId}"/>`
+        const list = at.on ? `<ac:deMkLst xmlns:ac="${AC}">${slide}${shapeMoniker(nodes, at.on.shape)}</ac:deMkLst>` : `<pc:sldMkLst xmlns:pc="${PC}">${slide.replaceAll(` xmlns:pc="${PC}"`, '')}</pc:sldMkLst>`
+        const to = at.on ?? at
+        n.c.unshift(...(parseRaw(`${list}<p188:pos x="${Math.round(to.x * EMU_PER_PX)}" y="${Math.round(to.y * EMU_PER_PX)}"/>`) as RNode[]))
         n.self = false
       }
       const replies = t.replies.map((r) => element('reply', r, kept.replies.get(r.id)))

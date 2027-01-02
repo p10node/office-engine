@@ -32,8 +32,8 @@ const two = ser(0, 'North', [20, 35, 30]) + ser(1, 'South', [15, 10, 25])
 const chart = (plot: string, o: { legend?: string; top?: string } = {}) =>
   `<c:chartSpace ${NS}>${o.top ?? ''}<c:chart><c:autoTitleDeleted val="1"/><c:plotArea>${plot}</c:plotArea>${o.legend === undefined ? '' : `<c:legend><c:legendPos val="${o.legend}"/></c:legend>`}</c:chart></c:chartSpace>`
 
-async function model(xml: string, read: RangeReader = async () => null): Promise<ChartModel> {
-  const m = await readChart(parseXml(xml), { theme: DEFAULT_THEME, date1904: false, read })
+async function model(xml: string, read: RangeReader = async () => null, left = false): Promise<ChartModel> {
+  const m = await readChart(parseXml(xml), { theme: DEFAULT_THEME, date1904: false, read, left })
   expect(m).not.toBeNull()
   return m!
 }
@@ -74,6 +74,25 @@ test('saved values that do not say how many they are (`c:ptCount` is optional) a
   // (a last point far away is held to the most points a chart is given)
   const far = chart(uncounted.replace('idx="2"><c:v>30', 'idx="4000000000"><c:v>30'))
   expect((await model(far)).groups[0].series[0].values.length).toBeLessThanOrEqual(100_000)
+})
+
+test("a pie's label with the share: its number format is that of the share, the value has its cell's", async () => {
+  const label = async (inside: string, format = 'General') => {
+    const cells = `<c:numRef><c:f>S!B1:B2</c:f><c:numCache><c:formatCode>${format}</c:formatCode>${pts([10, 29.5])}</c:numCache></c:numRef>`
+    const svg = await draw(chart(`<c:pieChart>${ser(0, 'S', [1, 1], { before: `<c:dLbls>${inside}</c:dLbls>` }).replace(/<c:val>.*<\/c:val>/, `<c:val>${cells}</c:val>`)}</c:pieChart>`))
+    // (a line for each part, of the first slice first)
+    return texts(svg).slice(0, inside.split('<c:show').length - 1).map((t) => t.text).join(' ')
+  }
+  const code = (f: string, linked = 0) => `<c:numFmt formatCode="${f}" sourceLinked="${linked}"/>`
+  const [value, share] = ['<c:showVal val="1"/>', '<c:showPercent val="1"/>']
+  expect(await label(code('0.0%') + value + share)).toBe('10 25.3%')
+  expect(await label(code('0.0%') + value + share, '0.00')).toBe('10.00 25.3%')
+  expect(await label(code('0.0') + share)).toBe('0.3')
+  expect(await label(code('#,##0') + value + share)).toBe('10 0')
+  // one that says nothing, or is the cells' own
+  for (const f of ['', code('General'), code('0.0', 1)]) expect(await label(f + value + share)).toBe('10 25%')
+  // without the share it is the value's
+  expect(await label(code('0.0') + value)).toBe('10.0')
 })
 
 describe('axes and their labels', () => {
@@ -175,11 +194,28 @@ describe('titles without a size', () => {
     // written, from a cell, from the series' name, and where the file has no title at all
     const cell = `<c:title><c:tx><c:strRef><c:f>S!$A$1</c:f><c:strCache>${pts(['Sales'])}</c:strCache></c:strRef></c:tx></c:title>`
     for (const title of [rich(EMPTY), cell, '<c:title/>', '']) {
-      expect((await model(chartOf({ title }))).title).toMatchObject({ text: 'Sales', size: 12, bold: true })
-      expect((await model(chartOf({ title, size: 15 }))).title).toMatchObject({ size: 18, bold: true })
+      // (18 pt where a file of Office 2007 says no size at all, and the 10 pt of the other texts in later ones)
+      expect((await model(chartOf({ title }))).title).toMatchObject({ text: 'Sales', size: 18, bold: true })
+      if (title) expect((await model(chartOf({ title }), undefined, true)).title).toMatchObject({ text: 'Sales', size: 10, bold: true })
+      for (const left of [false, true]) if (title || !left) expect((await model(chartOf({ title, size: 15 }), undefined, left)).title).toMatchObject({ size: 18, bold: true })
     }
     const own = '<a:pPr><a:defRPr sz="2000" b="0"/></a:pPr>'
     expect((await model(chartOf({ title: rich(own), size: 15 }))).title).toMatchObject({ size: 20, bold: false })
+  })
+
+  test('a chart that has none is given the name of its one series, a scatter chart too, or of the first of a pie', async () => {
+    const plot = (group: string, axes = AXES) => `<c:chartSpace ${NS}><c:chart><c:autoTitleDeleted val="0"/><c:plotArea>${group}${axes}</c:plotArea></c:chart></c:chartSpace>`
+    const xy = (i: number, name: string) => `<c:ser><c:idx val="${i}"/><c:tx><c:v>${name}</c:v></c:tx><c:xVal><c:numLit>${pts([1, 2, 3])}</c:numLit></c:xVal><c:yVal><c:numLit>${pts([4, 6, 5])}</c:numLit></c:yVal></c:ser>`
+    const [a, b] = [ser(0, 'First', [1, 2]), ser(1, 'Second', [3, 4])]
+    const of = (kind: string, sers: string) => plot(`<c:${kind}Chart>${sers}</c:${kind}Chart>`, '')
+    const scatter = (sers: string) => plot(`<c:scatterChart><c:scatterStyle val="lineMarker"/>${sers}<c:axId val="1"/><c:axId val="2"/></c:scatterChart>`, axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l'))
+    const titled = async (xml: string) => (await model(xml)).title?.text
+    expect([await titled(scatter(xy(0, 'Points'))), await titled(scatter(xy(0, 'Points') + xy(1, 'More')))]).toEqual(['Points', undefined])
+    expect([await titled(of('pie', a)), await titled(of('pie', a + b))]).toEqual(['First', 'First'])
+    expect([await titled(of('doughnut', a)), await titled(of('doughnut', a + b))]).toEqual(['First', undefined])
+    // a title that has no text of its own, over several
+    const empty = (xml: string) => xml.replace('<c:autoTitleDeleted val="0"/>', '<c:title/>')
+    expect([await titled(empty(of('pie', a + b))), await titled(empty(of('doughnut', a + b)))]).toEqual(['First', 'Chart Title'])
   })
 
   test("an axis' has the size of the text, and is bold", async () => {
@@ -809,6 +845,84 @@ describe('trend lines, error bars, the data table, drop lines', () => {
     expect((await equation(columns(trend('linear', '<c:intercept val="0"/>'), x.map((v) => 7 * v))))[0]).toBe('y = 7x')
   })
 
+  test('an equation has no zeros in the place of digits, and short numbers stay short', async () => {
+    const of = (type: string, f: (x: number) => number, extra = '') => equation(columns(trend(type, extra), [1, 2, 3, 4, 5, 6].map(f)))
+    expect((await of('linear', (x) => 1234567 * x + 98765432))[0]).toBe('y = 1234567x + 98765432')
+    expect((await of('linear', (x) => 0.123456789 * x + 250000.5))[0]).toBe('y = 0.123456789x + 250000.5')
+    expect((await of('linear', (x) => 1234567.25 * x, '<c:intercept val="0"/>'))[0]).toBe('y = 1234567.25x')
+    expect((await of('poly', (x) => 1234567 * x * x - 7654321 * x + 1))[0]).toBe('y = 1234567x² - 7654321x + 1')
+    expect((await of('log', (x) => 1234567 * Math.log(x) + 98765432))[0]).toBe('y = 1234567ln(x) + 98765432')
+    expect((await of('exp', (x) => 1234567 * Math.exp(-0.5 * x)))[0]).toBe('y = 1234567e^(-0.5x)')
+    expect((await of('power', (x) => 1234567 * x ** 1.5))[0]).toBe('y = 1234567x^1.5')
+    // too large to have all its digits, and too small to be written out: as a cell writes it
+    expect((await of('linear', (x) => 1.23456e17 * x))[0]).toBe('y = 1.23456E+17x')
+    expect((await of('linear', (x) => 1.2345e-7 * x + 3e-7))[0]).toBe('y = 1.2345E-07x + 0.0000003')
+    const { coefficient } = await import('../src/core/xlsx/chart-stats')
+    expect([coefficient(1234567890123456789, 0.01, 0), coefficient(123456789012345, 1e9, 2000)]).toEqual(['1.23456789012346E+18', '1.2345678901E+14'])
+    // what is only the noise of the last digits is no term
+    expect((await of('log', (x) => 4 * Math.log(x)))[0]).toBe('y = 4ln(x)')
+    expect((await of('poly', (x) => 0.1 * x ** 4 - 2 * x, '<c:order val="4"/>'))[0]).toBe('y = 0.1x⁴ - 2x')
+  })
+
+  test('with the numbers of an equation its curve is found again, over dates too', async () => {
+    const { coefficient, fitTrend } = await import('../src/core/xlsx/chart-stats')
+    const t = { type: 'poly' as const, order: 1, period: 2, forward: 0, backward: 0, equation: true, rSquared: true, line: null }
+    for (const from of [1, 45000])
+      for (const order of [1, 2, 3]) {
+        const x = Array.from({ length: 24 }, (_, i) => from + i * 30)
+        const y = x.map((v) => 100 + Math.sin(v) * 7 + ((v - from) / 100) ** order)
+        const fit = fitTrend({ ...t, order }, x, y)!
+        const terms = fit.equation(coefficient).slice(4).replace(/ ([+-]) /g, ' $1').split(' ')
+        const read = (at: number) => terms.reduce((sum, term) => {
+          const [, n, px, p] = /^([-+\d.E]+)(x)?([²³])?$/.exec(term)!
+          return sum + Number(n) * (px ? at ** (p === '²' ? 2 : p === '³' ? 3 : 1) : 1)
+        }, 0)
+        const spread = Math.max(...y) - Math.min(...y)
+        for (const v of x) expect(Math.abs(read(v) - fit.at(v)) / spread).toBeLessThan(5e-4)
+      }
+  })
+
+  test('the curves through logarithms are found again over dates too', async () => {
+    const { coefficient, fitTrend } = await import('../src/core/xlsx/chart-stats')
+    const t = { order: 2, period: 2, forward: 0, backward: 0, equation: true, rSquared: true, line: null }
+    for (const from of [1, 45000])
+      for (const size of [0.001, 1e6]) {
+        const x = Array.from({ length: 24 }, (_, i) => from + i * 30)
+        const y = x.map((_, i) => size * (100 + Math.sin(i) * 7 + i * 3))
+        for (const type of ['exp', 'log', 'power'] as const) {
+          const fit = fitTrend({ ...t, type }, x, y)!
+          const js = fit.equation(coefficient).slice(4).replace(/(\d)e\^/, '$1*e^').replace(/(\d)ln/, '$1*ln').replace(/(\d)x/g, '$1*x').replace(/e\^/, 'Math.E**').replace('ln', 'Math.log').replace('^', '**')
+          const read = new Function('x', `return ${js}`) as (x: number) => number
+          for (const v of x) expect(Math.abs(read(v) - fit.at(v)) / (Math.max(...y) - Math.min(...y))).toBeLessThan(2e-4)
+        }
+      }
+  })
+
+  test('R² reads 1 only where it is 1, and 0 where it is 0', async () => {
+    const { shareText } = await import('../src/core/xlsx/chart-stats')
+    expect(await equation(columns(trend('linear'), [1, 2.01, 3, 4, 5, 6]))).toEqual(['y = 0.99914x + 0.0046667', 'R² = 0.999996'])
+    // (the values of a line with decimals miss it by their last digits)
+    expect((await equation(columns(trend('linear'), [1.1, 1.3, 1.5, 1.7, 1.9, 2.1])))[1]).toBe('R² = 1')
+    expect((await equation(columns(trend('linear'), [1, 2, 3, 4, 5, 6].map((v) => 1e9 + v / 10))))[1]).toBe('R² = 1')
+    expect([0.99996, 0.99995, 0.999999912, 0.999949, 0.9901, 0.5, 1, 0.00003, 0].map(shareText)).toEqual(['0.99996', '0.99995', '0.9999999', '0.9999', '0.9901', '0.5', '1', '0.00003', '0'])
+  })
+
+  test('a number format given to the label is followed', async () => {
+    const label = (code: string) => `<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="1"/><c:dispEq val="1"/><c:trendlineLbl><c:numFmt formatCode="${code}" sourceLinked="0"/></c:trendlineLbl></c:trendline>`
+    const y = [1, 2, 3, 4, 5, 6].map((v) => 1234567 * v - 98765432)
+    expect(await equation(columns(label('#,##0.00'), y))).toEqual(['y = 1,234,567.00x - 98,765,432.00', 'R² = 1.00'])
+    expect(await equation(columns(label('0.00E+00'), y))).toEqual(['y = 1.23E+06x - 9.88E+07', 'R² = 1.00E+00'])
+    expect(await equation(columns(label('General'), y))).toEqual(['y = 1234567x - 98765432', 'R² = 1'])
+  })
+
+  test('an equation wider than the plot goes on in a second line', async () => {
+    const poly = columns(trend('poly', '<c:order val="6"/>').replace('<c:dispRSqr val="1"/>', ''), [3, 9, 2, 14, 5, 11, 4, 8].map((v) => v * 1234.567))
+    const svg = await draw(poly)
+    const lines = texts(svg).filter((t) => /^(y =|[+-] [\d.])/.test(t.text))
+    expect(lines.length).toBeGreaterThan(1)
+    for (const t of lines) expect(t.x - t.text.length * 4.5).toBeGreaterThan(0)
+  })
+
   test('R² of an exponential and a power line is that of the values, not of their logarithms (#1378)', async () => {
     const y = [2, 5, 7, 13, 28]
     // (the numbers of Excel for Mac 16.118.1; the linear one was right)
@@ -1056,7 +1170,8 @@ describe('the color chosen for negative bars (#1612)', () => {
   test('a point has its own word, and its own color', async () => {
     const point = (own: string, ext = '') => `${blue}<c:invertIfNegative val="1"/><c:dPt><c:idx val="1"/>${own}<c:spPr><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></c:spPr>${ext}</c:dPt>`
     const fill = async (before: string, after = chosen(red)) => (await drawn(after, before)).fills[1]
-    expect(await fill(point(''))).toBe('#ff0000')
+    // (one that says nothing is not inverted, as in Excel)
+    expect(await fill(point(''))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="0"/>'))).toBe('#00b050')
     expect(await fill(point('<c:invertIfNegative val="1"/>', chosen(red.replace('FF0000', 'FFC000'))))).toBe('#ffc000')
     // (the series is not inverted, the point is)
