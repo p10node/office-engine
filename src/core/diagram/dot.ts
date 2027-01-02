@@ -4,7 +4,7 @@
  * https://graphviz.org/doc/info/lang.html
  */
 import { GraphBuilder, MAX_EDGES, renderGraph, tooLarge, type Dir, type GEdge, type GNode, type Graph, type Head, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
-import { color, DiagramError, labelText } from './svg'
+import { color, DiagramError } from './svg'
 import { dict } from '../dict'
 
 type Tok = { t: 'id' | 'str' | 'html' | 'p'; v: string; pos: number }
@@ -187,28 +187,55 @@ function dotColor(v: string | undefined): string | undefined {
   return color(/^[a-z]+\d+$/.test(name) ? name.replace(/\d+$/, '') : name)
 }
 
-function htmlLabel(v: string): string {
-  return labelText(
+/**
+ * Before a value written between `<` and `>` without quotes, which is HTML (`label="<init>"` is text): a character no
+ * picture holds, as the two of `MARKS`.
+ */
+const HTML = '\u0003'
+
+/** the text of an HTML label: its lines are parted by tags, and of the escapes it has the names alone */
+const htmlLabel = (v: string, name: Name): string =>
+  decodeEntities(
     v
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/tr>/gi, '\n')
       .replace(/<\/td>\s*<td/gi, '  <td')
-      .replace(/<[^>]+>/g, '')
-      .replace(/\n\s*\n/g, '\n'),
+      .replace(/<[^>]+>/g, ''),
   )
+    .replace(/\\([\s\S])/g, (all, c: string) => (c === '\\' ? c : name(c) ?? all))
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)
     .join('\n')
-}
 
-const ENTITIES: Record<string, string> = { quot: '"', amp: '&', lt: '<', gt: '>', nbsp: '\u00a0', apos: "'" }
+/** the entities Graphviz knows by name, those of HTML 4: runs of them in the order of their characters, each behind its first one in hex */
+const ENTITIES = new Map(
+  (
+    '22 quot|26 amp apos|3c lt|3e gt|a0 nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro ' +
+    'para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave ' +
+    'Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml ' +
+    'aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc ' +
+    'uuml yacute thorn yuml|152 OElig oelig|160 Scaron scaron|178 Yuml|192 fnof|2c6 circ|2dc tilde|391 Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota ' +
+    'Kappa Lambda Mu Nu Xi Omicron Pi Rho|3a3 Sigma Tau Upsilon Phi Chi Psi Omega|3b1 alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu ' +
+    'nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega|3d1 thetasym upsih|3d6 piv|2002 ensp emsp|2009 thinsp|200c zwnj zwj lrm rlm|2013 ' +
+    'ndash mdash|2018 lsquo rsquo sbquo|201c ldquo rdquo bdquo|2020 dagger Dagger bull|2026 hellip|2030 permil|2032 prime Prime|2039 lsaquo rsaquo|203e ' +
+    'oline|2044 frasl|20ac euro|2111 image|2118 weierp|211c real|2122 trade|2135 alefsym|2190 larr uarr rarr darr harr|21b5 crarr|21d0 lArr uArr rArr dArr ' +
+    'hArr|2200 forall|2202 part exist|2205 empty|2207 nabla isin notin|220b ni|220f prod|2211 sum minus|2217 lowast|221a radic|221d prop infin|2220 ' +
+    'ang|2227 and or cap cup int|2234 there4|223c sim|2245 cong|2248 asymp|2260 ne equiv|2264 le ge|2282 sub sup nsub|2286 sube supe|2295 oplus|2297 ' +
+    'otimes|22a5 perp|22c5 sdot|2308 lceil rceil lfloor rfloor|2329 lang rang|25ca loz|2660 spades|2663 clubs|2665 hearts diams'
+  )
+    .split('|')
+    .flatMap((run) => {
+      const [first, ...names] = run.split(' ')
+      return names.map((name, k): [string, string] => [name, String.fromCodePoint(parseInt(first, 16) + k)])
+    }),
+)
 
-/** Graphviz decodes HTML entities (&lt; &amp; &#38; &#x26; …) in every label before it looks at escapes or record syntax */
+/** Graphviz decodes HTML entities (&lt; &beta; &#38; &#x26; …) in every label before it looks at escapes or record syntax */
 function decodeEntities(v: string, record = false): string {
-  return v.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]+));/g, (m, d?: string, h?: string, name?: string) => {
+  return v.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z]\w*));/g, (m, d?: string, h?: string, name?: string) => {
     const cp = d ? Number(d) : h ? parseInt(h, 16) : NaN
-    const ch = !Number.isNaN(cp) ? (cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m) : ENTITIES[name!] ?? m
+    const ch = !Number.isNaN(cp) ? (cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m) : ENTITIES.get(name!) ?? m
     // in a record an entity is text, never syntax: `&lt;` must not open a port
     return record && '{}|<>'.includes(ch) ? `\\${ch}` : ch
   })
@@ -231,15 +258,26 @@ function justified(v: string): { text: string; align?: Align[] } {
 /** what `\n`, `\l` and `\r` put into a label: a line break, with its side */
 const lineEnd = (c: string) => (c === 'l' ? LEFT : c === 'r' ? RIGHT : '') + '\n'
 
-/** text of a label: \n \l \r line breaks, \N the node name, \G the graph's; the breaks still marked with their side */
-function escaped(v: string, id: string, graph: string): string {
-  return decodeEntities(v)
-    .replace(MARKS, '')
-    .replace(/\\([\s\S])/g, (_, c: string) => (c === 'n' || c === 'l' || c === 'r' ? lineEnd(c) : c === 'N' ? id : c === 'G' ? graph : c))
-}
+/**
+ * What `\N`, `\G`, `\T`, `\H` and `\E` stand for in the labels of a thing: the name of the node, of the graph, of the two
+ * ends of the edge, and the edge itself. https://graphviz.org/docs/attr-types/escString/
+ */
+type Name = (c: string) => string | undefined
 
-/** text of a plain label where its lines are centered whatever ends them (edges, graphs, clusters) */
-const plainLabel = (v: string, id: string, graph = ''): string => justified(escaped(v, id, graph)).text
+/** characters the names may put into the labels of a text, over those it is written with: `\N` a thousand times is short */
+const MAX_NAMES = 4_000_000
+
+/** text of a label without names: \n \l \r line breaks, still marked with their side */
+const unescaped = (v: string): string =>
+  decodeEntities(v)
+    .replace(MARKS, '')
+    .replace(/\\([\s\S])/g, (_, c: string) => (c === 'n' || c === 'l' || c === 'r' ? lineEnd(c) : c))
+
+/** text of a label: the names are put in first, so that the `\n` and the `&amp;` in one are read as those around it */
+const escaped = (v: string, name: Name): string => unescaped(v.replace(/\\([\s\S])/g, (all, c: string) => name(c) ?? all))
+
+/** text of a label where its lines are centered whatever ends them (edges, graphs, clusters) */
+const plainLabel = (v: string, name: Name): string => (v.startsWith(HTML) ? htmlLabel(v.slice(1), name) : justified(escaped(v, name)).text)
 
 /** a record label's field tree: a string is a cell, an array a `{ }` group (which runs the other way) */
 type RecField = string | RecField[]
@@ -257,7 +295,7 @@ function trimBlanks(s: string): string {
  * "<f0> a|{b|<p> c}|": every `|` makes a field even when it is empty, `<port>` is dropped, `{ }` nests, and
  * `\{ \} \| \< \>` and `\ ` escape. Entities are decoded first, as Graphviz does.
  */
-function parseRecord(v: string, id: string): RecField[] {
+function parseRecord(v: string, name: Name): RecField[] {
   const s = decodeEntities(v, true).replace(MARKS, '')
   const SP = '\ue000' // an escaped space survives trimming
   let i = 0
@@ -275,7 +313,8 @@ function parseRecord(v: string, id: string): RecField[] {
       const c = s[i++]
       if (c === '\\' && i < s.length) {
         const e = s[i++]
-        text += e === 'n' || e === 'l' || e === 'r' ? lineEnd(e) : e === 'N' ? id : e === ' ' ? SP : e
+        const known = name(e)
+        text += e === 'n' || e === 'l' || e === 'r' ? lineEnd(e) : known !== undefined ? unescaped(known) : e === ' ' ? SP : e
       } else if (c === '{') group = level()
       else if (c === '}') break
       else if (c === '|') end()
@@ -321,6 +360,12 @@ export function parseDot(src: string): Graph[] {
   const kw = (v: string) => peek()?.t === 'id' && peek().v.toLowerCase() === v
   const graphs: Graph[] = []
   const err = (t: Tok | undefined, what: string) => dotError(src, t?.pos ?? src.length, what)
+  let room = src.length + MAX_NAMES
+  const named = (names: Record<string, string>): Name => (c) => {
+    const name = names[c]
+    if (name !== undefined && (room -= name.length) < 0) throw new DiagramError('The labels of the diagram are too long to draw')
+    return name
+  }
   while (p < toks.length) {
     const strict = kw('strict')
     if (strict) p++
@@ -350,7 +395,7 @@ export function parseDot(src: string): Graph[] {
           if (eat('=')) {
             const v = toks[p++]
             if (!v || v.t === 'p') throw err(v ?? k, `a value expected after “${k.v} =”`)
-            a[k.v.toLowerCase()] = v.t === 'html' ? '<' + v.v + '>' : v.v
+            a[k.v.toLowerCase()] = v.t === 'html' ? HTML + v.v : v.v
           } else a[k.v.toLowerCase()] = 'true'
         }
         if (!eat(']')) throw err(open, '“[” is never closed (“]” expected)')
@@ -398,7 +443,7 @@ export function parseDot(src: string): Graph[] {
           const k = t.v.toLowerCase()
           p += 2
           const v = toks[p++]
-          setGraph(scope, { [k]: v ? (v.t === 'html' ? '<' + v.v + '>' : v.v) : '' })
+          setGraph(scope, { [k]: v ? (v.t === 'html' ? HTML + v.v : v.v) : '' })
           continue
         }
         // a chain of node lists (`a, b`) / subgraphs joined by edge operators
@@ -461,11 +506,11 @@ export function parseDot(src: string): Graph[] {
     // attributes → model
     const dir: Dir = ({ LR: 'LR', RL: 'RL', BT: 'BT', TB: 'TB' } as Record<string, Dir>)[(graphAttrs.rankdir ?? 'TB').toUpperCase()] ?? 'TB'
     b.g.dir = dir
-    if (graphAttrs.label) b.g.title = graphAttrs.label.startsWith('<') ? htmlLabel(graphAttrs.label.slice(1, -1)) : plainLabel(graphAttrs.label, '', name)
-    for (const n of b.g.nodes) applyNode(n, nodeAttrs.get(n.id) ?? {}, dir)
+    if (graphAttrs.label) b.g.title = plainLabel(graphAttrs.label, named({ G: name }))
+    for (const n of b.g.nodes) applyNode(n, nodeAttrs.get(n.id) ?? {}, dir, named({ N: n.id, G: name }))
     for (const c of b.g.clusters) {
       const a = clusterAttrs.get(c.id) ?? {}
-      c.label = a.label ? (a.label.startsWith('<') ? htmlLabel(a.label.slice(1, -1)) : plainLabel(a.label, '', c.id)) : ''
+      c.label = a.label ? plainLabel(a.label, named({ G: c.id })) : ''
       const st: NodeStyle = {}
       const style = (a.style ?? '').toLowerCase()
       if (style.includes('filled')) st.fill = dotColor(a.fillcolor ?? a.color ?? a.bgcolor) ?? '#d3d3d3'
@@ -495,7 +540,7 @@ export function parseDot(src: string): Graph[] {
         kept.push(own)
       }
     }
-    for (const { e, attrs } of kept) b.g.edges.push(applyEdge(e, attrs, directed))
+    for (const { e, attrs } of kept) b.g.edges.push(applyEdge(e, attrs, directed, named({ G: name, T: e.from, H: e.to, E: `${e.from}${directed ? '->' : '--'}${e.to}` })))
     b.g.sameRank = same
     graphs.push(b.g)
   }
@@ -503,37 +548,37 @@ export function parseDot(src: string): Graph[] {
   return graphs
 }
 
-function applyNode(n: GNode, a: Record<string, string>, dir: Dir) {
+function applyNode(n: GNode, a: Record<string, string>, dir: Dir, name: Name) {
   const shapeName = (a.shape ?? 'ellipse').toLowerCase()
   n.shape = SHAPES[shapeName] ?? 'ellipse'
-  const lab = a.label
-  if (lab !== undefined) {
-    // a record label may start with a port and end with one ("<f0> a|<f1>"): it is never an HTML label
-    if (shapeName !== 'record' && shapeName !== 'mrecord' && lab.startsWith('<') && lab.endsWith('>')) n.label = htmlLabel(lab.slice(1, -1))
-    else if (shapeName === 'record' || shapeName === 'mrecord') {
-      const fields = parseRecord(lab, n.id)
-      const whole = justified(fields.flatMap(recLines).filter(Boolean).join('\n'))
-      n.label = whole.text
-      n.align = whole.align
-      // TB / BT: the top-level fields sit side by side; LR / RL: they are stacked
-      let top = fields
-      let across = !(dir === 'LR' || dir === 'RL')
-      // a lone `{ }` group around everything just flips the direction
-      while (top.length === 1 && Array.isArray(top[0])) {
-        top = top[0]
-        across = !across
-      }
-      if (top.length > 1) n.sections = recordSections(top, across)
-      // (more than one field: each cell has its own side)
-      if (top.length > 1) delete n.align
-    } else {
-      const text = justified(escaped(lab, n.id, ''))
-      n.label = text.text
-      n.align = text.align
+  // (a node without a label shows its name)
+  const lab = a.label ?? '\\N'
+  const html = lab.startsWith(HTML)
+  // (an HTML label without the signs of a record is one text there as well, a table with its rows)
+  if ((shapeName === 'record' || shapeName === 'mrecord') && !(html && !/[{|}]/.test(lab))) {
+    // (the tags of an HTML label are dropped as the ports of a record are)
+    const fields = parseRecord(html ? lab.slice(1).replace(/<br\s*\/?>/gi, '\\n') : lab, name)
+    const whole = justified(fields.flatMap(recLines).filter(Boolean).join('\n'))
+    n.label = whole.text
+    n.align = whole.align
+    // TB / BT: the top-level fields sit side by side; LR / RL: they are stacked
+    let top = fields
+    let across = !(dir === 'LR' || dir === 'RL')
+    // a lone `{ }` group around everything just flips the direction
+    while (top.length === 1 && Array.isArray(top[0])) {
+      top = top[0]
+      across = !across
     }
+    if (top.length > 1) n.sections = recordSections(top, across)
+    // (more than one field: each cell has its own side)
+    if (top.length > 1) delete n.align
+  } else {
+    const text = html ? { text: htmlLabel(lab.slice(1), name) } : justified(escaped(lab, name))
+    n.label = text.text
+    n.align = text.align
   }
   if (n.shape === 'point') n.label = ''
-  if (a.xlabel) n.xlabel = a.xlabel.startsWith('<') && a.xlabel.endsWith('>') ? htmlLabel(a.xlabel.slice(1, -1)) : plainLabel(a.xlabel, n.id)
+  if (a.xlabel) n.xlabel = plainLabel(a.xlabel, name)
   const st: NodeStyle = {}
   const style = (a.style ?? '').toLowerCase()
   if (style.includes('filled') || a.fillcolor) st.fill = dotColor(a.fillcolor ?? a.color) ?? '#d3d3d3'
@@ -551,7 +596,7 @@ function applyNode(n: GNode, a: Record<string, string>, dir: Dir) {
   n.style = st
 }
 
-function applyEdge(e: GEdge, a: Record<string, string>, directed: boolean): GEdge {
+function applyEdge(e: GEdge, a: Record<string, string>, directed: boolean, name: Name): GEdge {
   const style = (a.style ?? '').toLowerCase()
   const dir = (a.dir ?? (directed ? 'forward' : 'none')).toLowerCase()
   const head = arrow(a.arrowhead, 'arrow')
@@ -559,10 +604,10 @@ function applyEdge(e: GEdge, a: Record<string, string>, directed: boolean): GEdg
   e.head = dir === 'forward' || dir === 'both' ? head : 'none'
   e.tail = dir === 'back' || dir === 'both' ? tail : 'none'
   // (both are drawn: the label, and the one Graphviz puts outside)
-  const lab = [a.label, a.xlabel].map((v) => (v ? (v.startsWith('<') && v.endsWith('>') ? htmlLabel(v.slice(1, -1)) : plainLabel(v, '')) : '')).filter(Boolean)
+  const lab = [a.label, a.xlabel].map((v) => (v ? plainLabel(v, name) : '')).filter(Boolean)
   if (lab.length) e.label = lab.join('\n')
-  if (a.headlabel) e.headLabel = plainLabel(a.headlabel, '')
-  if (a.taillabel) e.tailLabel = plainLabel(a.taillabel, '')
+  if (a.headlabel) e.headLabel = plainLabel(a.headlabel, name)
+  if (a.taillabel) e.tailLabel = plainLabel(a.taillabel, name)
   e.line = style.includes('invis') ? 'hidden' : style.includes('dashed') ? 'dashed' : style.includes('dotted') ? 'dotted' : style.includes('bold') ? 'thick' : 'solid'
   e.color = dotColor(a.color) ?? '#000000'
   if (a.penwidth) e.sw = Math.min(8, Number(a.penwidth) || 1)
