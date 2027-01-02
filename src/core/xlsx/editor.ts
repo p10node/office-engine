@@ -3400,9 +3400,10 @@ export class XlsxEditor {
           line.push(st ? [T_EMPTY, '', st] : null)
           continue
         }
-        let st = x.numFmt && x.numFmt.length <= 255 ? styles.derive(base, { numFmt: x.numFmt }) : base
+        const plain = (fmt: string | undefined) => !fmt || /^general$/i.test(fmt)
+        let st = x.numFmt && x.numFmt.length <= 255 && !(plain(x.numFmt) && plain(xfs[base]?.numFmt)) ? styles.derive(base, { numFmt: x.numFmt }) : base
         const ctx = { ...this.inputContext(base, opts), fmt: x.numFmt ?? xfs[base]?.numFmt ?? '' }
-        const general = !ctx.fmt || /^general$/i.test(ctx.fmt)
+        const general = plain(ctx.fmt)
         let e: Entry | null
         let f: string | undefined
         let quote = false

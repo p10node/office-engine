@@ -255,6 +255,26 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     return { hub, file, a, b }
   }
 
+  test('has the numbers of a pasted table whole, as the others have them', async () => {
+    const { hub, file, a, b } = await room()
+    const table = [[{ text: '0.33', v: 1 / 3, numFmt: '0.00' }, { text: '0.983278426', v: 0.983278426211, numFmt: 'General' }], [{ text: '1.23457E+16', v: 12345678901234568 }, { text: '12-Feb', v: 46065.25, numFmt: 'd-mmm' }]]
+    await a.client.call('xlsx.pasteTable', 0, { r: 20, c: 0 }, table)
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    const all = (c: Copy) => Promise.all([[20, 0], [20, 1], [21, 0], [21, 1]].map(async ([r, col]) => Number(await cell(c, 0, r, col))))
+    expect(await all(b)).toEqual([1 / 3, 0.983278426211, 12345678901234568, 46065.25])
+    expect(await all(j)).toEqual(await all(b))
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    await same([a, b, j])
+    await a.client.call('xlsx.redo')
+    await settle([a, b, j])
+    await same([a, b, j])
+    expect(await all(j)).toEqual([1 / 3, 0.983278426211, 12345678901234568, 46065.25])
+  })
+
   test('takes back, with the others, what was done before the snapshot: cells, a format, a sort, a pane', async () => {
     const { hub, file, a, b } = await room()
     await a.client.call('xlsx.set', 0, [{ r: 1, c: 0, input: 'cherry' }, { r: 2, c: 1, input: '=B2*2' }])

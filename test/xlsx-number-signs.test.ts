@@ -56,10 +56,10 @@ describe('the clipboard of a copy', () => {
   test('stands between the two marks, says its signs, and the numbers themselves', () => {
     const html = copyHtml('x', '150.000\tWort\tTRUE\n12.02.2026\t\t', (r, c) => (r ? (c ? undefined : { numFmt: SHORT_DATE, value: day(2026, 2, 12) }) : [{ numFmt: '#,##0', value: 150000 }, { text: true }, { value: true }][c]), COMMA)!
     expect(html).toMatch(/^<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8"><style>table\{mso-displayed-decimal-separator:"\\,";mso-displayed-thousand-separator:"\\\."\}<\/style><\/head><body><!--StartFragment--><table .*<\/table><!--EndFragment--><\/body><\/html>$/)
-    expect(html).toContain(' x:num="150000" style="white-space:pre-wrap;mso-number-format:&quot;\\#\\,\\#\\#0&quot;">150.000</td>')
+    expect(html).toContain(' x:num="150000" sdval="150000" sdnum="1033;0;#,##0" style="white-space:pre-wrap;mso-number-format:&quot;\\#\\,\\#\\#0&quot;">150.000</td>')
     expect(html).toContain(' x:str style="white-space:pre-wrap">Wort</td>')
     expect(html).toContain(' x:bool="TRUE" ')
-    expect(html).toContain(` x:num="${day(2026, 2, 12)}" style="white-space:pre-wrap;mso-number-format:&quot;Short Date&quot;">12.02.2026</td>`)
+    expect(html).toContain(` x:num="${day(2026, 2, 12)}" sdval="46065" sdnum="1033;0;YYYY-MM-DD" style="white-space:pre-wrap;mso-number-format:&quot;Short Date&quot;">12.02.2026</td>`)
     expect(copyHtml('x', '1', undefined, SPACE)).toContain('mso-displayed-thousand-separator:&quot;\\00A0&quot;')
   })
 })

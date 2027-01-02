@@ -227,9 +227,10 @@ export interface TextRun {
 /**
  * [col, text, styleIndex, kind (0 text,1 number,2 center), color?, parts of a rich text?, held: 1 when the cell shows
  * nothing and is not empty, having a formula or a value that is not an empty text (text beside it stops at it), fill: where
- * the number format fills the width of the cell]
+ * the number format fills the width of the cell, value: the number of a cell whose text does not read as it: `0.33` for
+ * 0.3333333333333333, `1,250` (only what the grid is given has it: for its copies)]
  */
-export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?, Fill?]
+export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?, Fill?, number?]
 
 /** a data bar: where it runs in its cell (0 the left edge, 1 the right), and how it is painted */
 export interface CondBar {
