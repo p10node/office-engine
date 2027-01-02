@@ -127,7 +127,7 @@ describe('which copy the clipboard holds', () => {
     )
     expect(copyHtml('x', 'word')).toBe(`${HEAD}</head><body><!--StartFragment--><span data-office-engine-copy="x" style="white-space:pre-wrap;mso-displayed-decimal-separator:&quot;\\.&quot;;mso-displayed-thousand-separator:&quot;\\,&quot;">word</span><!--EndFragment--></body></html>`)
     expect(copyHtml('x', '')).toBeNull()
-    expect(copyHtml('x', 'a\n'.repeat(20_001))).toBeNull()
+    expect(copyHtml('x', 'a\n'.repeat(100_001))).toBeNull()
     expect(copyIdOf(copyMark('k9-z'))).toBe('k9-z')
     expect(copyIdOf('<table><td>data</td></table>')).toBeUndefined()
   })

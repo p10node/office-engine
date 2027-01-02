@@ -3,6 +3,7 @@
  * edited. The browser's own copy of the page has the look the slide is drawn with (sizes shrunk to fit, what a
  * placeholder gives) as if the text said it, and the bullets as characters of the text.
  */
+import type { TextBody, TPara } from '../../core/pptx/types'
 import { MAX_COPIED, PICTURES, shownPicture } from '../common/copied-pictures'
 import { getSel } from '../edit/input'
 import { clipHtml } from './clipboard'
@@ -31,6 +32,9 @@ function boxesOnly(within: HTMLElement, range: Range): boolean {
   return true
 }
 
+/** the runs of a paragraph as they are counted in it: a field is one thing */
+const lengths = (p: TPara) => p.runs.map((r) => ({ len: r.fld || r.br ? 1 : r.text.length, whole: !!r.fld }))
+
 /** where the end `node`, `offset` of a selection is in the paragraph drawn as `el`: characters before it */
 function offsetIn(el: Element, runs: { len: number; whole: boolean }[], node: Node, offset: number, end: boolean): number {
   let o = 0
@@ -49,6 +53,18 @@ function offsetIn(el: Element, runs: { len: number; whole: boolean }[], node: No
     o += len
   }
   return o
+}
+
+/** where in `text`, drawn in the page and not edited, the point `x`, `y` of the window is; undefined: in none of its characters */
+export function shownPoint(doc: Document, text: TextBody, x: number, y: number): TextPoint | undefined {
+  const d = doc as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }
+  const at = d.caretPositionFromPoint?.(x, y)
+  const range = at ? null : d.caretRangeFromPoint?.(x, y)
+  const [node, offset] = at ? [at.offsetNode, at.offset] : [range?.startContainer, range?.startOffset ?? 0]
+  const box = node && boxOf(node)
+  if (!box || shownText.get(box) !== text) return undefined
+  const para = Array.from(box.children).findIndex((el) => el.contains(node))
+  return para < 0 ? undefined : { para, o: offsetIn(box.children[para], lengths(text.paras[para]), node, offset, false) }
 }
 
 /**
@@ -114,7 +130,7 @@ export function copyText(within: HTMLElement, data: DataTransfer, carry: boolean
     Array.from(box.children).forEach((el, para) => {
       const p = text.paras[para]
       if (!p || !range.intersectsNode(el)) return
-      const runs = p.runs.map((r) => ({ len: r.fld || r.br ? 1 : r.text.length, whole: !!r.fld }))
+      const runs = lengths(p)
       const all = runs.reduce((n, r) => n + r.len, 0)
       from ??= { para, o: el.contains(range.startContainer) ? offsetIn(el, runs, range.startContainer, range.startOffset, false) : 0 }
       to = { para, o: el.contains(range.endContainer) ? offsetIn(el, runs, range.endContainer, range.endOffset, true) : all }

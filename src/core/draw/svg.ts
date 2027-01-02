@@ -5,12 +5,13 @@
  * the browser that has the fonts the text is written word by word (a phrase as one where its spaces are the font's),
  * for it to shape each word itself.
  */
+import { LUMA } from '../color'
 import { esc } from '../diagram/svg'
 import { glyphTexts } from './glyphs'
 import { gradientDef } from './gradient'
 import type { Font } from '../font/font'
 import { unkerned } from '../font/platform'
-import { isPlatformFont, type DrawItem, type Page, type Paint, type Rgba, type Seg } from './types'
+import { isPlatformFont, type DrawItem, type Levels, type Page, type Paint, type Recolor, type Rgba, type Seg } from './types'
 
 const n = (v: number) => String(Math.round(v * 100) / 100)
 
@@ -170,6 +171,13 @@ function commonLook(items: DrawItem[], opts: SvgOptions): Look {
   return best ? { ...best.look, 'font-kerning': 'normal' } : {}
 }
 
+/** a picture's other colors as the steps of an SVG filter (the viewer draws a slide's pictures with the same) */
+function recolorFilter({ gray, levels }: Recolor): string {
+  const f = (v: number) => +v.toFixed(5)
+  const part = (l: Levels, k: number) => `<feFunc${'RGB'[k]} type="linear" slope="${f(l.slope[k])}" intercept="${f(l.intercept[k])}"/>`
+  return (gray ? `<feColorMatrix type="matrix" values="${`${LUMA.join(' ')} 0 0 `.repeat(3)}0 0 0 1 0"/>` : '') + levels.map((l) => `<feComponentTransfer>${[0, 1, 2].map((k) => part(l, k)).join('')}</feComponentTransfer>`).join('')
+}
+
 /** `page` as a self-contained SVG document */
 export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   const defs: string[] = []
@@ -185,6 +193,17 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
     const key = `${opts.idPrefix ?? ''}c${++id}`
     defs.push(`<clipPath id="${key}"><path d="${d}"${rule === 'evenodd' ? ' clip-rule="evenodd"' : ''}/></clipPath>`)
     return ` clip-path="url(#${key})"`
+  }
+  /** the filter that gives a picture other colors, one for all that have the same */
+  const filters = new Map<string, string>()
+  const recolored = (r: Recolor): string => {
+    const all = recolorFilter(r)
+    let key = filters.get(all)
+    if (!key) {
+      filters.set(all, (key = `${opts.idPrefix ?? ''}f${++id}`))
+      defs.push(`<filter id="${key}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">${all}</filter>`)
+    }
+    return ` filter="url(#${key})"`
   }
   /** the clips that the cells of a column share, by their sides */
   const columns = new Map<string, string>()
@@ -256,7 +275,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
         return text(it, ox, oy, clip)
       case 'image':
         if (opts.images === false) return ''
-        return `<image x="${n(it.x + ox)}" y="${n(it.y + oy)}" width="${n(it.w)}" height="${n(it.h)}" preserveAspectRatio="none"${it.opacity !== undefined && it.opacity < 1 ? ` opacity="${n(it.opacity)}"` : ''} href="data:${esc(it.image.type)};base64,${base64(it.image.bytes)}"/>`
+        return `<image x="${n(it.x + ox)}" y="${n(it.y + oy)}" width="${n(it.w)}" height="${n(it.h)}" preserveAspectRatio="none"${it.opacity !== undefined && it.opacity < 1 ? ` opacity="${n(it.opacity)}"` : ''}${it.image.recolor ? recolored(it.image.recolor) : ''} href="data:${esc(it.image.type)};base64,${base64(it.image.bytes)}"/>`
       case 'group':
         return group(it, ox, oy, clip)
       case 'link':

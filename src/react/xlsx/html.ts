@@ -2,13 +2,13 @@ import { hex } from '../../core/html'
 import { declaredBy, type Declared } from '../../core/htmlcss'
 import { safeHref } from '../../core/url'
 import { parseTsv, tsvCell } from '../../core/xlsx/clip'
-import { isDateFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
+import { isDateFormat, isPercentFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellCss, PastedSheetCell } from '../../core/xlsx/types'
 
 /** the attribute of the HTML a copy puts on the clipboard: which copy it is */
 const COPY = 'data-office-engine-copy'
-/** past this many cells a copy writes no table: it is told by its text */
-const HTML_CELLS = 20_000
+/** past this many cells, all that a paste takes here, a copy writes no table: it is told by its text */
+const HTML_CELLS = 100_000
 
 /** an id no other copy has, of this viewer or another */
 export const newCopyId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -35,8 +35,60 @@ const VALIGN: Record<string, string> = { 'flex-start': 'top', center: 'middle', 
 
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-/** the declarations of a copied cell, and the marks Excel reads its number format and its text by */
-function dressed(cell: CopiedCell | undefined): { style: string; marks: string } {
+/** the formats LibreOffice has of its own, besides those of percentages */
+const LIBRE = new Set(['0', '0.00', '#,##0', '#,##0.00', '0.00E+00', '# ?/?', '# ??/??', 'MM/DD/YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY HH:MM:SS', 'YYYY-MM-DD HH:MM:SS', 'HH:MM', 'HH:MM:SS', 'HH:MM AM/PM', 'HH:MM:SS AM/PM', '[HH]:MM:SS', 'MM:SS.00'])
+
+/**
+ * The format of its own LibreOffice is told for a number of the format `code` ('': General). It knows no other one in
+ * what it pastes (25.8): with a code it does not have, a date shows as the number of its day. So a date gets the form
+ * that is read alike everywhere, and a number the one with as many digits, or all it has.
+ */
+export function libreFormat(code: string | undefined): string {
+  if (!code || /^general$/i.test(code) || code === '@') return code === '@' ? '@' : ''
+  if (code === SHORT_DATE) return 'YYYY-MM-DD'
+  const bare = code.split(';')[0].replace(/"[^"]*"|\\.|[_*].|\[(?!(?:h+|m+|s+)\])[^\]]*\]/gi, '').trim()
+  const own = bare.toUpperCase()
+  if (LIBRE.has(own)) return own
+  if (isDateFormat(code)) {
+    if (bare.includes('[')) return '[HH]:MM:SS'
+    const hours = /[hs]/i.test(bare)
+    if (!hours || /[dy]|mmm/i.test(bare)) return hours ? 'YYYY-MM-DD HH:MM:SS' : 'YYYY-MM-DD'
+    return (/s/i.test(bare) ? 'HH:MM:SS' : 'HH:MM') + (/am\/pm|a\/p/i.test(bare) ? ' AM/PM' : '')
+  }
+  const decimals = /\.([0#?]*)/.exec(bare)?.[1].length ?? 0
+  if (isPercentFormat(code)) return decimals ? '0.00%' : '0%'
+  if (/E[-+]/i.test(bare)) return '0.00E+00'
+  // (thousands and millions left out of what is shown, parts, no digits at all, or more of them than it has a format for)
+  if (/[0#?],+(?![0#?,])|\//.test(bare) || !/[0#?]/.test(bare) || decimals > 2) return ''
+  return (/[0#],[0#]/.test(bare) ? '#,##0' : '0') + (decimals ? '.00' : '')
+}
+
+/** `v` in JSON without a decimal point, all its digits: LibreOffice reads the number by the signs of its language, and 0.33 as 0 where that is a comma */
+function wholeJson(v: number): string {
+  const [, sign, whole, part = '', e = '0'] = /^(-?)(\d+)(?:\.(\d+))?(?:e([-+]\d+))?$/.exec(String(v))!
+  const exponent = Number(e) - part.length
+  return sign + ((whole + part).replace(/^0+(?=\d)/, '') + (exponent ? `e${exponent}` : ''))
+}
+
+/**
+ * What the cell holds, in the marks each program reads: `x:` Excel, `sdval` and `sdnum` LibreOffice in a table. It reads
+ * `data-sheets-` alone in a cell that is no table, as Google Sheets writes one (`alone`), and takes some formats of
+ * numbers there for amounts of money: a number has none.
+ */
+function marksOf({ text, value, numFmt }: CopiedCell, words: string, alone: boolean): string {
+  const sheets = (kind: number, v: string, format?: string) => ` data-sheets-root="1" data-sheets-value="${attr(`{"1":${kind},"${kind}":${v}}`)}"${format ? ` data-sheets-numberformat="${attr(`{"1":2,"2":"${format}","3":1}`)}"` : ''}`
+  if (text) return ' x:str' + (alone ? sheets(2, JSON.stringify(words)) : /^[^\p{L}]*\d|^(?:true|false)$/iu.test(words) ? ' sdnum="1033;0;@"' : '')
+  if (typeof value === 'number') {
+    const format = libreFormat(numFmt)
+    if (alone) return ` x:num="${value}"${sheets(3, wholeJson(value), /[HY:]/.test(format) ? format : 'General')}`
+    return ` x:num="${value}" sdval="${value}" sdnum="1033;${format && `${format.endsWith('%') ? 1033 : 0};${format}`}"`
+  }
+  if (value === undefined) return ''
+  return ` x:bool="${value ? 'TRUE' : 'FALSE'}"${alone ? '' : ` sdval="${value ? 1 : 0}" sdnum="1033;1033;BOOLEAN"`}`
+}
+
+/** the declarations of a copied cell that shows `words`, and the marks the programs read its number format and its value by */
+function dressed(cell: CopiedCell | undefined, words: string, alone = false): { style: string; marks: string } {
   const css = cell?.css ?? {}
   const out = ['white-space:pre-wrap']
   const say = (property: string, value: string | number | undefined) => value !== undefined && value !== '' && out.push(`${property}:${value}`)
@@ -56,9 +108,10 @@ function dressed(cell: CopiedCell | undefined): { style: string; marks: string }
   if (css.whiteSpace) out.push('word-wrap:break-word')
   // (every sign escaped, as Excel writes a format in its CSS; the date of whoever reads it has a name)
   if (cell?.numFmt === SHORT_DATE) out.push(`mso-number-format:"${SHORT_DATE}"`)
-  else if (cell?.numFmt && cell.numFmt !== 'General') out.push(`mso-number-format:"${cell.numFmt.replace(/[\r\n]+/g, ' ').replace(/[^A-Za-z0-9\u0080-\uffff]/g, '\\$&')}"`)
-  const { value } = cell ?? {}
-  return { style: attr(out.join(';')), marks: cell?.text ? ' x:str' : typeof value === 'number' ? ` x:num="${value}"` : value === undefined ? '' : ` x:bool="${value ? 'TRUE' : 'FALSE'}"` }
+  // (a number that has none says so: `0.983278426` is then no other number than the one beside it)
+  else if (!cell?.numFmt || cell.numFmt === 'General') typeof cell?.value === 'number' && out.push('mso-number-format:General')
+  else out.push(`mso-number-format:"${cell.numFmt.replace(/[\r\n]+/g, ' ').replace(/[^A-Za-z0-9\u0080-\uffff]/g, '\\$&')}"`)
+  return { style: attr(out.join(';')), marks: cell ? marksOf(cell, words, alone) : '' }
 }
 
 /** the signs numbers are written with, as Excel says them: it reads the text by those of its own computer otherwise */
@@ -68,8 +121,9 @@ const separators = (signs: Pick<ShownSigns, 'decimal' | 'group'>) => {
 }
 
 /**
- * The HTML that goes on the clipboard with the text of copied cells: the cells as a table (one cell as plain words),
- * with their formats where `look` tells them ('covered': a place a merged cell lies over), marked with the id of the
+ * The HTML that goes on the clipboard with the text of copied cells: the cells as a table, one cell as plain words, which
+ * a text takes in where the caret is. Excel reads the value and the format of a cell in a table only: it gets one, in
+ * the comment the others pass over (Word too, which knows that it is not Excel). With their formats where `look` tells them ('covered': a place a merged cell lies over), marked with the id of the
  * copy. `signs`: those the numbers of the text are written with. Null: nothing to write, or too many cells for a table.
  */
 export function copyHtml(id: string, text: string, look?: (row: number, col: number) => CopiedCell | 'covered' | undefined, signs: Pick<ShownSigns, 'decimal' | 'group'> = POINT): string | null {
@@ -80,13 +134,18 @@ export function copyHtml(id: string, text: string, look?: (row: number, col: num
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?|\n/g, '<br style="mso-data-placement:same-cell">')
   if (rows.length === 1 && rows[0].length === 1) {
     const cell = look?.(0, 0)
-    const { style, marks } = dressed(cell === 'covered' ? undefined : cell)
-    return page(`<span ${COPY}="${id}"${marks} style="${style};${attr(separators(signs))}">${esc(rows[0][0])}</span>`)
+    const one = cell === 'covered' ? undefined : cell
+    const words = esc(rows[0][0])
+    const { style, marks } = dressed(one, rows[0][0], true)
+    const span = `<span ${COPY}="${id}"${marks} style="${style};${attr(separators(signs))}">${words}</span>`
+    if (!one) return page(span)
+    const said = dressed(one, rows[0][0])
+    return page(`<!--[if excel]><table><tr><td${said.marks} style="${said.style}">${words.replace(/--/g, '-&#45;')}</td></tr></table><![endif]--><![if !excel]>${span}<![endif]>`, `<style>table{${separators(signs)}}</style>`)
   }
   const td = (v: string, r: number, c: number) => {
     const cell = look?.(r, c)
     if (cell === 'covered') return ''
-    const { style, marks } = dressed(cell)
+    const { style, marks } = dressed(cell, v)
     const [down, across] = cell?.span ?? [1, 1]
     return `<td${across > 1 ? ` colspan="${across}"` : ''}${down > 1 ? ` rowspan="${down}"` : ''}${marks} style="${style}">${esc(v)}</td>`
   }
@@ -118,6 +177,11 @@ export function holdsCopy(copy: CopyOnClipboard, text: string, html: string | un
   const id = html ? copyIdOf(html) : undefined
   if (id) return id === copy.id
   if (copy.marked && html !== undefined) return false
+  return sameText(copy, text)
+}
+
+/** whether `text` is the text of this copy, as the clipboard of any system gives it back */
+export function sameText(copy: Pick<CopyOnClipboard, 'text'>, text: string): boolean {
   const norm = (t: string) => t.replace(/\r\n?/g, '\n').replace(/\n$/, '')
   return copy.text !== null && norm(text) === norm(copy.text)
 }
@@ -395,12 +459,15 @@ function valueOf(td: Element, text: string, css: Map<string, Declared>, signs?: 
     // (a name of Excel's that is not one of these says nothing a code could: "Currency")
     if (named || !/^[a-z ]+$/i.test(code) || /^[dmyhs]+$/i.test(code)) out.numFmt = named ?? code
   }
-  const google = json(td, 'data-sheets-numberformat')
+  // (Excel's name of a format goes before what stands there for LibreOffice: a cell copied here has both)
+  const google = mso ? undefined : json(td, 'data-sheets-numberformat')
   if (google) out.numFmt = google['1'] === 1 ? '@' : typeof google['2'] === 'string' ? google['2'] : out.numFmt
+  const general = out.numFmt === 'General' && !css.get('mso-number-format')?.byTag
   if (out.numFmt === 'General') delete out.numFmt
   const value = json(td, 'data-sheets-value')
   if (value?.['1'] === 2 && typeof value['2'] === 'string') out.v = value['2']
-  else if (value?.['1'] === 3 && typeof value['3'] === 'number') out.v = value['3']
+  // (LibreOffice 25.8 writes the number without its decimals here, 0 for 0.33: it is whole in its own `sdval`)
+  else if (value?.['1'] === 3 && typeof value['3'] === 'number' && !td.hasAttribute('sdval')) out.v = value['3']
   else if (value?.['1'] === 4) out.v = !!value['4']
   else if (td.hasAttribute('x:str')) {
     const s = td.getAttribute('x:str')!
@@ -418,9 +485,13 @@ function valueOf(td: Element, text: string, css: Map<string, Declared>, signs?: 
     const n = Number(sdval || NaN)
     if (Number.isFinite(n)) out.v = code === 'BOOLEAN' ? n !== 0 : n
   }
+  // (what is said of LibreOffice's formats beside `x:` is the nearest it has)
+  const excel = td.hasAttribute('x:str') || td.hasAttribute('x:num')
   // (a code of another language than en-US is written in its signs and letters: not one to take as it is)
-  if (!out.numFmt && code && code !== 'BOOLEAN' && (code === '@' || (of === '0' ? lang : of) === '1033')) out.numFmt = code
+  if (!excel && !out.numFmt && code && code !== 'BOOLEAN' && (code === '@' || (of === '0' ? lang : of) === '1033')) out.numFmt = code
   if (out.numFmt === 'General') delete out.numFmt
+  // (a cell that says itself that its number has no format: not to be given one by its text, `1E+21`)
+  if (general && typeof out.v === 'number') out.numFmt = 'General'
   // (Excel's Text cells)
   if (out.numFmt === '@' && out.v === undefined && text !== '') out.v = text
   // (a date in the order of that computer, which it does not say, is read in the order of this one)
@@ -497,23 +568,37 @@ function lookOf(td: Element, declared: (el: Element) => Map<string, Declared>): 
   return { ...(Object.keys(look).length ? { look } : {}), ...(Object.keys(borders).length ? { borders } : {}), ...(link ? { link } : {}) }
 }
 
-/** whether an element shows words of its own outside the tables in it */
-function wordsOutside(body: Element): boolean {
+/** whether an element shows words of its own outside the tables in it, and outside `cell` */
+function wordsOutside(body: Element, cell?: Element): boolean {
   const walk = body.ownerDocument.createTreeWalker(body, 4 /* text */)
-  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/\S/.test(n.nodeValue ?? '') && !n.parentElement?.closest('table, style, script')) return true
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/\S/.test(n.nodeValue ?? '') && !n.parentElement?.closest('table, style, script') && !cell?.contains(n)) return true
   return false
+}
+
+/** `readTable` of one cell that is no table */
+function readOne(doc: Document, text: string): PastedSheetCell[][] | null {
+  const el = doc.querySelector(`[data-sheets-root], [${COPY}]`)
+  const words = el ? linesIn(el).join('\n') : ''
+  if (!el || !words || wordsOutside(doc.body, el)) return null
+  const typed = text ? parseTsv(text) : []
+  const shown = typed.length === 1 && typed[0].length === 1 ? typed[0][0] : words
+  const declared = declaredBy([])
+  const css = declared(el)
+  return [[{ text: shown, ...valueOf(el, shown, css, signsOf(css)), ...lookOf(el, declared) }]]
 }
 
 /**
  * The table an HTML clipboard holds, as cells with their values, looks and merges, a line per row. Null: it has none,
  * or more beside it than the table would bring (`text`: the clipboard's text, '' for none), or too large a one.
+ * One cell, which a copy here and Google Sheets write as words that say what they are, is a table of one.
  * Where the text of the clipboard is laid out as the table is, its words are the cells' text: HTML runs spaces together.
  */
 export function readTable(html: string, text: string): (PastedSheetCell | null)[][] | null {
-  if (!/<table/i.test(html)) return null
+  if (!/<table|data-sheets-root|data-office-engine-copy/i.test(html)) return null
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const table = doc.querySelector('table')
-  if (!table || !doc.body) return null
+  if (!doc.body) return null
+  if (!table) return readOne(doc, text)
   if (text && (doc.querySelectorAll('table').length !== 1 || wordsOutside(doc.body))) return null
   const declared = declaredBy(Array.from(doc.querySelectorAll('style'), (s) => s.textContent ?? ''))
   const signs = signsOf(declared(table))

@@ -1262,26 +1262,45 @@ export function stylesPartOf(pkg: OpcPackage, rels: Rels): string | undefined {
   return relOfType(rels, 'styles')?.target ?? (pkg.has(DEFAULT_STYLES_PART) ? DEFAULT_STYLES_PART : undefined)
 }
 
-/** a number of column `c` with style `s`, as its format shows it */
-const numberCell = (c: number, s: number, f: Formatted): CellOut =>
-  f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
+/** a number of column `c` with style `s`, as its format shows it. `v`: the number, said where the text is not it (see `CellOut`) */
+const numberCell = (c: number, s: number, f: Formatted, v?: number): CellOut =>
+  v !== undefined && (f.text === '' || Number(f.text) !== v)
+    ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill, v]
+    : f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
+
+/**
+ * The number a text file gets for `v`: itself, written with the fewest digits that read back as it (a whole number with
+ * all of them, up to 21, as a program that reads a file of ids wants them). Not the noise of adding in binary: 0.1+0.2 is
+ * 0.3, not 0.30000000000000004. So it is the number of 15 digits where those end in three zeros (one of a thousand
+ * numbers of 17 digits does by chance). The result of a formula is it too where they end in one zero and it is no
+ * further from it than a few roundings take it: 1/2049 has such a zero, and keeps its digits. From ten thousand million
+ * on, where 15 digits have four decimals at most, one zero is enough, and from a million million on (two decimals)
+ * none is asked for if it is the next number or the one after: 1078459557240.43, not 1078459557240.4299.
+ */
+function digitsOf(v: number, computed: boolean): number {
+  if (Number.isInteger(v)) return v
+  const short = Number(v.toPrecision(15))
+  const digits = String(short).replace(/e.*$/, '').replace(/^[-0.]+|\./g, '')
+  if (!computed) return digits.length < 13 ? short : v
+  const size = Math.abs(v)
+  const length = digits.replace(/0+$/, '').length
+  /** whether it is within `n` roundings (half the step between two numbers, or the whole of it) */
+  const near = (n: number) => Math.abs(v - short) <= n * Number.EPSILON * size
+  return length < 13 || (length < 15 ? size >= 1e10 || near(2) : size >= 1e12 && near(1)) ? short : v
+}
 
 /**
  * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format to show
- * (General, or Text), which keeps its digits (what is shown is rounded to the column's width; `exact`: every one, else
- * 15 where it is not whole), and a text another program would take for a formula (starting with = + - @, a tab or a
+ * (General, or Text), which keeps its digits (what is shown is rounded to the column's width; see `digitsOf`), and a text another program would take for a formula (starting with = + - @, a tab or a
  * return), which gets an apostrophe in front (CSV injection: OWASP). Numbers, dates and booleans are not texts: `-5`
  * stays one.
  */
-function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean, decimal: '.' | ','): string {
+function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, from: 'text' | 'cell' | 'formula', decimal: '.' | ','): string {
   const [, text, , kind] = c
   // (digits after a `+` are a phone number: no formula worth its name, and written as the file had it)
   if (kind === 0) return /^[=+\-@\t\r]/.test(text) && !/^\+\d+(?:[.,]\d+)*$/.test(text) ? `'${text}` : text
   if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
-    // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
-    // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
-    // sure of
-    const digits = String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
+    const digits = String(from === 'text' ? raw : digitsOf(raw, from === 'formula')).toUpperCase()
     return decimal === '.' ? digits : digits.replace('.', decimal)
   }
   return text
@@ -2225,7 +2244,7 @@ export class XlsxWorkbook {
         switch (t) {
           case T_NUM: {
             const f = this.formatted(v as number, xf, signs)
-            cells.push(numberCell(c, s, f))
+            cells.push(numberCell(c, s, f, looks ? (v as number) : undefined))
             break
           }
           case T_SST: {
@@ -2253,7 +2272,7 @@ export class XlsxWorkbook {
             if (serial === null) cells.push([c, (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, ''), s, 1])
             else {
               const f = this.formatted(serial, xf, signs)
-              cells.push(numberCell(c, s, f))
+              cells.push(numberCell(c, s, f, looks ? serial : undefined))
             }
             break
           }
@@ -2265,7 +2284,7 @@ export class XlsxWorkbook {
         // however the file stores one. A shared formula's cells have their own text only once they are written out:
         // until then they are in `depOf`.
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
-        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
+        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] || out[8] !== undefined ? [c, '', s, out[3], out[4], undefined, 1, out[7], out[8]] : [c, '', s, out[3], out[4], undefined, 1]
       }
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
@@ -2638,6 +2657,9 @@ export class XlsxWorkbook {
       if (code === undefined) dates.set(st, (code = ofDateColumn((code = this.styles.xfs[st]?.numFmt ?? '')) ? code : ''))
       return code
     }
+    /** the cells that a formula of another cell fills */
+    const filled = new Set<number>()
+    for (const g of d.arrays.values()) for (let r = g.r0; r <= Math.min(g.r1, lastR); r++) for (let c = g.c0; c <= Math.min(g.c1, lastC); c++) filled.add(r * MAX_COL + c)
     /** a letter that is not ASCII was written */
     let letters = false
     const step = d.pages?.size ?? 4096
@@ -2657,11 +2679,12 @@ export class XlsxWorkbook {
         const raw = d.rows[row.r]
         row.cells.forEach((c, i) => {
           if (c[0] > lastC) return
-          const exact = !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0])
+          const key = row.r * MAX_COL + c[0]
+          const from = d.formulas.has(key) || d.depOf.has(key) || filled.has(key) ? 'formula' : d.fromText ? 'text' : 'cell'
           const number = raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined
           // (between semicolons only: elsewhere a comma would end the field)
           const mark = (number !== undefined && own?.sep === ';' && d.xtra.size && xtraOf(d.xtra, row.r * MAX_COL + c[0], T_NUM, number)?.mark) || form.decimal
-          let out = csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark)
+          let out = csvField(c, number, this.styles.xfs[c[2]]?.numFmt, from, mark)
           // (a text file's amounts are written with every digit they have, in their format's form)
           const all = own && number !== undefined ? everyDigit(number, this.shownFormat(this.styles.xfs[c[2]], signs) ?? '') : undefined
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
@@ -2672,8 +2695,8 @@ export class XlsxWorkbook {
           const code = own && number !== undefined ? dateColumn(c[2]) : ''
           if (code) {
             const seconds = Math.round(number! * 86400)
-            if (number! < (this.date1904 ? 0 : 61)) out = csvField(c, number, undefined, true, mark)
-            else if (exact && seconds % 86400) out = formatValue(number!, withTime(code, seconds % 60 !== 0), this.date1904, false, signs).text
+            if (number! < (this.date1904 ? 0 : 61)) out = csvField(c, number, undefined, 'text', mark)
+            else if (from === 'text' && seconds % 86400) out = formatValue(number!, withTime(code, seconds % 60 !== 0), this.date1904, false, signs).text
           }
           const date = !!form.quotedDates && number !== undefined && this.kindOf(this.styles.xfs[c[2]]?.numFmt ?? '').date
           line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect, date)

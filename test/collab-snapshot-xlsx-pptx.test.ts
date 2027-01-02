@@ -255,6 +255,26 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     return { hub, file, a, b }
   }
 
+  test('has the numbers of a pasted table whole, as the others have them', async () => {
+    const { hub, file, a, b } = await room()
+    const table = [[{ text: '0.33', v: 1 / 3, numFmt: '0.00' }, { text: '0.983278426', v: 0.983278426211, numFmt: 'General' }], [{ text: '1.23457E+16', v: 12345678901234568 }, { text: '12-Feb', v: 46065.25, numFmt: 'd-mmm' }]]
+    await a.client.call('xlsx.pasteTable', 0, { r: 20, c: 0 }, table)
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    const all = (c: Copy) => Promise.all([[20, 0], [20, 1], [21, 0], [21, 1]].map(async ([r, col]) => Number(await cell(c, 0, r, col))))
+    expect(await all(b)).toEqual([1 / 3, 0.983278426211, 12345678901234568, 46065.25])
+    expect(await all(j)).toEqual(await all(b))
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    await same([a, b, j])
+    await a.client.call('xlsx.redo')
+    await settle([a, b, j])
+    await same([a, b, j])
+    expect(await all(j)).toEqual([1 / 3, 0.983278426211, 12345678901234568, 46065.25])
+  })
+
   test('takes back, with the others, what was done before the snapshot: cells, a format, a sort, a pane', async () => {
     const { hub, file, a, b } = await room()
     await a.client.call('xlsx.set', 0, [{ r: 1, c: 0, input: 'cherry' }, { r: 2, c: 1, input: '=B2*2' }])
@@ -377,6 +397,29 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const old = await DocumentClient.open(s.file, { worker: false })
     await compact(old, { from: s.snap, batches: log.slice(log.findIndex((x) => x.seq > s.snap.seq)) })
     expect(await shown({ client: old } as Copy)).toEqual(typed.map(() => undefined))
+  })
+
+  test('holds the rules on whole columns and rows that the file writes without their corners', async () => {
+    const hub = new CollabHub()
+    const tail =
+      '<conditionalFormatting sqref="B:B"><cfRule type="cellIs" priority="1" operator="lessThan"><formula>5</formula></cfRule></conditionalFormatting>' +
+      '<dataValidations count="2"><dataValidation type="list" sqref="C:C"><formula1>"S,M"</formula1></dataValidation><dataValidation type="whole" sqref="2:3 A9"><formula1>1</formula1></dataValidation></dataValidations>'
+    const file = await book({ sheets: [{ name: 'S', rows: rows([[1, 2, 'S'], [3, 4, 'M']]), tail }] })
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    await a.client.call('xlsx.sheetOp', 0, { op: 'insertCols', at: 1, n: 1 })
+    await b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 2 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    const kinds = (x: Copy) => Promise.all([[0, 3], [900, 3], [3, 8], [0, 2]].map(async ([r, c]) => (await x.client.call('xlsx.cell', 0, r, c))?.validation?.type))
+    for (const x of [a, j]) expect(await kinds(x)).toEqual(['list', 'list', 'whole', undefined])
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    // (a list back in its place is saved as the file wrote it, `C:C`, by those who opened that file)
+    expect(new Set(await Promise.all([a, b, j].map((c) => c.client.direct('collab.digest')))).size).toBe(1)
+    for (const x of [a, j]) expect(await kinds(x)).toEqual([undefined, undefined, 'whole', 'list'])
   })
 
   test('holds the sheet a chart sheet of an .xls file opens as, with what was typed in it (#1547)', async () => {

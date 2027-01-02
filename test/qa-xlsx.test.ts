@@ -1186,9 +1186,9 @@ describe('xlsx: `*` in a number format fills the cell (#182)', () => {
     const block = (await o.engine.call('xlsx.block', [0, 0, 1])) as { rows: { cells: unknown[][] }[] }
     expect(block.rows[0].cells[0].slice(1)).toEqual(['-5', expect.any(Number), 1, '#ff0000', undefined, undefined, [1, ' ']])
     expect(await o.shown(0, 0, 1)).toBe('$5.0')
-    // (no text, and still told)
+    // (no text, and still told, with the number for a copy)
     await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 0 }, { numFmt: '**;**' }])
     const masked = (await o.engine.call('xlsx.block', [0, 0, 1])) as typeof block
-    expect(masked.rows[0].cells[0].slice(1)).toEqual(['', expect.any(Number), 1, undefined, undefined, 1, [0, '*']])
+    expect(masked.rows[0].cells[0].slice(1)).toEqual(['', expect.any(Number), 1, undefined, undefined, 1, [0, '*'], -5])
   })
 })

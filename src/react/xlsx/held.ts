@@ -27,7 +27,7 @@ export interface Pick {
   over?: string
 }
 
-export type Gathered = { text: string } | { paste: string; html?: string } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement } | Turn
+export type Gathered = { text: string } | { paste: string; html?: string; values?: boolean } | { key: KeyPress } | { copy: boolean; later: LaterCopy } | { pick: Pick } | { back: 'undo' | 'redo' } | { press: HTMLElement } | Turn
 
 /**
  * anything else that goes by what is selected, done when its turn comes. `from`: where it was given from, once the cell

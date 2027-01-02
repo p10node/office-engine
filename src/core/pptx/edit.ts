@@ -5,7 +5,7 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
-import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
+import { cropFor, matchHolders, NO_PLACE, sameFrame, type Crop, type Frame, type Holds, type Placeholder } from './holders'
 import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
@@ -14,7 +14,8 @@ import {
 } from '../raw'
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
-import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation } from './parser'
+import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation, findShape, type UndoEntry } from './parser'
+import { fitToText, type TextSize } from './fit'
 import { onSide, throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
@@ -24,7 +25,7 @@ import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
 import { keepDrawnSize } from './diagram'
-import { deletedIds, dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
+import { dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
 import type { Box, ClipRel, LayoutInfo, PresentationMeta, PRunSet, ShapeClip, ShapeOp, SlideModel, SlideOp, TextBody } from './types'
 import { dict } from '../dict'
 import { attrValue } from '../xml'
@@ -214,6 +215,11 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
   x.self = false
   host.self = false
 }
+
+/** `b`, in EMU, in px */
+const pxBox = (b: Box): Box => ({ ...b, x: b.x / EMU_PER_PX, y: b.y / EMU_PER_PX, w: b.w / EMU_PER_PX, h: b.h / EMU_PER_PX })
+
+const samePlace = (a: Box, b: Box) => (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 0.5)
 
 /** where `shape` itself says it stands, in EMU (a placeholder may say nothing) */
 function emuBox(shape: RNode): Box | undefined {
@@ -453,6 +459,13 @@ function noteAnimated(pres: PptxPresentation, path: string, timing: RNode, now: 
 
 const SHAPE_ELEMENT = /^(sp|cxnSp|pic|grpSp|graphicFrame|AlternateContent)$/
 
+/** puts `shapes` over all the slide has (its extension list stays the last) */
+function onTop(tree: RNode, shapes: RChild[]) {
+  const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
+  tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
+  tree.self = false
+}
+
 /** puts the shapes of `clip` on the slide, on top: with parts of their own, ids of their own, and nothing they may not bring */
 async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[], tree: RNode, op: ShapeOp & { op: 'paste' }, want: unknown, taken: number[], made?: string[]): Promise<boolean> {
   const clip: unknown = op.clip
@@ -526,9 +539,7 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
       tree.c.splice(tree.c.indexOf(c), 1)
     }
   }
-  const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
-  tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
-  tree.self = false
+  onTop(tree, shapes)
   return whole
 }
 
@@ -707,8 +718,24 @@ function setBackground(nodes: RChild[], A: string, P: string, color: string | nu
   cSld.self = false
 }
 
-/** `texts`: the ids of the top-level shapes whose text `fn` writes (filled by it): what this copy says of their runs is made again */
-async function editSlide(pres: PptxPresentation, index: number, fn: (nodes: RChild[], tree: RNode, A: string, P: string) => void | Promise<void>, texts = new Set<number>()): Promise<SlideModel> {
+/**
+ * Makes `after` of slide `path`, which was `before`, a part of the last step made on it: that one leads to it now, and
+ * the next one that can be made again starts from it. Returns whether there is such a step.
+ */
+function amend(pres: PptxPresentation, path: string, before: string, after: string): boolean {
+  const last = (steps: UndoEntry[]) => [...steps].reverse().find((e) => (e.parts ?? [e]).some((p) => p.path === path))
+  const [made, next] = [last(pres.undoStack), last(pres.redoStack)].map((e) => (e?.parts ?? (e ? [e] : [])).find((p) => p.path === path))
+  if (!made) return false
+  made.after = after
+  if (next?.before === before) next.before = after
+  return true
+}
+
+/**
+ * `texts`: the ids of the top-level shapes whose text `fn` writes (filled by it): what this copy says of their runs is
+ * made again. `joins`: no step of its own (see `amend`), and what was undone can still be made again
+ */
+async function editSlide(pres: PptxPresentation, index: number, fn: (nodes: RChild[], tree: RNode, A: string, P: string) => void | Promise<void>, texts = new Set<number>(), joins = false): Promise<SlideModel> {
   const info = pres.meta.slides[index]
   if (!info) throw new Error(`No slide #${index}`)
   const before = await pres.pkg.text(info.path)
@@ -716,12 +743,15 @@ async function editSlide(pres: PptxPresentation, index: number, fn: (nodes: RChi
   const tree = spTreeOf(nodes)
   await fn(nodes, tree, aPrefix(nodes), prefixOf(tree.q))
   const after = serialize(nodes)
+  // (its step was undone: made one of its own, it would take away what can be made again)
+  const joined = joins && after !== before && amend(pres, info.path, before, after)
+  if (joins && !joined && pres.redoStack.length) return pres.slide(index)
   pres.pkg.setPart(info.path, after)
   pres.touched = true
   // (the run maps go with the slide's XML: an undo puts both back)
   const gen = pres.genSnap(info.path)
   if (texts.size) await pres.syncText(info.path, texts)
-  if (after !== before) {
+  if (after !== before && !joined) {
     pres.undoStack.push({ path: info.path, before, after, ...(texts.size ? { gen: [gen, pres.genSnap(info.path)] } : {}) })
     if (pres.undoStack.length > 200) pres.undoStack.shift()
     pres.redoStack = []
@@ -1040,7 +1070,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
         p.self = false
       }
       const lvl = by ? Math.max(0, Math.min(8, (Number(getAttr(pPr, 'lvl')) || 0) + by)) : undefined
-      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A)
+      applyPPr(pPr, { runs: [], algn: ['left', 'center', 'right', 'justify', 'dist'].includes(algn!) ? algn : undefined, bullet: list, lnPct: typeof lnPct === 'number' && lnPct > 0 && lnPct < 100 ? lnPct : undefined, lvl }, A)
     })
   }
   const visit = (n: RNode, sid: number | undefined) => {
@@ -1084,8 +1114,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
   // (a change of layout is an operation of its own)
   const layout = ops.find((o) => o.op === 'layout')
   if (layout) return changeLayout(pres, index, layout.layout, layout.id)
-  // (the slide as it is before: what a `format` goes by)
-  const read = ops.some((o) => o.op === 'format') ? textsOf(await pres.slide(index)) : undefined
+  // (the slide as it is before: what a `format` goes by, and what is sized to its text)
+  const was = ops.some((o) => o.op === 'format' || o.op === 'fit' || (o.op === 'xfrm' && o.size)) ? await pres.slide(index) : undefined
+  const read = was && textsOf(was)
   const written = new Set<number>()
   let partly = false
   // the copies the duplications of this call made, all copied together, and the new ids of what they were made of
@@ -1096,12 +1127,14 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
   // the shapes moved or resized, and those of them that stand otherwise than they did
   const moved = new Set<RNode>()
   const changed = new Set<RNode>()
+  // the shapes to be sized to their text, once all is done to them, with the box each was given
+  const fits: { node: RNode; sid: number; size: TextSize; box?: Box }[] = []
   const model = await editSlide(pres, index, async (nodes, tree, A, P) => {
     const path = pres.meta.slides[index].path
     const rels = await pres.pkg.rels(path)
     let prefixes: Set<string> | undefined
     let places: (Placeholder & { name?: string })[] | undefined
-    const taken = () => deletedIds(pres.deleted.get(path))
+    const taken = () => pres.takenIds(path)
     const find = (top: number) => {
       // (an operation that names no shape names nothing: not the group's header, which has no id of its own either)
       const i = typeof top === 'number' ? tree.c.findIndex((c) => isNode(c) && idOf(c) === top) : -1
@@ -1113,7 +1146,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         const media = op.rid ? (await pres.pkg.rels(path)).get(op.rid)?.target : undefined
         const svg = media ? pres.svgOf.get(media) : undefined
         const xml = shapeXml(op.kind, id, op.box, A, P, await textLang(pres, relOfType(rels, 'slideLayout')?.target), op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
-        tree.c.push(parseRaw(xml)[0])
+        onTop(tree, [parseRaw(xml)[0]])
         continue
       }
       if (op.op === 'group') {
@@ -1165,6 +1198,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
             setXfrm(b, box, A, P)
           }
           if (JSON.stringify(branches(node).map(emuBox)) !== stood) changed.add(node)
+          if (op.size) fits.push({ node, sid: op.top, size: op.size, box: op.box })
           break
         }
         case 'delete': {
@@ -1209,7 +1243,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
             if (box) setXfrm(b, { ...box, x: box.x + dx, y: box.y + dy }, A, P)
           }
           await ownParts(pres, path, nodes, copy, made)
-          tree.c.splice(i + 1, 0, copy)
+          // (over all shapes, as in PowerPoint: what covers the one copied would cover its copy. The copies of several
+          // stand to each other as those do, in whose order they are made)
+          onTop(tree, [copy])
           break
         }
         case 'fill':
@@ -1237,6 +1273,17 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
           written.add(op.top)
           break
         }
+        case 'fit':
+          // (what comes from the room may be anything)
+          for (const x of Array.isArray(op.sizes) ? op.sizes : []) if (Array.isArray(x) && x[1]) fits.push({ node, sid: x[0], size: x[1] })
+          break
+      }
+    }
+    for (const { node, sid, size, box } of fits) {
+      const drawn = box ? { ...was!, els: was!.els.map((e) => (e.t === 'shape' && e.sid === sid ? { ...e, box } : e)) } : was!
+      for (const b of branches(node)) {
+        const shape = local(b.q) === 'sp' && idOf(b) === sid ? b : findShape([b], sid)
+        if (shape) fitToText(nodes, shape, drawn, sid, size)
       }
     }
     rejoin(copies, copied)
@@ -1251,7 +1298,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
       noteAnimated(pres, path, timingOf(nodes)!, copied)
     }
     letGo([...moved], (s) => changed.has(s))
-  }, written)
+  }, written, ops.every((o) => o.op === 'fit'))
   // (said to who pasted: what they copied is not all there; and to who deleted: what the next Delete takes)
   return partly || left.length ? { ...model, ...(partly ? { pasteLeft: true } : {}), ...(left.length ? { left } : {}) } : model
 }
@@ -1527,10 +1574,34 @@ async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, f
   ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
 }
 
+/** whether a picture in the frame `was` is the whole of a place `to`, and cropped for it */
+const fillsPlace = (was: Box | undefined, to: Placeholder) => to.type === 'pic' && !was?.rot
+
+/**
+ * The frame of what had a frame of its own (`was`), in the placeholder `place` of a new layout, which is at `to`: a chart,
+ * and an upright picture in a picture place, are the whole of it, a table is as wide and keeps its height, and anything else is
+ * as large as fits, in the middle.
+ */
+function frameIn(shape: RNode, was: Box, to: Frame, place: Placeholder): Box {
+  // (a turned picture would stand over a place it fills)
+  const fill = fillsPlace(was, place) || kidsOf(kidOf(shape, 'graphic')).some((d) => kidOf(d, 'chart'))
+  const box = { ...was, x: to.x, y: to.y, w: to.w, h: to.h }
+  if (fill) return box
+  if (findEl(shape, 'tbl')) return { ...box, h: was.h }
+  if (!(was.w > 0 && was.h > 0)) return box
+  // (what a turned one takes up)
+  const a = ((was.rot ?? 0) * Math.PI) / 180
+  const [sin, cos] = [Math.abs(Math.sin(a)), Math.abs(Math.cos(a))]
+  const k = Math.min(to.w / (was.w * cos + was.h * sin), to.h / (was.w * sin + was.h * cos))
+  const [w, h] = [was.w * k, was.h * k]
+  return { ...box, x: to.x + (to.w - w) / 2, y: to.y + (to.h - h) / 2, w, h }
+}
+
 /**
  * Gives slide `index` the layout `layout`, as PowerPoint's *Layout* does: its placeholders take the types and numbers of
- * the layout's that match them (`matchHolders`), and with them their places, where they say none of their own, a picture
- * cropped for its new one; one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
+ * the layout's that match them (`matchHolders`), and with them their places: a text where it says none of its own, a
+ * picture, a table or a chart always, unless the layout has the place where it was (`frameIn`; with no frame of its own a
+ * picture is cropped for the new one); one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
  * an empty one goes; the layout's others are added, empty.
  */
 async function changeLayout(pres: PptxPresentation, index: number, layout: string, want?: unknown): Promise<SlideModel> {
@@ -1551,13 +1622,22 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), box: emuBox(all[0]), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
+    if (!ph) return []
+    const [holds, box] = [holdsOf(all[0], holderOf(ph)), emuBox(all[0])]
+    const sits = box && holds !== 'text' ? (to: Placeholder, at: Frame) => sameFrame(box, frameIn(all[0], box, at, to)) : undefined
+    return [{ top, all, ph: holderOf(ph), holds, empty: all.every(emptyShape), box, sits, to: undefined as Placeholder | undefined, from: undefined as Box | undefined, held: undefined as Box | undefined }]
   })
   const places = await layoutHolders(pres, layout)
   matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))
   const free = places.filter((f) => !slide.some((s) => s.to === f))
-  // (the frames the pictures are in, before the layout is another)
-  for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
+  // (the frames of the pictures and objects, and of their places, before the layout is another)
+  for (const s of slide) {
+    if (!s.to || s.holds === 'text') continue
+    const own = s.all.map(emuBox).find((b) => b)
+    s.from = own ? pxBox(own) : await pres.placeOf(index, idOf(s.top)!)
+    // (one that is in no place of its layout was in none before either, whatever the master has)
+    if (own && s.ph.idx !== NO_PLACE) s.held = await pres.heldAt(index, idOf(s.top)!)
+  }
 
   let prefixes: Set<string> | undefined
   const rels = await pres.pkg.rels(path)
@@ -1587,7 +1667,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   }
   const add = free.filter((f) => !FOOTERS.includes(f.type ?? ''))
   if (add.length) {
-    const ids = allocIds(nodes, want, add.length, deletedIds(pres.deleted.get(path)))
+    const ids = allocIds(nodes, want, add.length, pres.takenIds(path))
     const lang = await textLang(pres, layout)
     const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P, lang))[0])
     const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
@@ -1599,13 +1679,20 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   pres.pkg.setPart(path, gen)
   await setLayoutRel(pres, path, layout)
   pres.touched = true
-  // the frames of the new layout are known now: a picture that takes one is cropped for it
+  // the frames of the new layout are known now: what takes one is fitted to it
   let after = gen
   const moved = slide.filter((s) => s.from)
   if (moved.length) {
     for (const s of moved) {
-      const to = await pres.placeOf(index, idOf(s.top)!)
-      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A)
+      const to = await pres.heldAt(index, idOf(s.top)!)
+      // (what was moved by hand stays there, where the layouts have the same place; nothing goes into a place without a size)
+      if (!to || !(to.w > 0 && to.h > 0) || (s.held && samePlace(s.held, to))) continue
+      for (const b of s.all) {
+        const own = emuBox(b)
+        const next = own && frameIn(b, pxBox(own), to, s.to!)
+        if (next) setXfrm(b, sizeTable(b, next, undefined), A, P)
+        if (!next || fillsPlace(own, s.to!)) await cropPicture(pres, path, b, s.from!, to, A)
+      }
     }
     after = serialize(nodes)
     pres.pkg.setPart(path, after)

@@ -5,7 +5,8 @@ import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks 
 import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE, TABLE_OVERLAP, FAULT_MESSAGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
-import { colName, MAX_ROWS, T_BOOL, T_NUM } from '../../core/xlsx/workbook'
+import { colName, MAX_ROWS, T_BOOL, T_DATE, T_NUM, T_STR } from '../../core/xlsx/workbook'
+import { isoToSerial } from '../../core/xlsx/formula/dates'
 import { bandsOf, overlaps, within, without } from '../../core/xlsx/areas'
 import { closeFormula, followTyped, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
@@ -31,7 +32,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { dateOf, formatValue, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
+import { formatValue, isDateFormat, type ShownSigns } from '../../core/xlsx/numfmt'
 import { serialFrom1900, shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
@@ -67,7 +68,7 @@ import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth, runCss } from './measure'
 import { useDocFonts } from '../common/fonts'
-import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, SHORT_DATE, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
+import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, sameText, SHORT_DATE, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
@@ -2916,6 +2917,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // the row next to its header own them in column order. The headers take index 1 on each axis.
   const gridId = useId()
   const listId = useId()
+  /** the last key pressed was Ctrl+Shift+V */
+  const valuesKey = useRef(false)
   const [wayOut] = useState(() => new WayOut())
   const noteId = useId()
   const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
@@ -4502,7 +4505,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (`Space` comes as the text it types: on a checkbox it turns it, as the key does when nothing waits)
     if ('text' in g && g.text === ' ' && !edit && editable && boxAt(act.r, act.c)) return void (!refuseAside() && inStep(turnSelected))
     if ('text' in g) return edit ? insert(g.text) : void (!refuseAside() && startEdit(g.text))
-    if ('paste' in g) return edit ? insert(g.paste) : void (!refuseAside() && pasteText(g.paste, g.html))
+    if ('paste' in g) return edit ? insert(g.paste) : void (!refuseAside() && (g.values ? pasteValues(g.paste) : pasteText(g.paste, g.html)))
     if ('copy' in g) return oneRange() && !(g.copy && refuseAside()) ? takeCopy(g.copy, g.later) : g.later.drop()
     if ('pick' in g) return pressedCell(g.pick)
     if ('back' in g) return takeBack(g.back)
@@ -5561,14 +5564,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** the number or truth value of a copied cell */
+  const valueIn = (cell: NonNullable<ClipCell>) =>
+    cell[0] === T_NUM ? Number(cell[1]) : cell[0] === T_BOOL ? !!Number(cell[1]) : cell[0] === T_DATE && isDateFormat(meta.formats[cell[2]] ?? '') ? (isoToSerial(String(cell[1]), !!meta.date1904) ?? undefined) : undefined
+
   /** the formats of the cells `tsv` wrote, from the rows at hand */
   const shownLook = (cut: boolean) => {
     const rows: number[] = []
     for (let r = rect.r0; r <= Math.max(rect.r0, Math.min(rect.r1, s.rows - 1)); r++) if (cut || !filtered(r)) rows.push(r)
     return copiedLook(rows, rect.c0, (i, j) => {
       const cell = store.row(sheet, rows[i])?.find((x) => x[0] === rect.c0 + j)
-      // (a number as far as it is shown)
-      const value = cell?.[3] === 1 ? numberShown(cell[1], dateOf(meta.local?.[cell[2]], store.signs) ?? meta.formats[cell[2]], store.signs, !!meta.date1904) : cell?.[3] === 2 && /^(?:TRUE|FALSE)$/.test(cell[1]) ? cell[1] === 'TRUE' : undefined
+      // (the number itself, with the digits its format leaves out: its text goes along as it is shown)
+      const n = cell?.[3] === 1 ? (cell[8] ?? Number(cell[1])) : NaN
+      const value = cell?.[3] === 2 && /^(?:TRUE|FALSE)$/.test(cell[1]) ? cell[1] === 'TRUE' : Number.isNaN(n) ? undefined : n
       return cell && { style: cell[2], text: cell[3] === 0, value }
     })
   }
@@ -5658,7 +5666,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         // (what a browser leaves of HTML written this way is not counted on: without the id, the text tells the copy)
         if (later && store.clip === clip) void later.write(data.text, copiedLook(data.rows ?? data.cells.map((_, i) => g.r0 + i), g.c0, (i, j) => {
           const cell = data.cells[i]?.[j]
-          return cell ? { style: cell[2], text: cell[0] === 2, value: cell[0] === T_NUM ? Number(cell[1]) : cell[0] === T_BOOL ? !!Number(cell[1]) : undefined } : undefined
+          return cell ? { style: cell[2], text: cell[0] === T_STR, value: valueIn(cell) } : undefined
         }), store.signs).then(() => (clip.marked = false), failed)
         else later?.drop()
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
@@ -5690,6 +5698,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    valuesKey.current = cmd(e) && e.shiftKey && keyOf(e) === 'v'
     // (an edit F2 asked for and the worker has not answered yet is let go, whatever else Escape closes)
     if (e.key === 'Escape') opening.current = null
     if (edit) return
@@ -6884,6 +6893,26 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const dest = { r0: at.r, c0: at.c, r1: goes[goes.length - 1], c1 }
     lastRun.current = runWide(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed), dest, sid, PASTED_ROWS)
   }
+  /**
+   * Paste without formats (Ctrl+Shift+V: the browser gives the text alone). The text of the copy made here stands for its
+   * cells: their values go in with every digit, not as far as they are shown; a date is one that shows as a date.
+   */
+  const pasteValues = (raw: string, clip = store.clip && sameText(store.clip, raw) ? store.clip : null, meant: Selection = sel): void => {
+    if (clip && !clip.data) return defer(clip.ready, () => pasteValues(raw, clip.data ? clip : null, meant))
+    const lines = clip ? parseTsv(raw) : []
+    if (!clip || meant.rest || lines.reduce((n, l) => n + l.length, 0) > 100_000) return pasteText(raw, '', null, 0, meant)
+    const table = lines.map((line, i) =>
+      line.map((text, j): PastedSheetCell => {
+        const cell = clip.data!.cells[i]?.[j]
+        const v = cell && (cell[0] === T_STR ? String(cell[1]) : valueIn(cell))
+        const fmt = cell ? meta.formats[cell[2]] : undefined
+        if (v === undefined || v === null) return { text }
+        return typeof v === 'number' && fmt && isDateFormat(fmt) ? { text, v: serialFrom1900(v, fmt, !!meta.date1904), numFmt: fmt } : { text, v, sure: true }
+      }),
+    )
+    const rect = selectedCells(toSheetEnd(meant, s.rows, s.cols), s.merges)
+    pasteTable(table, rect, isOneCell(rect, s.merges), meant)
+  }
   /** `pasteText` of a table: one into a selection that holds a whole number of it fills it, as a copy of the sheet's does */
   const pasteTable = (table: (PastedSheetCell | null)[][], rect: Range, oneCell: boolean, meant: Selection) => {
     const h = table.length
@@ -7698,7 +7727,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const cells = text || (html ? htmlToTsv(html) : '')
           // (a picture or files, a picture copied in a browser with its <img>: an empty text would empty the selected cells)
           if (!cells && (!html || e.clipboardData.types.includes('Files'))) return
-          if (gathering()) gather({ paste: cells, html })
+          const values = valuesKey.current && !html
+          valuesKey.current = false
+          if (gathering()) gather({ paste: cells, html, ...(values ? { values } : {}) })
+          else if (values) pasteValues(cells)
           else pasteText(cells, html)
         }}
       >
