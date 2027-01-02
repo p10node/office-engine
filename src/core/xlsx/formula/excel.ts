@@ -10,7 +10,7 @@ import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
 import { colIndex, isR1C1, quotePrefix, THIS_BOOK } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
-import { EXCEL_CHARS } from '../types'
+import { EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST } from '../types'
 
 /** functions whose arguments come in pairs: an odd count (1) or an even one (0) */
 const PAIRS: Record<string, number> = { COUNTIFS: 0, IFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1, SORTBY: 1 }
@@ -654,8 +654,7 @@ export function formulaForFile(f: string, book: Book = {}, table?: string): { f:
 /** the argument LibreOffice leaves out and Excel needs, as LibreOffice writes it into a workbook of its own */
 const LEFT_OUT: Record<string, string> = { ROUND: ',0', ROUNDUP: ',0', ROUNDDOWN: ',0', IF: ',TRUE()' }
 
-/** a formula of another program (ODS) with the arguments it leaves out given, and what Excel does not have marked */
-export function foreignFormula(f: string): string {
+function withArguments(f: string): string {
   const r = f.includes('(') ? read(f) : undefined
   const edits = new Map<Token, string>()
   r?.toks.forEach((t, i) => {
@@ -664,6 +663,74 @@ export function foreignFormula(f: string): string {
     edits.set(end, LEFT_OUT[t.v] + ')')
   })
   return xludf(edits.size ? splice(f, edits) : f)
+}
+
+/**
+ * The commas between cells taken before the signs around them, as Excel does and our parser does not: `(A2,A2+1)`, which
+ * Excel opens, becomes `((A2,A2)+1)`, and what is next to a comma can be judged. Undefined when a sign is next to one.
+ */
+function commasFirst(f: string): string | undefined {
+  const r = read(f)
+  if (!r) return f
+  const { toks, close } = r
+  const puts: [at: number, sign: '(' | ')'][] = []
+  for (let i = 0; i < toks.length; i++) {
+    const open = toks[i]
+    const before = toks[i - 1]
+    if (open.t !== 'punc' || open.v !== '(' || close[i] < 0 || before?.t === 'func' || (before?.t === 'punc' && before.v === ')')) continue
+    let from = i + 1
+    let commas = false
+    for (let j = from; j <= close[i]; j++) {
+      const t = toks[j]
+      if (t.t === 'punc' && t.v === ',') commas = true
+      if (j < close[i] && t.t !== 'op') {
+        if (close[j] > j) j = close[j]
+        continue
+      }
+      // (a part between two signs)
+      if (commas) {
+        const [first, last] = [toks[from], toks[j - 1]]
+        if ([first, last].some((x) => x.t === 'punc' && x.v === ',')) return undefined
+        puts.push([first.s, '('], [last.e, ')'])
+      }
+      from = j + 1
+      commas = false
+    }
+  }
+  let out = ''
+  let pos = 0
+  for (const [at, sign] of puts.sort((x, y) => x[0] - y[0])) {
+    out += f.slice(pos, at) + sign
+    pos = at
+  }
+  return out + f.slice(pos)
+}
+
+/** whether a call has more arguments, or is deeper in others, than Excel takes in a file (one level more than in typing) */
+function overLimits(f: string): boolean {
+  // (that many calls take twice as many characters, and the arguments too)
+  const r = f.length > 2 * EXCEL_NEST ? read(f) : undefined
+  const open: number[] = []
+  return !!r?.toks.some((t, i) => {
+    if (t.t !== 'func') return false
+    while (open.length && open[open.length - 1] < i) open.pop()
+    return open.push(r.close[i + 1]) > EXCEL_NEST + 1 || (argsOf(r.toks, r.close, i)?.length ?? 0) > EXCEL_ARGS
+  })
+}
+
+/**
+ * A formula of another program (ODS) as a file of Excel holds it: with the arguments it leaves out given, and what Excel
+ * does not have marked. Undefined when it is still none of Excel (`(A2,3)`, a constant among cells; 256
+ * arguments): in a file it makes Excel repair all of it.
+ */
+export function foreignFormula(f: string): string | undefined {
+  // (a function that is an argument, `BYROW(B2:C4,_xleta.SUM)`, keeps its mark: a sheet holds it without, a file does not)
+  const marks = new Set(Array.from(f.matchAll(/\b_xleta\.([\w.]+)/gi), (m) => m[1].toLowerCase()))
+  const out = withArguments(withFunctionPrefixes(f, undefined, marks))
+  // (in brackets: a name may stand for cells joined by commas without any)
+  const joined = commasFirst(`(${out})`)
+  const fault = joined === undefined ? { kind: 'grammar' as const } : excelFault(joined)
+  return (fault && !OF_ARGS.has(fault.kind)) || overLimits(out) ? undefined : out
 }
 
 /**

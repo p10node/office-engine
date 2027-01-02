@@ -1244,28 +1244,59 @@ function otherDate(s: string): number | undefined {
     else [d, y] = [Number(one), year(two)]
   }
   if (mo < 0 || mo > 11 || d < 1 || d > 31) return undefined
-  return Date.UTC(y, mo, d, h, mi, sec, ms) - off * 60e3
+  return utc(y, mo, d, h, mi, sec, ms) - off * 60e3
 }
+
+/** `Date.UTC`, which takes the years 0 to 99 for those of 1900, with the year as it is given */
+const utc = (y: number, mo: number, d: number, ...time: number[]): number => new Date(0).setUTCFullYear(y, mo, d) + Date.UTC(1970, 0, 1, ...time)
 
 /** the year two or four digits stand for: 49 is 2049, 50 is 1950 */
 const year = (s: string | undefined): number => (s === undefined ? 2001 : s.length > 2 ? Number(s) : Number(s) + (Number(s) < 50 ? 2000 : 1900))
 
-/** a date in `fmt` (dayjs-style tokens), UTC */
+const MONTH_NAME = `(${MONTHS.map((m) => `${m.slice(0, 3)}(?:${m.slice(3)})?`).join('|')}|sept)`
+const DAY_NAME = '((?:sun|mon|tue(?:s)?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?)(?:day)?)'
+/** the tokens a form of a date may have: each is there once at most in a real one, and a pattern of hundreds takes for ever */
+const MAX_TOKENS = 12
+/** what a token of `dateFormat` stands for in a date; one that is not here is a letter like any other */
+const TOKENS: Record<string, string> = dict({
+  ...{ YYYY: '(\\d{4})', YY: '(\\d{2})', Q: '([1-4])', MMMM: MONTH_NAME, MMM: MONTH_NAME, MM: '(\\d{2})', M: '(\\d{1,2})' },
+  ...{ DDDD: '(\\d{3})', DDD: '(\\d{1,3})', DD: '(\\d{2})', Do: '(\\d{1,2})(?:st|nd|rd|th)', D: '(\\d{1,2})', dddd: DAY_NAME, ddd: DAY_NAME },
+  ...{ HH: '(\\d{2})', H: '(\\d{1,2})', hh: '(\\d{1,2})', h: '(\\d{1,2})', A: '([ap]m)', a: '([ap]m)', mm: '(\\d{2})', m: '(\\d{1,2})' },
+  ...{ ss: '(\\d{2})', s: '(\\d{1,2})', SSS: '(\\d{3})', SS: '(\\d{2})', S: '(\\d)' },
+})
+
+/** a date in `fmt` (the tokens of mermaid's `dateFormat` but the offset `Z`, which `otherDate` reads; what stands in `[ ]` is no token), UTC */
 export function parseDate(s: string, fmt: string): number | undefined {
   s = s.trim()
   if (/^x$/i.test(fmt)) return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) * (fmt === 'X' ? 1000 : 1) : undefined
   const order: string[] = []
-  const re = fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss|SSS|[.*+?^${}()|[\]\\]/g, (t) => {
-    if (/^[.*+?^${}()|[\]\\]$/.test(t)) return '\\' + t
+  const re = fmt.replace(/\[([^\]]*)\]|YYYY|YY|Q|M{1,4}|Do|D{1,4}|d{3,4}|HH?|hh?|A|a|mm?|ss?|S{1,3}|[.*+?^${}()|[\]\\]/g, (t, literal?: string) => {
+    if (literal !== undefined) return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (!TOKENS[t]) return '\\' + t
     order.push(t)
-    return t === 'YYYY' ? '(\\d{4})' : t === 'SSS' ? '(\\d{3})' : t.length === 1 ? '(\\d{1,2})' : '(\\d{2})'
+    return TOKENS[t]
   })
-  const m = new RegExp(`^${re}$`).exec(s)
+  const m = order.length > MAX_TOKENS ? null : new RegExp(`^${re}$`, 'i').exec(s)
   if (!m) return otherDate(s)
+  // (the value of each token by its first letter: a day of the year is one of January that goes on)
   const v: Record<string, number> = {}
-  order.forEach((t, k) => (v[t[0]] = Number(m[k + 1])))
-  const year = v.Y !== undefined ? (order.includes('YY') ? 2000 + v.Y : v.Y) : 1970
-  return Date.UTC(year, (v.M ?? 1) - 1, v.D ?? 1, v.H ?? 0, v.m ?? 0, v.s ?? 0, v.S ?? 0)
+  let pm: boolean | undefined
+  order.forEach((t, k) => {
+    const w = m[k + 1].toLowerCase()
+    if (/^a$/i.test(t)) pm = w === 'pm'
+    else if (/^MMM/.test(t)) v.M = monthOf(w) + 1
+    else if (t[0] === 'S') v.S = Number(w.padEnd(3, '0'))
+    else v[t[0]] = Number(w)
+  })
+  if (pm !== undefined && (v.h < 1 || v.h > 12)) return otherDate(s)
+  // (without AM or PM an hour is the one written, also by `hh`; with it also one by `HH` is of the half of the day it says)
+  let hour = v.h ?? v.H ?? 0
+  if (pm && hour < 12) hour += 12
+  else if (pm === false && hour === 12) hour = 0
+  // (a month by its name without a year is in 2001, in the chart's form as in another)
+  const year = v.Y !== undefined ? (order.includes('YY') ? 2000 + v.Y : v.Y) : order.some((t) => /^MMM/.test(t)) ? 2001 : 1970
+  const month = v.M !== undefined ? v.M - 1 : v.Q !== undefined ? 3 * v.Q - 3 : 0
+  return utc(year, month, v.D ?? 1, hour, v.m ?? 0, v.s ?? 0, v.S ?? 0)
 }
 
 /** the days of the week as `excludes` names them, from Sunday (as `getUTCDay` counts) */
@@ -1394,10 +1425,16 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
     let id = parts.length >= 3 ? parts.shift() : undefined
     let [start, end]: (string | undefined)[] = parts.length >= 2 ? parts : [undefined, parts[0]]
     // "id, duration": an id is a word that is not a duration, a date or a dependency
-    if (start && parts.length === 2 && !/^(?:after\s|\d)/.test(start) && parseDate(start, fmt) === undefined) [id, start] = [start, undefined]
+    if (start && id === undefined && !/^\d|\s/.test(start) && parseDate(start, fmt) === undefined) [id, start] = [start, undefined]
     const until = ids(end, 'until')
     const dur = end === undefined ? null : /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(end)
-    return { task, line, vert, id, end, dur, day: end === undefined || dur || until.length ? undefined : parseDate(end, fmt), date: start === undefined ? undefined : parseDate(start, fmt), after: ids(start, 'after'), until }
+    const day = end === undefined || dur || until.length ? undefined : parseDate(end, fmt)
+    const date = start === undefined ? undefined : parseDate(start, fmt)
+    const after = ids(start, 'after')
+    // (where one of them says nothing, the task stands without it)
+    if (start && date === undefined && !after.length) left.add(line, start)
+    if (end && !dur && !until.length && day === undefined) left.add(line, end)
+    return { task, line, vert, id, end, dur, day, date, after, until }
   })
   // The day of a task that says none and has none before it. In mermaid it is today; the picture is part of a document,
   // which is to be the same tomorrow and in every copy, so it is the first day the chart names. One that names no date

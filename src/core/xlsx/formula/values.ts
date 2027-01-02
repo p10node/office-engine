@@ -91,6 +91,9 @@ export function readNumber(s: string): number {
   return Number(s.replace(/^[^eE]+/, (m) => m.replace(/\d/g, kept)))
 }
 
+/** `x` percent as Excel reads it from text and from typing: 7.2% is 0.072, where 7.2/100 is 0.07200000000000001 */
+export const hundredth = (x: number): number => Number((x / 100).toPrecision(15))
+
 /**
  * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
  * `ofThisYear` false: not a day without its year (`2-Jan`).
@@ -119,7 +122,8 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
     const n = readNumber(digits.replace(/,/g, ''))
-    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
+    const value = percent ? hundredth(n) : n
+    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -value : value
   }
   return parseDateText(t, ofThisYear)
 }
@@ -324,7 +328,46 @@ export function compare(a: Value, b: Value): number {
   return (a ? 1 : 0) - (b ? 1 : 0)
 }
 
-/** Lookup equality: same type, text case-insensitive. */
+/** a whole number of at most 16 digits: two that differ are two card or account numbers, not the rest of a calculation */
+const wholeTo16 = (x: number) => Number.isInteger(x) && Math.abs(x) < 1e16
+
+/**
+ * Two numbers as a rule or a filter of a sheet compares them: as a formula does, so that 0.7+0.1 is at least 0.8 for an
+ * icon as it is for `=A2>=0.8`. (Excel's icons, color scales, bars and top 10 go by the last binary digit: of cells that
+ * all show 0.8, one is yellow there and the others green.) But two whole numbers that differ stay two, which `=` does not
+ * say of all with 16 digits: 1234567890123456 and the next one, 9876543210987654 and ...656.
+ */
+export function compareNumbers(a: number, b: number): number {
+  if (a === b) return 0
+  if (!(wholeTo16(a) && wholeTo16(b)) && numEq(a, b)) return 0
+  return a < b ? -1 : 1
+}
+
+/** whether `sorted` (ascending) has another number than `x` that counts as equal to it (`compareNumbers`) */
+export function hasLike(sorted: Float64Array, x: number): boolean {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (sorted[mid] < x) lo = mid + 1
+    else hi = mid
+  }
+  let next = lo
+  while (next < sorted.length && sorted[next] === x) next++
+  return (lo > 0 && compareNumbers(sorted[lo - 1], x) === 0) || (next < sorted.length && compareNumbers(sorted[next], x) === 0)
+}
+
+/**
+ * `compare` as the lookups of Excel have it: two numbers are equal to them only when they are the same one to the last
+ * binary digit. `=0.1+0.2=0.3` is TRUE, and COUNTIF finds it, but `MATCH(0.1+0.2,{0.3},0)` is #N/A, and the next step of a
+ * scale begins at 0.3, not a hair before it.
+ */
+export const compareExact = (a: Value, b: Value): number => (typeof a === 'number' && typeof b === 'number' ? (a < b ? -1 : a > b ? 1 : 0) : compare(a, b))
+
+/** Lookup equality (`compareExact`): same type, text case-insensitive. */
+export const sameValue = (a: Value, b: Value): boolean => (typeof a === 'number' && typeof b === 'number' ? a === b : valueEq(a, b))
+
+/** Equality of two values of the same type: numbers as `=` has them, text case-insensitive. */
 export function valueEq(a: Value, b: Value): boolean {
   if (a === null || b === null) return a === b
   if (a instanceof FormulaError || b instanceof FormulaError) return false

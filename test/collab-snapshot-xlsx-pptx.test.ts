@@ -379,6 +379,29 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(await shown({ client: old } as Copy)).toEqual(typed.map(() => undefined))
   })
 
+  test('holds the rules on whole columns and rows that the file writes without their corners', async () => {
+    const hub = new CollabHub()
+    const tail =
+      '<conditionalFormatting sqref="B:B"><cfRule type="cellIs" priority="1" operator="lessThan"><formula>5</formula></cfRule></conditionalFormatting>' +
+      '<dataValidations count="2"><dataValidation type="list" sqref="C:C"><formula1>"S,M"</formula1></dataValidation><dataValidation type="whole" sqref="2:3 A9"><formula1>1</formula1></dataValidation></dataValidations>'
+    const file = await book({ sheets: [{ name: 'S', rows: rows([[1, 2, 'S'], [3, 4, 'M']]), tail }] })
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    await a.client.call('xlsx.sheetOp', 0, { op: 'insertCols', at: 1, n: 1 })
+    await b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 2 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    const kinds = (x: Copy) => Promise.all([[0, 3], [900, 3], [3, 8], [0, 2]].map(async ([r, c]) => (await x.client.call('xlsx.cell', 0, r, c))?.validation?.type))
+    for (const x of [a, j]) expect(await kinds(x)).toEqual(['list', 'list', 'whole', undefined])
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    // (a list back in its place is saved as the file wrote it, `C:C`, by those who opened that file)
+    expect(new Set(await Promise.all([a, b, j].map((c) => c.client.direct('collab.digest')))).size).toBe(1)
+    for (const x of [a, j]) expect(await kinds(x)).toEqual([undefined, undefined, 'whole', 'list'])
+  })
+
   test('holds the sheet a chart sheet of an .xls file opens as, with what was typed in it (#1547)', async () => {
     const hub = new CollabHub()
     const file = new Blob([xlsFile({ sheets: [{ name: 'Data', records: [number(0, 0, 7)] }, { name: 'Plot', type: 2, records: [rec(0x1002, new Array(16).fill(0))] }] })])
@@ -495,6 +518,36 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const xml = Buffer.from(await (await ZipArchive.open(new BlobSource(await j.client.call('save')))).bytes('xl/worksheets/sheet1.xml')).toString()
     expect(xml).toContain('<filterColumn colId="3"><customFilters><customFilter operator="greaterThan" val="0"/></customFilters></filterColumn>')
     expect(xml).not.toContain('<filters')
+  })
+
+  test('hides the rows a comparison of the file hides of computed numbers, as the others do', async () => {
+    const hub = new CollabHub()
+    const list: Parameters<typeof rows>[0] = [['Share', 'Kind'], [0.8, 1], [{ f: '0.7+0.1' }, 2], [{ f: '0.9-0.1' }, 2], [0.7, 2], [0.9, 2]]
+    let xml = rows(list)
+    for (const r of [3, 4, 5, 6]) xml = xml.replace(`<row r="${r}"`, `<row r="${r}" hidden="1"`)
+    const filter = '<autoFilter ref="A1:B6"><filterColumn colId="0"><customFilters><customFilter operator="greaterThanOrEqual" val="0.8"/></customFilters></filterColumn><filterColumn colId="1"><filters><filter val="1"/></filters></filterColumn></autoFilter>'
+    const file = await book({ sheets: [{ name: 'S', rows: xml, tail: filter }] })
+    const [a, b] = [await join('xlsx', hub, 'Ann', file), await join('xlsx', hub, 'Bob', file)]
+    const hidden = async (c: Copy) => [...(await parts(c))['xl/worksheets/sheet1.xml'].matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => +m[1])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: null })
+    await settle([a, b])
+    expect([await hidden(a), await hidden(b)]).toEqual([[5], [5]])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    await j.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['2'] })
+    await settle([a, b, j])
+    expect(await hidden(a)).toEqual([2, 5])
+    await same([a, b, j])
+    await j.client.call('xlsx.undo')
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    expect(await hidden(j)).toEqual([3, 4, 5, 6])
+    await same([a, b, j])
+    await a.client.call('xlsx.redo')
+    await settle([a, b, j])
+    expect(await hidden(j)).toEqual([5])
+    await same([a, b, j])
   })
 
   test('writes the drawing of a sheet\'s notes as the others do after the sheets changed places', async () => {

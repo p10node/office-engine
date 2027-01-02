@@ -25,7 +25,8 @@ import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
 import { APART, TCPR_ORDER, textFor, vMergeOf, withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
-import { noGrid } from './table-fit'
+import { columnsIn, sidesOf } from './sections'
+import { apart, columnWidths, noGrid, saidAs } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, goneWith, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { farFields, partFieldList, partLines, type FarField, type PartLine } from './hf-fields'
@@ -37,7 +38,7 @@ import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
@@ -215,6 +216,7 @@ function itemParas(doc: DocxDocument, item: number): ParaLoc[] {
 
 /** body items `items` of the file read otherwise from now on (see `settleChanges`): what was worked out from them is not kept */
 export function forgetItems(doc: DocxDocument, items: Iterable<number>): void {
+  sectItems.delete(doc.items)
   for (const i of items) {
     itemCache.get(doc)?.delete(i)
     cellCache.get(doc)?.delete(i)
@@ -472,6 +474,9 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     toggle('strike', set.strike)
     if (set.strike) put('dstrike', undefined)
   }
+  if (set.caps !== undefined) toggle('caps', set.caps)
+  if (set.smallCaps !== undefined) toggle('smallCaps', set.smallCaps)
+  if (set.spacing !== undefined) put('spacing', set.spacing === null ? undefined : el(W + 'spacing', { [val]: String(Math.round(set.spacing * 20)) }))
   if (set.u !== undefined) put('u', set.u === null ? undefined : el(W + 'u', { [val]: set.u && set.u !== 'none' ? set.u : 'none' }))
   const color = set.color === 'auto' ? 'auto' : officeHex(set.color)
   if ('color' in set) put('color', color ? el(W + 'color', { [val]: color }) : undefined)
@@ -629,11 +634,11 @@ function canonDef(kind: Exclude<CanonStyle, 'normal'>, W: string): { id: string;
 }
 
 /** Id of a built-in paragraph style (Title, Heading 1…), added to styles.xml when the document lacks it. */
-export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[]; marks: Record<string, string> }> {
+export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string } & ReturnType<DocxDocument['styles']['told']>> {
   // the kind may come from a collaborator: one of the built-in styles, not any key of the table below
   if (!CANON_KINDS.includes(kind)) throw new Error('Unknown style')
   const have = doc.styles.canonical()[kind]
-  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  if (have || kind === 'normal') return { id: have ?? '', ...doc.styles.told() }
   const rel = relOfType(doc.rels, 'styles')
   const path = rel?.target ?? 'word/styles.xml'
   const xml = doc.pkg.has(path)
@@ -660,7 +665,7 @@ export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<
   }
   doc.styles.add(parseStyle(styleXml, W))
   doc.markEdited()
-  return { id, styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  return { id, ...doc.styles.told() }
 }
 
 // ---------------------------------------------------------------- style look ("update style to match")
@@ -759,7 +764,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const nodes = rel && x && doc.pkg.has(rel.target) ? parseRaw(await doc.pkg.text(rel.target)) : []
   const root = rootEl(nodes)
   const node = kidsOf(root, 'style').find((n) => getAttr(n, 'styleId', true) === id)
-  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo: {}, missing: true }
+  if (!rel || !x || !root || !node) return { ...styles.told(), changed: [], undo: {}, missing: true }
   const W = prefixOf(root.q)
   // the definition the file came with: a property going back to the value it had there gets its elements back as
   // they were (theme fonts and colours stay tied to the theme)
@@ -791,7 +796,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
       if (keep && lookValue(k, first) === want) back.push(k)
     }
   }
-  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo }
+  if (!Object.keys(undo).length) return { ...styles.told(), changed: [], undo }
   applyRunSet(rPr, set, W)
   const origRPr = kidOf(orig.raw, 'rPr')
   for (const k of back) for (const l of RUN_ELS[k]) setOrdered(rPr, kidOf(origRPr, l) && clone(kidOf(origRPr, l)!), l, RPR_ORDER)
@@ -800,7 +805,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   doc.pkg.setPart(rel.target, serialize(nodes))
   styles.add(parseStyle(serialize(node), W))
   doc.markEdited()
-  return { styles: styles.quickStyles(), marks: styles.marks(), changed: styles.family(id), undo, headers: await doc.headers() }
+  return { ...styles.told(), changed: styles.family(id), undo, headers: await doc.headers() }
 }
 
 /** Finds (or creates in numbering.xml) a list definition of the given kind. */
@@ -1819,16 +1824,57 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   rPr.self = false
 }
 
+/** what of a paragraph's properties a tracked change of them is about: not its mark, nor the section it ends (which may stand in an mc:AlternateContent) */
+const isLook = (c: RChild) => isNode(c) && !/^(rPr|sectPr|AlternateContent|pPrChange)$/.test(local(c.q))
+/** the rest, which stands after it, without such a change */
+const besideLook = (pPr: RNode) => pPr.c.filter((c) => !isLook(c) && !(isNode(c) && local(c.q) === 'pPrChange'))
+
+/** the properties of paragraph `pid` of the file with `pd` */
+async function propsOf(doc: DocxDocument, pid: number, pd: ParaDirty | undefined, W: string): Promise<RNode> {
+  const pPr = clone(kidOf(origPara(doc, pid), 'pPr') ?? el(W + 'pPr'))
+  if (!pd) return pPr
+  if (pd.old || pd.was === null) {
+    // (that change was decided for this paragraph: what is decided in the file since says nothing of it)
+    const read = doc.changedPPr.get(pid) ?? pPr
+    const look = (pd.old && kidOf(kidOf(read, 'pPrChange'), 'pPr')) || read
+    pPr.c = [...look.c.filter(isLook).map(clone), ...besideLook(pPr)]
+  }
+  await applyParaDirty(doc, pPr, pd, W)
+  return pPr
+}
+
+/**
+ * The properties `pPr` as those of the paragraph `like` of the file with `pd`, as a tracked change that keeps what they
+ * were (`pd.was`). The mark's own look and a section break are no part of it, as in Word. `at`: the paragraph they are of
+ */
+async function writeLook(doc: DocxDocument, pPr: RNode, like: number, pd: ParaDirty, ids: TrackIds, W: string, at: RNode | undefined) {
+  const scope = (p: RNode | undefined) => (p ? inside(scopeOf(doc, p), p.a) : bodyScope(doc))
+  const src = origPara(doc, like)
+  const now = await propsOf(doc, like, pd, W)
+  // (changed before already, in the file: it is that look a reject gives back)
+  const first = kidOf(kidOf(pPr, 'pPrChange'), 'pPr')
+  const old = el(W + 'pPr', {}, (first ?? pPr).c.filter(isLook))
+  const own = besideLook(pPr)
+  const { author, date, utc } = pd.was!
+  const change = changeEl(W, 'pPrChange', { k: 'ins', author, date, utc }, ids)
+  change.c = [old]
+  change.self = false
+  pPr.c = [...now.c.filter(isLook).map((c) => (isNode(c) ? moved(c, scope(src), scope(at)) : c)), ...own, change]
+}
+
 /**
  * A paragraph as XML that stands where the one it is made from (`spec.from`) does in the file: what comes from another
  * one has the namespaces it uses that are not declared there (see `moved`).
  */
 export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<Written> {
+  const was = spec.pd?.was
+  // (one that looks as the paragraph a tracked change joins it to is its own still in all but that)
+  const like = spec.from
+  if (was) spec = { ...spec, from: was.from }
   const tpl = origPara(doc, spec.from)
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
-  const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
-  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
+  const pPr = await propsOf(doc, spec.from, was ? was.pd : spec.pd, W)
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)
@@ -1838,6 +1884,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if ((CHANGES.has(l) || /^(rPr|pPr|sectPr)Change$/.test(l)) && ID_ATTR.test(c.a)) putChangeId(c, changeId(undefined, ids), W)
       return false
     }, DOCX_UNDERSTOOD)
+  if (was) await writeLook(doc, pPr, like, spec.pd!, ids, W, tpl)
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
   // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
@@ -2042,8 +2089,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     let nodes = run && p && aroundRuns(p).get(run)
     if (p) nameControls(at![0], p)
     // text a join took out of a content control keeps the control, around itself
-    if (nodes && stands && stands[0] !== spec.from && stands[0] !== spec.pid) {
-      const left = controlsLeft(doc, at![0], spec.from)
+    // (the paragraph stands where it did, whichever one of the file its look is from)
+    const home = doc.origLoc.has(spec.pid) ? spec.pid : spec.from
+    if (nodes && stands && stands[0] !== home && stands[0] !== spec.pid) {
+      const left = controlsLeft(doc, at![0], home)
       if (left.length) nodes = [...left, ...nodes]
     }
     const out: Piece = {
@@ -3874,6 +3923,35 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
 }
 
 /**
+ * Says in the properties `pr` of a cell that it is `now` twips wide, in a table of `all`, where it says another width: as
+ * a share of the table where it said one. Returns false for a cell that says none, or
+ * about this one in points.
+ */
+function ownWidth(pr: RNode, W: string, now: number, all: number): boolean {
+  const old = kidOf(pr, 'tcW')
+  const said = old ? saidAs(getAttr(old, W + 'w'), getAttr(old, W + 'type')) : {}
+  if (!said.pct && (!said.pt || Math.abs(said.pt * 20 - now) <= Math.max(30, 0.03 * now))) return false
+  if (said.pct && Math.abs(said.pct - now / all) <= 0.0005) return true
+  setOrdered(pr, el(W + 'tcW', { [W + 'w']: said.pct ? String(Math.round((now / all) * 5000)) : String(now), [W + 'type']: said.pct ? 'pct' : 'dxa' }), 'tcW', TCPR_ORDER)
+  return true
+}
+
+/** the body items that hold a section's properties, by the items (see `forgetItems`) */
+const sectItems = new WeakMap<string[], number[]>()
+
+/** how wide the text is (pt) in the section that body item `item` is in: of the first column, where there are several */
+function widthAt(doc: DocxDocument, item: number): number {
+  let at = sectItems.get(doc.items)
+  if (!at) sectItems.set(doc.items, (at = doc.items.flatMap((x, i) => (/<(?:\w+:)?sectPr[\s>/]/.test(x) ? [i] : []))))
+  const find = (el: XEl | undefined): XEl | undefined => el && (el.n === 'sectPr' ? el : el.n === 'tbl' ? undefined : el.c.map(find).find(Boolean))
+  for (const i of at) {
+    const sect = i < item ? undefined : find(parseXml(`<x>${doc.items[i]}</x>`, undefined, DOCX_UNDERSTOOD))
+    if (sect) return columnsIn({ ...sidesOf(pageSetup(sect, doc.margins)), ...doc.pageSet })[0].w
+  }
+  return columnsIn({ ...sidesOf(doc.page), ...doc.pageSet })[0].w
+}
+
+/**
  * Writes a table the editor changed as a whole, from its model, keeping the source of every row and cell that is still
  * there (see `rewrite`): a row none of the change reached comes out as the file has it, what is new is made from what it
  * was made beside. Each paragraph of its cells has its place in it (`slot`): the XML it is written as is put there at the
@@ -3937,22 +4015,56 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const borders = style
       ? ''
       : `<${W}tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<${W}${b} ${val}="single" ${W}sz="4" ${W}space="0" ${W}color="auto"/>`).join('')}</${W}tblBorders>`
-    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
+    // (the space the editor shows at the sides of a cell, where no style says any: Word would leave none)
+    const { whole, cond } = doc.styles.table(style ? 'TableGrid' : undefined)
+    const said = { ...whole.mar, ...cond.wholeTable?.region.mar }
+    const sides = (['left', 'right'] as const).filter((b) => said[b] === undefined)
+    const space = sides.length ? `<${W}tblCellMar>${sides.map((b) => `<${W}${b} ${W}w="108" ${W}type="dxa"/>`).join('')}</${W}tblCellMar>` : ''
+    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}${space}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
     tbl.c.unshift(tblPr)
   }
   const oldGrid = kidOf(tbl, 'tblGrid')
   const oldCols = kidsOf(oldGrid, 'gridCol').map((c) => Number(getAttr(c, W + 'w')) || 0)
   const cols = spec.cols.map((w) => Math.round(w * 20))
-  if (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i]))) {
+  /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
+  const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
+  // (the widths it was shown with: the grid's, or those the table and its cells say)
+  const fit = spec.item === undefined ? undefined : doc.tableFits.get(spec.item)
+  const tblW = kidOf(tblPr, 'tblW')
+  const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
+  const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
+  const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
+  const now = widthOf(cols, 0, cols.length)
+  const sameCols = cols.length === shown.length && cols.every((w, i) => Math.abs(w - shown[i]) <= 1)
+  const sameRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && !r.made && r.cells.length === cellsOf[i].filter((tc) => !source.get(tc)?.under).length && r.cells.every((c) => c.src && !c.made))
+  // (a table shown with other widths than its grid has, and left with these, keeps the grid: it goes with what the file says)
+  const left = !!fit && sameCols && sameRows
+  // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
+  const placeholders = !left && noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
+  // (a share of a width is no whole number: a column that differs by the rounding alone is as wide as it was)
+  const hadCols = placeholders ? oldCols : fit ? shown.map((w, i) => (cols.length === shown.length && Math.abs(w - cols[i]) <= 1 ? cols[i] : Math.round(w))) : shown
+  /** whether what the file says of the widths may come to others than these, since a width, a row or a cell is another */
+  const anew = !!oldCols.length && !placeholders && !(sameCols && sameRows)
+  if (!left && (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i])))) {
     const change = kidOf(oldGrid, 'tblGridChange')
     const grid = `<${W}tblGrid>${cols.map((w) => `<${W}gridCol ${W}w="${w}"/>`).join('')}${change ? serialize(change) : ''}</${W}tblGrid>`
     if (oldGrid) tbl.c[tbl.c.indexOf(oldGrid)] = grid
     else tbl.c.splice(tbl.c.indexOf(tblPr) + 1, 0, grid)
   }
-  /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
-  const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
-  // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
-  const placeholders = noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
+  // (the table says how wide it is: that goes before the grid)
+  const says = (said.pt ?? (said.pct ?? 0) * room) * 20
+  if (tblW && oldCols.length && (Math.abs(now - widthOf(shown, 0, shown.length)) > 20 || (anew && says && apart(says / 20, now / 20)))) {
+    const share = room && now / 20 / room
+    if (said.pct && share > 0 && share <= 2) setAttr(tblW, W + 'w', /%/.test(getAttr(tblW, W + 'w') ?? '') ? `${+(share * 100).toFixed(2)}%` : String(Math.round(share * 5000)))
+    else if (said.pt || said.pct) {
+      setAttr(tblW, W + 'w', String(now))
+      setAttr(tblW, W + 'type', 'dxa')
+    }
+  }
+  // (its cells may say other widths than it is shown with, in another measure or in a row that does not count. Once one
+  // of them is written, all are)
+  const layout = kidOf(tblPr, 'tblLayout')
+  const cellsAnew = anew && ((!!layout && getAttr(layout, W + 'type') === 'fixed') || (!!fit && !sameCols))
   const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
 
   // the items of repeating sections the rows are in
@@ -4047,7 +4159,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     }
     // (a cell past the last column of the grid keeps the width it has)
     // (a new cell says its width, though what it is made like says none)
-    if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(oldCols, at.g, at.span) : undefined, widthOf(cols, g, span))
+    if (g < cols.length && !(cellsAnew && ownWidth(pr, W, widthOf(cols, g, span), now))) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(hadCols, at.g, at.span) : undefined, widthOf(cols, g, span))
     const { shd } = cell
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
@@ -4204,7 +4316,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     let g = before ? columnsBefore(getAttr(before, val, true), oldCols.length) : 0
     // (a damaged value goes: with another grid it might be one that counts)
     if (before && !g && count(getAttr(before, val, true))) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
-    const was = widthOf(oldCols, 0, g)
+    const was = cellsAnew ? undefined : widthOf(hadCols, 0, g)
     if (before && g && row.before !== undefined && row.before !== g) {
       // (columns put in or taken out among them)
       g = Math.max(0, count(row.before))
@@ -4330,7 +4442,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (!n) removeKids(trPr!, (l) => l === 'wAfter' || l === 'gridAfter')
       else {
         setAttr(after!, W + 'val', String(n))
-        if (tail && widthOf(cols, g, n) !== widthOf(oldCols, oldCols.length - had, had)) {
+        if (tail && (cellsAnew || widthOf(cols, g, n) !== widthOf(hadCols, hadCols.length - had, had))) {
           setAttr(tail, W + 'w', String(widthOf(cols, g, n)))
           setAttr(tail, W + 'type', 'dxa')
         }

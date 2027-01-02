@@ -3,7 +3,7 @@
  * average): kept in the file as read, and evaluated for the rows of which the file does not say whether they hide them.
  */
 import { serialSeconds, serialToYmd } from './formula/dates'
-import { compareText, isPattern, wildcard } from './formula/values'
+import { compareNumbers, compareText, isPattern, wildcard } from './formula/values'
 
 export type Criterion =
   /** `>= 10`, `begins with A` (wildcards), one or two of them */
@@ -44,6 +44,9 @@ export function limits(name: string, a: Attrs): Criterion | undefined {
   return val === undefined || max === undefined ? undefined : { min: val, max: max - 1e-9 }
 }
 
+/** the day a number shows as: a time that rounds to midnight is the next day's */
+const shownDay = (num: number) => (serialSeconds(num) === 0 ? Math.round(num) : num)
+
 /** a test of one cell by what it shows and the number behind it (NaN: it is none); `date1904`: the workbook's date system */
 export function criterionTest(c: Criterion, date1904: boolean): (text: string, num: number) => boolean {
   if ('custom' in c) {
@@ -57,20 +60,22 @@ export function criterionTest(c: Criterion, date1904: boolean): (text: string, n
     return (text, num) => {
       if (shown.has(text.toLowerCase())) return true
       if (!(num >= 0)) return false
-      // (a time that rounds to midnight is the next day's)
       const sec = serialSeconds(num)
-      const { y, m, d } = serialToYmd(sec === 0 ? Math.round(num) : num, date1904)
+      const { y, m, d } = serialToYmd(shownDay(num), date1904)
       const parts = [y, m, d, Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
       return lengths.some((n) => keys.has(parts.slice(0, n).join()))
     }
   }
-  if ('months' in c) return (_, num) => num >= 0 && c.months.includes(serialToYmd(num, date1904).m)
-  const { min = -Infinity, max = Infinity, open } = c
-  return (_, num) => (open ? num > min && num < max : num >= min && num <= max)
+  if ('months' in c) return (_, num) => num >= 0 && c.months.includes(serialToYmd(shownDay(num), date1904).m)
+  const { min, max, open } = c
+  const within = (d: number) => (open ? d > 0 : d >= 0)
+  return (_, num) => !Number.isNaN(num) && (min === undefined || within(compareNumbers(num, min))) && (max === undefined || within(compareNumbers(max, num)))
 }
 
 function customTest(op: string, val: string): (text: string, num: number) => boolean {
   const n = numberOf(val)
+  // (numbers as a formula compares them: 0.1+0.2 is `= 0.3`, and not `> 0.3`)
+  const same = (num: number) => n !== undefined && compareNumbers(num, n) === 0
   if (op === 'equal' || op === 'notEqual') {
     const is = op === 'equal'
     // (a blank cell: Excel writes a space for it)
@@ -78,11 +83,11 @@ function customTest(op: string, val: string): (text: string, num: number) => boo
     const re = isPattern(val) ? wildcard(val) : undefined
     const low = val.toLowerCase()
     // (a number kept as text is `equal` to the number and `notEqual` to it alike, as for COUNTIF)
-    if (!is && n !== undefined) return (text, num) => num !== n && (Number.isNaN(num) || text.toLowerCase() !== low)
-    return (text, num) => (re ? Number.isNaN(num) && re.test(text) : (n !== undefined && num === n) || text.toLowerCase() === low) === is
+    if (!is && n !== undefined) return (text, num) => !same(num) && (Number.isNaN(num) || text.toLowerCase() !== low)
+    return (text, num) => (re ? Number.isNaN(num) && re.test(text) : same(num) || text.toLowerCase() === low) === is
   }
   const holds = (d: number) => (op === 'greaterThan' ? d > 0 : op === 'greaterThanOrEqual' ? d >= 0 : op === 'lessThan' ? d < 0 : d <= 0)
-  if (n !== undefined) return (_, num) => !Number.isNaN(num) && holds(num - n)
+  if (n !== undefined) return (_, num) => !Number.isNaN(num) && holds(compareNumbers(num, n))
   // (texts by their order; a number is neither before nor after a text)
   return (text, num) => !!text && Number.isNaN(num) && holds(compareText(text, val))
 }

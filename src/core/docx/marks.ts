@@ -22,9 +22,18 @@ export const marksOn = (s: RunStyle): string => MARKS.filter((k) => has[k](s)).j
 /** those `s` says something of, on or off */
 export const marksSaid = (s: RunStyle): string => MARKS.filter((k) => s[k] !== undefined || (k === 'b' && s.bCs !== undefined) || (k === 'i' && s.iCs !== undefined)).join(' ')
 
-/** what the look `s` of a style says of the marks: those it has, and with a "-" the properties it says "off" of */
+/**
+ * What the look `s` of a style says of the marks: those it has, with a "+" the property of italics it has without the other
+ * one, and with a "-" the properties it says "off" of.
+ */
 export const marksStyled = (s: RunStyle): string =>
-  [marksOn(s), ...(['b', 'bCs', 'i', 'iCs', 'u', 'strike'] as const).filter((k) => s[k] === false || (k === 'u' && s.u === 'none')).map((k) => `-${k}`)].filter(Boolean).join(' ')
+  [marksOn(s), !s.i === !s.iCs ? '' : s.i ? '+i' : '+iCs', ...(['b', 'bCs', 'i', 'iCs', 'u', 'strike'] as const).filter((k) => s[k] === false || (k === 'u' && s.u === 'none')).map((k) => `-${k}`)].filter(Boolean).join(' ')
+
+/** whether a style that says `styled` (`marksStyled`) has its text in italics, `cs`: one marked as of a complex script */
+export function slantedBy(styled: string, cs: boolean): boolean {
+  const said = styled.split(' ')
+  return said.includes('i') && !said.includes(cs ? '+i' : '+iCs')
+}
 
 /** `d` with the marks it takes off not written as "off" but taken off the text itself, but for those the styles have (`styled`) */
 export function unsaid(d: RunSet, styled: string): RunSet {

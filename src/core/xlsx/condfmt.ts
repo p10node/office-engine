@@ -17,7 +17,7 @@ import { Area, originOf, within } from './cond-area'
 import { isPattern, Texts, textKey } from './cond-count'
 import { ICON_SETS } from './cond-icons'
 import { getDate1904, hasOrder, isoToSerial, setDate1904, setDayFirst } from './formula/dates'
-import { compare, numEq, parseNumberText } from './formula/values'
+import { compare, compareNumbers, hasLike, numEq, parseNumberText } from './formula/values'
 import { ANY_NAME, FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
 import { formatText, formatValue, type ShownSigns } from './numfmt'
 import { borderCss, fillCss } from './styles'
@@ -574,7 +574,8 @@ export function barFor(bar: Bar, v: number, lo: number, hi: number): CondBar {
     from = negative ? zero - len : zero
     to = negative ? zero : zero + len
   } else {
-    const share = hi > lo ? (clamp(v) - lo) / (hi - lo) : v > 0 ? 1 : 0
+    // (ends that count as equal are one: 0.8 and 0.7+0.1 get the same bar)
+    const share = compareNumbers(hi, lo) > 0 ? (clamp(v) - lo) / (hi - lo) : v > 0 ? 1 : 0
     to = (bar.minLength + share * (bar.maxLength - bar.minLength)) / 100
   }
   const color = negative ? bar.negative : bar.color
@@ -657,7 +658,9 @@ class Pass {
       const none = countKey('', this.wb.date1904)
       counts.set(none, (counts.get(none) ?? 0) + empty)
     }
-    return s.counts.get(countKey(v, this.wb.date1904)) ?? 0
+    const times = s.counts.get(countKey(v, this.wb.date1904)) ?? 0
+    // (two numbers next to each other are equal, also where the 15th digit of one is rounded up and that of the other down)
+    return times === 1 && typeof v === 'number' && hasLike(sorted(s), v) ? 2 : times
   }
 
   /** every cell of the rule's ranges that holds something, once for each range it is in */
@@ -721,10 +724,14 @@ class Pass {
     const { at, colors } = rule.scale!
     const points = at.map((t) => this.threshold(rule, t))
     if (points.some((p) => p === undefined)) return undefined
-    const p = points as number[]
-    if (v <= p[0]) return colors[0]
-    for (let i = 1; i < p.length; i++) if (v <= p[i]) return mix(colors[i - 1], colors[i], p[i] > p[i - 1] ? (v - p[i - 1]) / (p[i] - p[i - 1]) : 1)
-    return colors[colors.length - 1]
+    // (as in Excel: the limits from low to high, whatever order they are given in; the colors stay in theirs. Where they
+    // are all one number, the value is at the highest)
+    const p = (points as number[]).sort((a, b) => a - b)
+    if (compareNumbers(v, p[p.length - 1]) >= 0) return colors[colors.length - 1]
+    if (compareNumbers(v, p[0]) <= 0) return colors[0]
+    let i = 1
+    while (v > p[i]) i++
+    return mix(colors[i - 1], colors[i], (v - p[i - 1]) / (p[i] - p[i - 1]))
   }
 
   /** the icon of `v`, null for "No Cell Icon"; undefined where the thresholds give no number */
@@ -735,7 +742,8 @@ class Pass {
     for (let i = 1; i < at.length; i++) {
       const t = this.threshold(rule, at[i])
       if (t === undefined) return undefined
-      if (at[i].gte ? v >= t : v > t) level = i
+      const d = compareNumbers(v, t)
+      if (at[i].gte ? d >= 0 : d > 0) level = i
     }
     const icon = icons[level]
     return icon ? { ...icon, level: level + 1, of: icons.length } : null
@@ -747,7 +755,8 @@ class Pass {
       const s = this.stats(rule)
       const { n, percent, bottom } = rule.rank
       const take = Math.min(s.nums.length, percent ? Math.max(1, Math.floor((s.nums.length * n) / 100)) : Math.floor(n))
-      return bottom ? v <= sorted(s)[take - 1] : v >= sorted(s)[s.nums.length - take]
+      // (a value equal to the last one taken is taken too)
+      return bottom ? compareNumbers(v, sorted(s)[take - 1]) <= 0 : compareNumbers(v, sorted(s)[s.nums.length - take]) >= 0
     }
     if (rule.average) {
       if (typeof v !== 'number') return false
