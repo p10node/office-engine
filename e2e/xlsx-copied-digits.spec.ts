@@ -27,7 +27,7 @@ const paste = (v: Viewer, clip: { html: string; text: string }, values = false) 
   v.page.evaluate(
     ([html, text, values]) => {
       const el = document.activeElement!
-      if (values) for (const mod of ['ctrlKey', 'metaKey']) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', shiftKey: true, [mod]: /Mac/.test(navigator.platform) === (mod === 'metaKey'), bubbles: true, cancelable: true }))
+      if (values) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', shiftKey: true, [/Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, bubbles: true, cancelable: true }))
       const dt = new DataTransfer()
       if (html && !values) dt.setData('text/html', html as string)
       dt.setData('text/plain', text as string)
@@ -167,7 +167,7 @@ test('Ctrl+Shift+V gives the value, not the number its text reads as: thousands,
     const el = document.activeElement!
     const dt = new DataTransfer()
     el.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }))
-    for (const mod of ['ctrlKey', 'metaKey']) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', shiftKey: true, [mod]: /Mac/.test(navigator.platform) === (mod === 'metaKey'), bubbles: true, cancelable: true }))
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', shiftKey: true, [/Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey']: true, bubbles: true, cancelable: true }))
     const text = new DataTransfer()
     text.setData('text/plain', dt.getData('text/plain'))
     el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: text, bubbles: true, cancelable: true }))
