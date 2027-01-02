@@ -1663,6 +1663,13 @@ describe('what is higher than what is left of a page', () => {
     for (const p of pages) for (const t of texts(p.items)) if (t.y > 960) expect(p.items.some((i) => i.t === 'group' && texts(i.items).includes(t))).toBe(true)
   })
 
+  test('a heading in a repeated header row stands in the outline once, where the table begins', async () => {
+    const heading = '<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Part</w:t></w:r></w:p>'
+    const pages = await layout(tbl(tr(tc(heading), '<w:tblHeader/>') + names('r', 120).map((r) => tr(tc(sized(r)))).join('')))
+    expect(pages.map((p) => texts(p.items).filter((t) => t.text === 'Part').length)).toEqual([1, 1, 1])
+    expect(pages.map((p) => p.outline?.map((o) => o.title) ?? [])).toEqual([['Part'], [], []])
+  })
+
   test('a row of exact height, higher than a page, with a table in it: every line once', async () => {
     const [a, b] = [names('a', 20), names('b', 60)]
     const inner = tbl(tr(tc(a.map((t) => sized(t)).join(''))) + tr(tc(b.map((t) => sized(t)).join(''))), [3000])
