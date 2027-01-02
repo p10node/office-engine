@@ -845,6 +845,66 @@ describe('trend lines, error bars, the data table, drop lines', () => {
     expect((await equation(columns(trend('linear', '<c:intercept val="0"/>'), x.map((v) => 7 * v))))[0]).toBe('y = 7x')
   })
 
+  test('an equation has no zeros in the place of digits, and short numbers stay short', async () => {
+    const of = (type: string, f: (x: number) => number, extra = '') => equation(columns(trend(type, extra), [1, 2, 3, 4, 5, 6].map(f)))
+    expect((await of('linear', (x) => 1234567 * x + 98765432))[0]).toBe('y = 1234567x + 98765432')
+    expect((await of('linear', (x) => 0.123456789 * x + 250000.5))[0]).toBe('y = 0.123456789x + 250000.5')
+    expect((await of('linear', (x) => 1234567.25 * x, '<c:intercept val="0"/>'))[0]).toBe('y = 1234567.25x')
+    expect((await of('poly', (x) => 1234567 * x * x - 7654321 * x + 1))[0]).toBe('y = 1234567x² - 7654321x + 1')
+    expect((await of('log', (x) => 1234567 * Math.log(x) + 98765432))[0]).toBe('y = 1234567ln(x) + 98765432')
+    expect((await of('exp', (x) => 1234567 * Math.exp(-0.5 * x)))[0]).toBe('y = 1234567e^(-0.5x)')
+    expect((await of('power', (x) => 1234567 * x ** 1.5))[0]).toBe('y = 1234567x^1.5')
+    // too large to have all its digits, and too small to be written out: as a cell writes it
+    expect((await of('linear', (x) => 1.23456e17 * x))[0]).toBe('y = 1.23456E+17x')
+    expect((await of('linear', (x) => 1.2345e-7 * x + 3e-7))[0]).toBe('y = 1.2345E-07x + 0.0000003')
+    // what is only the noise of the last digits is no term
+    expect((await of('log', (x) => 4 * Math.log(x)))[0]).toBe('y = 4ln(x)')
+    expect((await of('poly', (x) => 0.1 * x ** 4 - 2 * x, '<c:order val="4"/>'))[0]).toBe('y = 0.1x⁴ - 2x')
+  })
+
+  test('with the numbers of an equation its curve is found again, over dates too', async () => {
+    const { coefficient, fitTrend } = await import('../src/core/xlsx/chart-stats')
+    const t = { type: 'poly' as const, order: 1, period: 2, forward: 0, backward: 0, equation: true, rSquared: true, line: null }
+    for (const from of [1, 45000])
+      for (const order of [1, 2, 3]) {
+        const x = Array.from({ length: 24 }, (_, i) => from + i * 30)
+        const y = x.map((v) => 100 + Math.sin(v) * 7 + ((v - from) / 100) ** order)
+        const fit = fitTrend({ ...t, order }, x, y)!
+        const terms = fit.equation(coefficient).slice(4).replace(/ ([+-]) /g, ' $1').split(' ')
+        const read = (at: number) => terms.reduce((sum, term) => {
+          const [, n, px, p] = /^([-+\d.E]+)(x)?([²³])?$/.exec(term)!
+          return sum + Number(n) * (px ? at ** (p === '²' ? 2 : p === '³' ? 3 : 1) : 1)
+        }, 0)
+        const spread = Math.max(...y) - Math.min(...y)
+        for (const v of x) expect(Math.abs(read(v) - fit.at(v)) / spread).toBeLessThan(5e-4)
+      }
+  })
+
+  test('R² reads 1 only where it is 1, and 0 where it is 0', async () => {
+    const { shareText } = await import('../src/core/xlsx/chart-stats')
+    expect(await equation(columns(trend('linear'), [1, 2.01, 3, 4, 5, 6]))).toEqual(['y = 0.99914x + 0.0046667', 'R² = 0.999996'])
+    // (the values of a line with decimals miss it by their last digits)
+    expect((await equation(columns(trend('linear'), [1.1, 1.3, 1.5, 1.7, 1.9, 2.1])))[1]).toBe('R² = 1')
+    expect((await equation(columns(trend('linear'), [1, 2, 3, 4, 5, 6].map((v) => 1e9 + v / 10))))[1]).toBe('R² = 1')
+    expect([0.99996, 0.99995, 0.999999912, 0.999949, 0.9901, 0.5, 1, 0.00003, 0].map(shareText)).toEqual(['0.99996', '0.99995', '0.9999999', '0.9999', '0.9901', '0.5', '1', '0.00003', '0'])
+  })
+
+  test('a number format given to the label is followed', async () => {
+    const label = (code: string) => `<c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="1"/><c:dispEq val="1"/><c:trendlineLbl><c:numFmt formatCode="${code}" sourceLinked="0"/></c:trendlineLbl></c:trendline>`
+    const y = [1, 2, 3, 4, 5, 6].map((v) => 1234567 * v - 98765432)
+    expect(await equation(columns(label('#,##0.00'), y))).toEqual(['y = 1,234,567.00x - 98,765,432.00', 'R² = 1.00'])
+    expect(await equation(columns(label('0.00E+00'), y))).toEqual(['y = 1.23E+06x - 9.88E+07', 'R² = 1.00E+00'])
+    expect(await equation(columns(label('General'), y))).toEqual(['y = 1234567x - 98765432', 'R² = 1'])
+  })
+
+  test('an equation wider than the plot goes on in a second line', async () => {
+    const poly = columns(trend('poly', '<c:order val="6"/>').replace('<c:dispRSqr val="1"/>', ''), [3, 9, 2, 14, 5, 11, 4, 8].map((v) => v * 1234.567))
+    const svg = await draw(poly)
+    const lines = texts(svg).filter((t) => /^(y =|[+-] [\d.])/.test(t.text))
+    expect(lines.length).toBeGreaterThan(1)
+    for (const t of lines) expect(t.x - t.text.length * 4.5).toBeGreaterThan(0)
+  })
+
   test('R² of an exponential and a power line is that of the values, not of their logarithms (#1378)', async () => {
     const y = [2, 5, 7, 13, 28]
     // (the numbers of Excel for Mac 16.118.1; the linear one was right)

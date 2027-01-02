@@ -16,7 +16,7 @@ import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBa
 import { anyLabel, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
-import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
+import { coefficient, errorLengths, fitTrend, movingAverage, shareText, type Fit } from './chart-stats'
 import { everyBand, nameBeside, nameLinesIn, nameRow, nameSpace, rowHeight, turnedMax, turnedName, widestName } from './chart-names'
 import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
 import { formatValue } from './numfmt'
@@ -1994,9 +1994,10 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     const drawn = pts.filter((q) => placeable(p.scale, q.y) && (!xp || placeable(xp.scale, q.x))).map((q) => at(q.x, q.y))
     if (t.line && drawn.length > 1) svg.path(linePath(drawn, false), linePaint(t.line))
     if (!fit || !drawn.length || !(t.equation || t.rSquared)) continue
-    const num = (v: number) => (t.format ? fmt(v, t.format, m.date1904) : String(Number(v.toPrecision(5))))
-    const lines = [...(t.equation ? [fit.equation(num)] : []), ...(t.rSquared ? [`R² = ${t.format ? num(fit.r2) : Number(fit.r2.toFixed(4))}`] : [])].map((line) => cased(line, t.text?.cap))
+    const own = t.format && ((v: number) => fmt(v, t.format, m.date1904))
     const look = textOf(m, t.text)
+    const equation = t.equation ? broken(cased(fit.equation(own || coefficient), t.text?.cap), plot.w, look) : []
+    const lines = [...equation, ...(t.rSquared ? [cased(`R² = ${own ? own(fit.r2) : shareText(fit.r2)}`, t.text?.cap)] : [])]
     const end = drawn[drawn.length - 1]
     // by the line's end, kept inside the plot
     const high = lines.length * lineHeight(look.size)
@@ -2005,6 +2006,17 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     const wide = highest(lines.map((l) => textWidth(l, look.size, look.bold)))
     layer.text(x, clearOf(geo.written, { x0: x - wide, x1: x, y: y, h: high }, plot), lines, { ...look, anchor: 'end' })
   }
+}
+
+/** an equation in lines no wider than `room`, each but the first beginning with the sign of a term */
+function broken(equation: string, room: number, look: ReturnType<typeof textOf>): string[] {
+  const out: string[] = []
+  for (const term of equation.split(/ (?=[+-] )/)) {
+    const line = out.length ? `${out[out.length - 1]} ${term}` : term
+    if (out.length && textWidth(line, look.size, look.bold) <= room) out[out.length - 1] = line
+    else out.push(term)
+  }
+  return out
 }
 
 /** the most equations kept clear of each other: more of them than that cannot be read whatever their places */

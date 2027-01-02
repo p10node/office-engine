@@ -74,7 +74,7 @@ test('columns, trend lines and error bars take an empty cell shown as zero for o
   expect([await zeros('gap'), await zeros('zero'), await zeros('gap', 'stacked'), await zeros('zero', 'stacked')]).toEqual([0, 2, 0, 2])
   const trend = '<c:trendline><c:trendlineType val="linear"/><c:dispEq val="1"/></c:trendline>'
   const equation = async (blanks: 'gap' | 'zero') => texts((await draw([[120, null, 124, 122, 121]], { kind: 'bar', blanks, mid: trend })).svg).find((t) => t.text.startsWith('y'))!.text
-  expect([await equation('gap'), await equation('zero')]).toEqual(['y = 0.25714x + 120.91', 'y = 12.4x + 60.2'])
+  expect([await equation('gap'), await equation('zero')]).toEqual(['y = 0.25714x + 120.9143', 'y = 12.4x + 60.2'])
   const table = (await draw([[120, null, 124]], { kind: 'bar', blanks: 'zero', mid: '<c:spPr/>', table: true })).svg
   expect(labels(table, '0')).toBe(0)
   expect(labels(table, '124')).toBe(1)
