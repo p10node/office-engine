@@ -82,7 +82,8 @@ import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type GridNow, type Pick, type RowOutcome, type Turn } from './held'
-import { formatCount, formatNumber, langOf, useStrings } from '../strings'
+import { formatCount, langOf, useStrings } from '../strings'
+import { figureText } from './figure'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
 import { useRoving } from '../common/roving'
@@ -1159,8 +1160,6 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const state = store.sheet(cur)
   const str = useStrings()
   const n = (v: number) => formatCount(str, v)
-  /** a sum or an average of cells without a number format (15 significant digits: no noise of binary fractions) */
-  const figure = (v: number) => formatNumber(str, Number(v.toPrecision(15)), { useGrouping: true, maximumFractionDigits: 6 })
 
   const status = state.error
     ? str.common.error(state.error)
@@ -1641,9 +1640,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         <div className="de-tab-stats" lang={langOf(str)} aria-live="polite" hidden={!!chartSheet}>
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
           {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
-          {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
+          {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figureText(str, stats.sum)) : '…'}</span>}
           <span>{str.xlsx.selectionCount}: {stats ? formatCount(str, stats.count) : '…'}</span>
-          {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figure(stats.sum / stats.numericCount)) : '—') : '…'}</span>}
+          {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figureText(str, stats.sum / stats.numericCount)) : '—') : '…'}</span>}
           {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
         {!chartSheet && <ZoomControl zoom={state.zoom ?? state.savedZoom} effective={state.zoom ?? state.savedZoom} onChange={(z) => store.zoomTo(cur, z === 'fit' ? 1 : z)} />}
