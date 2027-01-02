@@ -6907,7 +6907,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const v = cell && (cell[0] === T_STR ? String(cell[1]) : valueIn(cell))
         const fmt = cell ? meta.formats[cell[2]] : undefined
         if (v === undefined || v === null) return { text }
-        return typeof v === 'number' && fmt && isDateFormat(fmt) ? { text, v: serialFrom1900(v, fmt, !!meta.date1904), numFmt: fmt } : { text, v }
+        return typeof v === 'number' && fmt && isDateFormat(fmt) ? { text, v: serialFrom1900(v, fmt, !!meta.date1904), numFmt: fmt } : { text, v, sure: true }
       }),
     )
     const rect = selectedCells(toSheetEnd(meant, s.rows, s.cols), s.merges)

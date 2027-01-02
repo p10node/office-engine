@@ -1271,15 +1271,22 @@ const numberCell = (c: number, s: number, f: Formatted, v?: number): CellOut =>
 /**
  * The number a text file gets for `v`: itself, written with the fewest digits that read back as it (a whole number with
  * all of them, up to 21, as a program that reads a file of ids wants them). Not the noise of adding in binary: 0.1+0.2 is
- * 0.3, not 0.30000000000000004. It is that where 15 digits end in zeros: after one zero for the result of a formula,
- * after three for a number that was typed or came with the file (one of ten numbers of 17 digits has one there by
- * chance, one of a thousand has three).
+ * 0.3, not 0.30000000000000004. So it is the number of 15 digits where those end in three zeros (one of a thousand
+ * numbers of 17 digits does by chance). The result of a formula is it too where they end in one zero and it is no
+ * further from it than a few roundings take it: 1/2049 has such a zero, and keeps its digits. From ten thousand million
+ * on, where 15 digits have four decimals at most, one zero is enough, and from a million million on (two decimals)
+ * none is asked for if it is the next number or the one after: 1078459557240.43, not 1078459557240.4299.
  */
 function digitsOf(v: number, computed: boolean): number {
   if (Number.isInteger(v)) return v
   const short = Number(v.toPrecision(15))
   const digits = String(short).replace(/e.*$/, '').replace(/^[-0.]+|\./g, '')
-  return (computed ? digits.replace(/0+$/, '').length < 15 : digits.length < 13) ? short : v
+  if (!computed) return digits.length < 13 ? short : v
+  const size = Math.abs(v)
+  const length = digits.replace(/0+$/, '').length
+  /** whether it is within `n` roundings (half the step between two numbers, or the whole of it) */
+  const near = (n: number) => Math.abs(v - short) <= n * Number.EPSILON * size
+  return length < 13 || (length < 15 ? size >= 1e10 || near(2) : size >= 1e12 && near(1)) ? short : v
 }
 
 /**

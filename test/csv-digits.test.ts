@@ -158,12 +158,30 @@ describe('the digits of an exported number', () => {
     const text = await (await columns(all.map((f) => ({ f }))))()
     expect(text).toEqual(['0.3333333333333333', '0.6666666666666666', '142857142857142.84', '3.141592653589793', '0.3', '1.21', '12345678901.33', '435', '100000000000000', '0.8'])
   })
+  test('one a formula gives whose 15 digits end in a zero by chance is the same number too', async () => {
+    const text = await (await columns(['1/27', '2/7/1000', '1/270'].map((f) => ({ f }))))()
+    expect(text.map(Number)).toEqual([1 / 27, 2 / 7 / 1000, 1 / 270])
+    const all = Array.from({ length: 2000 }, (_, i) => 1 / (i + 3))
+    const read = (await (await columns(all.map((_, i) => ({ f: `1/${i + 3}` }))))()).map(Number)
+    // (one in ten of them ends so; of those within two roundings of the short number no one can tell)
+    expect(read.filter((x, i) => x !== all[i]).length).toBeLessThan(100)
+    expect(read.every((x, i) => Math.abs(x - all[i]) <= 2 * Number.EPSILON * all[i])).toBe(true)
+  })
+  test('sums of large amounts have no noise', async () => {
+    const random = lcg(11)
+    const pairs = Array.from({ length: 400 }, () => [Math.floor(random() * 1e14), Math.floor(random() * 1e14)])
+    const text = await (await columns(pairs.map(([a, b]) => ({ f: `${a / 100}+${b / 100}` }))))()
+    expect(text).toEqual(pairs.map(([a, b]) => String((a + b) / 100)))
+    expect(await (await columns([{ f: '110000000000.01+12345.67*3' }, { f: '200000000000+12345678901.23-200000000000' }, { f: '8100.006*12.34567' }]))()).toEqual(['110000037037.02', '12345678901.23', '100000.00107402'])
+  })
   test('the noise of a sum is left out where its value was pasted, and where a formula fills other cells', async () => {
     expect(await (await columns([0.30000000000000004, 0.7999999999999999, 1.2100000000000002]))()).toEqual(['0.3', '0.8', '1.21'])
-    const { engine } = await open(await book({ sheets: [{ name: 'S', rows: xmlRows([[12345678901.23], [12345678901.23]]) }] }), 'a.xlsx')
+    const { engine } = await open(await book({ sheets: [{ name: 'S', rows: xmlRows([[12345678901.28, { f: 'A1+0.1', v: 12345678901.380001, shared: { si: 0, ref: 'B1:B2' } }], [12345678901.28, { v: 12345678901.380001, f: '', shared: { si: 0 } }]]) }] }), 'a.xlsx')
     await loaded(engine)
-    await engine.call('xlsx.set', [0, [{ r: 0, c: 1, input: '=A1:A2+0.1' }]])
-    expect((await exported(engine)).split('\r\n').slice(0, 2)).toEqual(['12345678901.23,12345678901.33', '12345678901.23,12345678901.33'])
+    const both = ['12345678901.28,12345678901.38', '12345678901.28,12345678901.38']
+    expect((await exported(engine)).split('\r\n').slice(0, 2)).toEqual(both)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 2, input: '=A1:A2+0.1' }]])
+    expect((await exported(engine)).split('\r\n').slice(0, 2)).toEqual(both.map((x) => `${x},12345678901.38`))
   })
   test('with a decimal comma the digits are the same', async () => {
     expect(await (await columns([1234567890.123456, { f: '1/3' }]))(';')).toEqual(['1234567890,123456', '0,3333333333333333'])

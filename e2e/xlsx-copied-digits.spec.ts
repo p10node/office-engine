@@ -12,8 +12,8 @@ const GRID = [[{ s: 1, f: '1/3', v: 1 / 3 }], [0.983278426211], [{ s: 2, v: 0.12
 const VALUES = [1 / 3, 0.983278426211, 0.123456789, 46065.25, 1234567890.1234567, 12345678901234568, '007', 1e21]
 const SHOWN = ['0.33', '0.983278426', '12.3%', '12-Feb', '1234567890', '1.23457E+16', '007', '1E+21']
 
-const open = async (grid: Grid = [['a']], params: Record<string, string | boolean> = {}, pr?: string) => {
-  const blob = await book({ styles: STYLES, sheets: [{ name: 'S', rows: rows(grid) }], pr })
+const open = async (grid: Grid = [['a']], params: Record<string, string | boolean> = {}, pr?: string, styles = STYLES) => {
+  const blob = await book({ styles, sheets: [{ name: 'S', rows: rows(grid) }], pr })
   return viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'b.xlsx', editable: true, onSave: true, locale: 'en-US', ...params })
 }
 const copied = (v: Viewer, how: 'copy' | 'cut' = 'copy') =>
@@ -35,12 +35,12 @@ const paste = (v: Viewer, clip: { html: string; text: string }, values = false) 
     },
     [clip.html, clip.text, values] as const,
   )
-/** column C of a saved file, read again: values and formats */
-const column = async (v: Viewer, n = 8) => {
+/** column C (or another) of a saved file, read again: values and formats */
+const column = async (v: Viewer, n = 8, c = 2) => {
   const { bytes } = await v.save()
   const { engine } = await xlsxSheet(bytes)
   const { info } = await openFile(bytes)
-  const clip: any = await engine.call('xlsx.copy', [0, { r0: 0, c0: 2, r1: n - 1, c1: 2 }])
+  const clip: any = await engine.call('xlsx.copy', [0, { r0: 0, c0: c, r1: n - 1, c1: c }])
   return { values: clip.cells.map((l: any) => l[0]?.[1]), formats: clip.cells.map((l: any) => info.xlsx!.formats[l[0]?.[2] ?? 0]), bold: info.xlsx!.styles[clip.cells[0]?.[0]?.[2] ?? 0]?.fontWeight === 700 }
 }
 
@@ -57,7 +57,8 @@ for (const [from, to] of [['en-US', 'en-US'], ['de-DE', 'en-US'], ['en-US', 'de-
     const got = await column(w)
     expect(got.values).toEqual(VALUES)
     expect(got.formats.slice(0, 5)).toEqual(['0.00', 'General', '0.0%', 'd-mmm', 'General'])
-    expect(got.formats[7]).toBe('General')
+    // (a text that looks like a number is text without the format for it)
+    expect(got.formats.slice(6)).toEqual(['General', 'General'])
     expect(got.bold).toBe(true)
     await w.page.keyboard.press('ControlOrMeta+z')
     await w.waitShown('C7', '')
@@ -137,11 +138,65 @@ test('Ctrl+Shift+V of cells copied here pastes their values, with every digit an
   expect(got.values).toEqual(VALUES)
   expect([got.formats[0], got.formats[2], got.formats[3], got.bold]).toEqual(['General', '0.0%', 'd-mmm', false])
   // (the same text copied elsewhere, pasted as ever, is that text: #706)
+  await v.clickCell('A1')
+  const one = await copied(v)
+  await v.clickCell('C2')
+  await paste(v, one, true)
+  // (as many digits as the column has room for)
+  for (const until = Date.now() + 10_000; !(await v.shown('C2')).startsWith('0.333') && Date.now() < until; ) await Bun.sleep(50)
   await v.clickCell('C1')
   await paste(v, { html: '', text: '0.33' })
   await v.waitShown('C1', '0.33')
-  expect((await column(v, 1)).values).toEqual([0.33])
+  expect((await column(v, 2)).values).toEqual([0.33, 1 / 3])
   expect(v.errors).toEqual([])
+})
+
+test('Ctrl+Shift+V gives the value, not the number its text reads as: thousands, a fraction, words', async () => {
+  const styles = STYLES.replace('numFmts count="2"', 'numFmts count="5"').replace('</numFmts>', '<numFmt numFmtId="172" formatCode="#,##0,"/><numFmt numFmtId="173" formatCode="# ?/?"/><numFmt numFmtId="174" formatCode="&quot;Yes&quot;;&quot;No&quot;"/></numFmts>').replace('cellXfs count="4"', 'cellXfs count="7"').replace('</cellXfs>', '<xf numFmtId="172" applyNumberFormat="1"/><xf numFmtId="173" applyNumberFormat="1"/><xf numFmtId="174" applyNumberFormat="1"/></cellXfs>')
+  const v = await open([[{ s: 4, v: 1234567.891 }], [{ s: 5, v: 0.3 }], [{ s: 6, v: 1 }], ['end']] as Grid, {}, undefined, styles)
+  await v.selectRange('A1', 'A4')
+  const clip = await copied(v)
+  expect(clip.text.split('\n')).toEqual(['1,235', ' 2/7', 'Yes', 'end'])
+  await v.clickCell('C1')
+  await paste(v, clip, true)
+  await v.waitShown('C4', 'end')
+  expect((await column(v, 3)).values).toEqual([1234567.891, 0.3, 1])
+  // (pressed while the cells copied are still being read: over themselves)
+  await v.clickCell('A2')
+  await v.page.evaluate(() => {
+    const el = document.activeElement!
+    const dt = new DataTransfer()
+    el.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }))
+    for (const mod of ['ctrlKey', 'metaKey']) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', shiftKey: true, [mod]: /Mac/.test(navigator.platform) === (mod === 'metaKey'), bubbles: true, cancelable: true }))
+    const text = new DataTransfer()
+    text.setData('text/plain', dt.getData('text/plain'))
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: text, bubbles: true, cancelable: true }))
+  })
+  await v.clickCell('E1')
+  await v.page.keyboard.type('done')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('E1', 'done')
+  expect((await column(v, 2, 0)).values).toEqual([1234567.891, 0.3])
+})
+
+test('a number without a format has none where it is pasted; one of Excel that says so for all its cells leaves the one there', async () => {
+  const v = await open([[0.125]] as Grid)
+  await v.clickCell('A1')
+  const clip = await copied(v)
+  const w = await open([[null, null, { s: 2, v: 5 }], [null, null, { s: 2, v: 5 }], [null, null, 'x']] as Grid)
+  await w.clickCell('C1')
+  await paste(w, clip)
+  await w.waitShown('C1', '0.125')
+  await w.clickCell('C2')
+  await paste(w, { html: '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>td{mso-number-format:General;}</style></head><body><table><tr><td x:num="0.123456789">0.1235</td></tr></table></body></html>', text: '0.1235' })
+  await w.waitShown('C2', '12.3%')
+  // (a copied cell with words around it is those words)
+  await w.clickCell('C3')
+  await paste(w, { html: `<p>Share ${clip.html.slice(clip.html.indexOf('<span'), clip.html.indexOf('</span>') + 7)}</p>`, text: 'Share 0.125' })
+  await w.waitShown('C3', 'Share 0.125')
+  const got = await column(w, 3)
+  expect([got.values, got.formats]).toEqual([[0.125, 0.123456789, 'Share 0.125'], ['General', '0.0%', 'General']])
+  expect([...v.errors, ...w.errors]).toEqual([])
 })
 
 test('what LibreOffice and Google Sheets say of a cell is read whole', async () => {

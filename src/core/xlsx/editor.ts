@@ -3418,7 +3418,7 @@ export class XlsxEditor {
         // (a value nothing says how to show, whose text is not that number, would show as a bare one: a date of another
         // program's signs as `46027`. Its text is typed then.)
         // (so is that of a day before 1904 in a workbook that counts from there)
-        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(ctx.date1904 && serialFrom1904(x.v, ctx.fmt) === undefined) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
+        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(ctx.date1904 && serialFrom1904(x.v, ctx.fmt) === undefined) && !(general && !x.numFmt && !x.sure && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
           let v = x.v
           // the format its text suggests, where the clipboard names none: what typing that text would give it, else by
           // the signs in it (the sender's numbers may be written another way than the reader's)

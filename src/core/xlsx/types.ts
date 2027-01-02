@@ -778,6 +778,8 @@ export interface PastedSheetCell {
   text: string
   /** the value the clipboard says it holds (a string is text, whatever it looks like); left out: `text` is read as typed */
   v?: number | boolean | string
+  /** `v` is the value of a cell copied here: taken also where `text` reads as another number (`1,235` in thousands), or as none */
+  sure?: true
   numFmt?: string
   look?: Pick<FmtPatch, 'b' | 'i' | 'u' | 'strike' | 'color' | 'fill' | 'align' | 'valign' | 'wrap'>
   borders?: Partial<Record<'top' | 'bottom' | 'left' | 'right', [style: NonNullable<FmtPatch['borderStyle']>, color: string]>>

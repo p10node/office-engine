@@ -96,4 +96,13 @@ describe('a table that is pasted', () => {
     await b.engine.call('xlsx.redo', [] as never)
     expect(await read()).toEqual(first)
   })
+  test('takes the value of a cell copied here whatever its text reads as, that of another program by its text', async () => {
+    const b = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1]]) }] }))
+    const cells = [['1.2M', 1234567.891], ['1,235', 1234567.891], ['Yes', 1], [' 2/7', 0.3], ['$5.68', 5.678]] as const
+    const line = (sure?: true) => cells.map(([text, v]) => ({ text, v, sure }))
+    await b.engine.call('xlsx.pasteTable', [0, { r: 1, c: 0 }, [line(true), line()], {}])
+    const got = (await b.engine.call('xlsx.copy', [0, { r0: 1, c0: 0, r1: 2, c1: 4 }])) as unknown as { cells: unknown[][][] }
+    expect(got.cells[0].map((x) => x[1])).toEqual(cells.map(([, v]) => v))
+    expect([0, 1, 2, 4].map((i) => got.cells[1][i][1])).toEqual(['1.2M', 1235, 'Yes', 5.678])
+  })
 })
