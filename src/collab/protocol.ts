@@ -486,8 +486,16 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: HTML with tags out of place is read as browsers read it: cells in no row, a form around rows, a text between
+ *   the cells of a table (it stands before the table), an end tag in a cell for what is open around the table (it ends
+ *   nothing), `</br>` and a `</p>` without its `<p>` (the line ends), `</h2>` in an `<h1>`. The foot of a table written
+ *   before its rows stands below them, its head above them, and no cell reaches out of the part it is in; a row of a
+ *   table in a cell is a line with a tab between two cells, none for the white space there, and has no empty line
+ *   before a block. `&copy2024` is read as © and 2024, `&#150;` as the dash of Windows-1252, and `?a=1&copy=2` as the
+ *   address it is; a `<q>` has its quotation marks. So are blocks of HTML in Markdown, and HTML in a document (each
+ *   copy reads the upload itself): see `MISNESTED_REV`
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -524,6 +532,9 @@ export const DIAGRAM_REV = 77
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 80
 
+/** the same for a file whose HTML has tags out of place, or is read otherwise for what else revision 165 says (`OpenResult.misnested`): it opens as another document since */
+export const MISNESTED_REV = 165
+
 /**
  * The same for a CSV or TSV file that opens as another table now (`OpenResult.readAnew`): another separator, or a `sep=`
  * line that was its first row. Every other one reads as it did, and its room goes on.
@@ -537,7 +548,7 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; misnested?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
   const from = info?.imported
   return Math.max(
     info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
@@ -546,6 +557,7 @@ export const needsRev = (info: { imported?: string; kind?: string; readAnew?: bo
     info?.readHtml ? MARKDOWN_HTML_REV : 0,
     info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
     info?.firstRule ? MARKDOWN_RULE_REV : 0,
+    info?.misnested ? MISNESTED_REV : 0,
     from === 'markdown' ? MARKDOWN_REV : 0,
     from === 'graphviz' ? DIAGRAM_REV : 0,
     from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,

@@ -54,8 +54,8 @@ describe('a mail message', () => {
       expect((await mail(`${START}<div ${how}><p><b>${pic(1)}</b></p></div><p>${pic(2)}</p>`)).join('')).toBe('[2]')
       expect((await mail(`${START}<table border="1"><tr ${how}><td>x${pic(1)}</td></tr><tr><td ${how}>y${pic(1)}</td><td>${pic(2)}</td></tr></table>`)).filter(Boolean).join()).toBe('x,y,[2]')
       expect((await mail(`${START}<table ${how}><tr><td>x${pic(1)}</td></tr></table>`)).filter(Boolean).join()).toBe('x')
-      // (the part of a table: of one that is a table, and of one that lays the page out)
-      for (const part of ['tbody', 'thead', 'tfoot']) expect((await mail(`${START}<table border="1"><${part} ${how}><tr><td>x${pic(1)}</td></tr></${part}><tr><td>${pic(2)}</td></tr></table>`)).filter(Boolean).join()).toBe('x,[2]')
+      // (the part of a table: of one that is a table, and of one that lays the page out; a foot is behind the rows)
+      for (const part of ['tbody', 'thead', 'tfoot']) expect((await mail(`${START}<table border="1"><${part} ${how}><tr><td>x${pic(1)}</td></tr></${part}><tr><td>${pic(2)}</td></tr></table>`)).filter(Boolean).join()).toBe(part === 'tfoot' ? '[2],x' : 'x,[2]')
       expect((await mail(`${START}<table><tbody ${how}><tr><td>x${pic(1)}<table border="1"><tr><td>${pic(1)}</td></tr></table></td></tr></tbody></table>${pic(2)}`)).filter(Boolean).join()).toBe('x,[2]')
     }
     // (letters of no size, a box as high as what is in it, a height of 0 that cuts nothing off: these are shown)

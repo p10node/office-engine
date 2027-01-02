@@ -343,9 +343,24 @@ function mixedPage(): string {
   return Array.from({ length: 1 + rnd(3) }, () => pick([line, line, () => `<div>${line()}</div>`, () => `<ul>\n<li>${line()}</li>\n<li>${word()}</li>\n</ul>`, () => `<p>${word()}</p>`])()).join('\n') + '\n'
 }
 
+/** pages with tables whose tags are out of place: text between the cells, cells in no row, forms around rows, ends left out, and ends that end nothing */
+function loosePage(): string {
+  const inl = () => pick([word(), word(), `<b>${word()}</b> ${word()}`, `${word()}</br>${word()}`, `${word()}</p>${word()}`, `<i>${word()}</i></div>`, `${word()} <!--c-->`])
+  const end = (tag: string) => (rnd(3) ? `</${tag}>` : '')
+  const between = () => (rnd(3) ? '' : pick([word(), ` ${word()} `, `<b>${word()}</b>`, `<p>${word()}</p>`, `<font color=red>${word()}`, '</div>', '<form>', '</form>', '<!--c-->']))
+  const grid = (): string => {
+    const cols = 1 + rnd(3)
+    const cell = () => `<td>${pick([inl, inl, () => `<p>${inl()}</p>`])()}${end('td')}`
+    const row = () => `${rnd(4) ? '<tr>' : pick(['', '<tbody>', '<tbody><tr>'])}${Array.from({ length: cols }, () => between() + cell()).join('')}${between()}</tr>`
+    return `<table>${Array.from({ length: 1 + rnd(3) }, () => between() + row()).join(pick(['', '\n']))}${between()}${rnd(5) ? '</table>' : ''}`
+  }
+  return Array.from({ length: 2 + rnd(3) }, () => pick([grid, grid, () => `<p>${inl()}</p>`, () => `<div>${inl()}${grid()}</div>`, () => `${word()} ${grid()}`])()).join(pick(['', '\n'])) + '\n'
+}
+
 for (const [name, page, some] of [
   ['any page', anyPage, 1500],
   ['a page whose links and looks hold blocks', mixedPage, 400],
+  ['a page whose tables have tags out of place', loosePage, 400],
 ] as const) test(`one edit of ${name}: the file reads as the document, empty lines too, or the save says what does not`, async () => {
   const from = Number(process.env.HTML_SEED ?? 1)
   const count = Number(process.env.HTML_SEEDS ?? some)

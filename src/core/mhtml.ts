@@ -338,9 +338,9 @@ function pictureRefs(html: string, root: LElement): { refs: Ref[]; sets: SourceS
         const value = m[2] ?? m[3] ?? m[4] ?? ''
         const to = start + m.index + m[0].length - (m[4] === undefined ? 1 : 0)
         if (name === 'srcset') {
-          sets.push({ from: start + m.index, to: start + m.index + m[0].length, set: decodeEntities(value), of: el.tagName === 'IMG' ? el : el.parent! })
-        } else if (name === 'style') cssRefs(value, to - value.length, decodeEntities, refs)
-        else if (value.length <= MAX_ADDRESS || (el.tagName === 'IMG' && !isData(value))) refs.push({ from: to - value.length, to, url: decodeEntities(value), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: el } : {}) })
+          sets.push({ from: start + m.index, to: start + m.index + m[0].length, set: decodeEntities(value, true), of: el.tagName === 'IMG' ? el : el.parent! })
+        } else if (name === 'style') cssRefs(value, to - value.length, (s) => decodeEntities(s, true), refs)
+        else if (value.length <= MAX_ADDRESS || (el.tagName === 'IMG' && !isData(value))) refs.push({ from: to - value.length, to, url: decodeEntities(value, true), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: el } : {}) })
       }
     }
   }
@@ -382,7 +382,7 @@ function shownOtherwise(html: string, written: number[], find: (ref: string) => 
       if (k < written.length && written[k] < close) {
         for (const [tag] of html.slice(at + 4, end).matchAll(/<v:(?:imagedata|fill)\b[^<>]*/gi)) {
           const src = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag)
-          const p = src && find(decodeEntities(src[1] ?? src[2]))
+          const p = src && find(decodeEntities(src[1] ?? src[2], true))
           if (p) out.add(p)
         }
       }

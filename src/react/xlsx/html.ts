@@ -1,5 +1,5 @@
-import { hex } from '../../core/html'
-import { declaredBy, type Declared } from '../../core/htmlcss'
+import { hex, partEnds, quoted } from '../../core/html'
+import { declaredBy, unescapeCss, type Declared } from '../../core/htmlcss'
 import { safeHref } from '../../core/url'
 import { parseTsv, tsvCell } from '../../core/xlsx/clip'
 import { isDateFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
@@ -274,13 +274,15 @@ function linesIn(el: Element): string[] {
 /** the first table of an HTML clipboard as tab separated text (the page's lines when it has none, each a row) */
 export function htmlToTsv(html: string): string {
   // an inert document: nothing in it runs or loads
-  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const doc = quoted(new DOMParser().parseFromString(html, 'text/html'))
   const table = doc.querySelector('table')
   if (!table) return linesIn(doc.body).map(tsvCell).join('\n')
   const lines: string[] = []
   /** rows below the one being read that a cell above still covers, by column */
   const covered: number[] = []
-  for (const tr of Array.from(table.rows)) {
+  const trs = Array.from(table.rows)
+  const ends = partEnds(trs, (tr) => tr.parentNode)
+  for (const [r, tr] of trs.entries()) {
     const vals: string[] = []
     // (a cell over several rows keeps its column in those below: without this the cells after it stood a column left)
     const under = () => {
@@ -295,7 +297,7 @@ export function htmlToTsv(html: string): string {
       const across = Math.min(100, td.colSpan || 1)
       vals.push(tsvCell(linesIn(td).join('\n')))
       for (let i = 1; i < across; i++) vals.push('')
-      const down = Math.min(10_000, td.rowSpan || 1)
+      const down = Math.min(ends[r] - r, td.rowSpan || 1)
       if (down > 1) for (let i = 0; i < across; i++) covered[at + i] = down - 1
     }
     under()
@@ -322,10 +324,6 @@ function colorIn(value: string | undefined): string | undefined {
   }
   return undefined
 }
-
-/** a CSS string as its text: without its quotes, `\#` and `\0022` as what they stand for */
-const unescapeCss = (v: string) =>
-  v.replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\(?:([0-9a-f]{1,6}) ?|([\s\S]))/gi, (_, code: string | undefined, c: string) => (code ? String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff)) : c))
 
 /** what Excel calls its own formats in `mso-number-format` */
 const MSO_FORMATS: Record<string, string> = {
@@ -511,7 +509,7 @@ function wordsOutside(body: Element): boolean {
  */
 export function readTable(html: string, text: string): (PastedSheetCell | null)[][] | null {
   if (!/<table/i.test(html)) return null
-  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const doc = quoted(new DOMParser().parseFromString(html, 'text/html'))
   const table = doc.querySelector('table')
   if (!table || !doc.body) return null
   if (text && (doc.querySelectorAll('table').length !== 1 || wordsOutside(doc.body))) return null
@@ -521,6 +519,7 @@ export function readTable(html: string, text: string): (PastedSheetCell | null)[
   /** the places cells above and to the left cover, by row */
   const covered: Set<number>[] = []
   const trs = Array.from(table.rows)
+  const ends = partEnds(trs, (tr) => tr.parentNode)
   let count = 0
   for (let r = 0; r < trs.length; r++) {
     const line = (out[r] = [] as (PastedSheetCell | null)[])
@@ -530,7 +529,7 @@ export function readTable(html: string, text: string): (PastedSheetCell | null)[
     for (const td of Array.from(trs[r].cells)) {
       skip()
       const across = Math.min(100, td.colSpan || 1)
-      const down = Math.min(trs.length - r, td.rowSpan || 1)
+      const down = Math.min(ends[r] - r, td.rowSpan || 1)
       if ((count += across * down) > TABLE_CELLS) return null
       const at = line.length
       const words = linesIn(td).join('\n')
@@ -542,8 +541,11 @@ export function readTable(html: string, text: string): (PastedSheetCell | null)[
   }
   if (!count) return null
   const typed = text ? parseTsv(text) : []
-  if (typed.length === out.length && out.every((line, r) => typed[r].length === Math.max(1, line.length))) {
-    out.forEach((line, r) => line.forEach((cell, c) => cell && (cell.text = typed[r][c])))
+  // (a browser writes the rows there as the source has them: a foot may stand above the rows it is shown below)
+  const written = new Map(Array.from(table.querySelectorAll('tr'), (tr, n) => [tr, n]))
+  const words = trs.map((tr) => typed[written.get(tr)!])
+  if (typed.length === out.length && out.every((line, r) => words[r].length === Math.max(1, line.length))) {
+    out.forEach((line, r) => line.forEach((cell, c) => cell && (cell.text = words[r][c])))
   }
   return out
 }

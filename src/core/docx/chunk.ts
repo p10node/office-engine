@@ -124,9 +124,9 @@ const walk = (list: RChild[], visit: (n: RNode) => void) => {
   for (const n of list) if (isNode(n)) visit(n), walk(n.c, visit)
 }
 
-/** a page of HTML as a document; `area`: the room there is for its tables and pictures, px */
-function pageDocx(html: string, area: { w: number; h: number }): Promise<Blob> {
-  return parasToDocx(importParas(htmlToParas(html, false, { tables: true }), { levels: true }), { area, page: {} })
+/** a page of HTML as a document; `area`: the room there is for its tables and pictures, px; `anew`: see `Read.anew` */
+function pageDocx(html: string, area: { w: number; h: number }, anew: () => void): Promise<Blob> {
+  return parasToDocx(importParas(htmlToParas(html, false, { tables: true, anew }), { levels: true }), { area, page: {} })
 }
 
 class Taker {
@@ -139,6 +139,8 @@ class Taker {
   /** the document's styles by type and name, and their ids */
   private styles?: { named: Map<string, string>; ids: Set<string | undefined> }
   readonly notes = new Set<string>()
+  /** a page among them was read otherwise before (see `OpenResult.misnested`) */
+  misnested = false
   /** the document has no text beside the embedded files */
   bare = false
   private apart?: boolean
@@ -215,7 +217,8 @@ class Taker {
       // (a page says its encoding itself; each part of one saved as one file says its own, and has its pictures there)
       const text = packed ? '' : readText(bytes, type, undefined, undefined, page).text
       const saved = packed ? bytes : page && isMhtml(text) ? new TextEncoder().encode(text) : undefined
-      docx = await (page ? pageDocx(saved ? mhtmlToHtml(saved, { decoded: !packed }) : text, area) : parasToDocx(textToParas(text), { area }))
+      const html = page ? (saved ? mhtmlToHtml(saved, { decoded: !packed }) : text) : ''
+      docx = await (page ? pageDocx(html, area, () => void (this.misnested = true)) : parasToDocx(textToParas(text), { area }))
     }
     const zip = await ZipArchive.open(own ? new BufferSource(bytes) : new BlobSource(docx))
     this.pay(zip.list().reduce((n, e) => n + e.size, 0))
@@ -617,9 +620,9 @@ const isBlock = (n: RChild | undefined, tag: string) => isNode(n) && local(n.q) 
 
 /**
  * The package with the files embedded in its text (`w:altChunk`) written into it, and what of them is not shown, in
- * words for the user. One that cannot be read stays as it is, and is saved as it is.
+ * words for the user. One that cannot be read stays as it is, and is saved as it is. `misnested`: see `OpenResult`.
  */
-export async function withChunks(pkg: OpcPackage, mainPath: string): Promise<{ pkg: OpcPackage; notes: string[] }> {
+export async function withChunks(pkg: OpcPackage, mainPath: string): Promise<{ pkg: OpcPackage; notes: string[]; misnested: boolean }> {
   const taker = new Taker(pkg, mainPath)
   let taken = false
   for (const owner of await chunkOwners(pkg, mainPath)) {
@@ -667,9 +670,9 @@ export async function withChunks(pkg: OpcPackage, mainPath: string): Promise<{ p
     if (gone.length) await pkg.dropOrphaned(() => pkg.removeRels(owner, gone))
   }
   await taker.flush()
-  const notes = [...taker.notes]
-  if (!taken) return { pkg, notes }
-  return { pkg: new OpcPackage(await ZipArchive.open(new BlobSource(await pkg.save(DOCX_MIME)))), notes }
+  const said = { notes: [...taker.notes], misnested: taker.misnested }
+  if (!taken) return { pkg, ...said }
+  return { pkg: new OpcPackage(await ZipArchive.open(new BlobSource(await pkg.save(DOCX_MIME)))), ...said }
 }
 
 /** the text area of a table cell that says how wide it is */

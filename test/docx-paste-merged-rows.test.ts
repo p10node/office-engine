@@ -272,7 +272,8 @@ describe('a merged cell that says it goes on below the last row', () => {
   const HTML = [
     ['<table><tr><td>1</td><td rowspan="9">2</td></tr><tr><td>3</td></tr></table>', ['1 2*', '3 ^']],
     ['<table><tr><td>1</td><td>2</td></tr><tr><td rowspan="9">3</td><td rowspan="1000">4</td></tr></table>', ['1 2', '3 4']],
-    ['<table><thead><tr><th rowspan="9">1</th><th>2</th></tr></thead><tbody><tr><td>3</td></tr></tbody></table>', ['1* 2', '^ 3']],
+    // (nor below the last row of the part it is in)
+    ['<table><thead><tr><th rowspan="9">1</th><th>2</th></tr></thead><tbody><tr><td>3</td></tr></tbody></table>', ['1 2', '3 ']],
   ] as const
   test('in HTML from elsewhere', async () => {
     for (const [html, out] of HTML) {

@@ -96,6 +96,19 @@ test('a pasted table keeps its look, its merged cells and its links, as one step
   expect(v.errors).toEqual([])
 })
 
+test('a table of a web page whose foot is written first has it below its rows, with its own look', async () => {
+  const v = await open()
+  await v.clickCell('B1')
+  // (the text is what Chromium puts on the clipboard for it: in the order of the source)
+  await paste(v, '<table><thead><tr><th>Name</th><th>Sum</th></tr></thead><tfoot><tr><td style="background:#ffff00">Total</td><td>30</td></tr></tfoot><tbody><tr><td>Tea</td><td>10</td></tr><tr><td>Milk</td><td>20</td></tr></tbody></table>', 'Name\tSum\nTotal\t30\nTea\t10\nMilk\t20')
+  await v.waitShown('B1', 'Name')
+  const sheet = await reread(await v.save())
+  expect([1, 2, 3, 4].map((r) => [sheet.v(`B${r}`), sheet.v(`C${r}`), sheet.css(`B${r}`)?.background])).toEqual([
+    ['Name', 'Sum', undefined], ['Tea', 10, undefined], ['Milk', 20, undefined], ['Total', 30, '#ffff00'],
+  ])
+  expect(v.errors).toEqual([])
+})
+
 test('a color of a pasted cell is read by its name, not from the name of a picture behind it (#1364)', async () => {
   const v = await open()
   await v.clickCell('A1')

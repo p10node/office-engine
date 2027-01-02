@@ -214,13 +214,14 @@ describe('an HTML file with lists, saved after an edit', () => {
     expect(saveHtml(empty, await blocksOf(empty, 'a.html'))).toBe(empty)
   })
 
-  test('an edit beside a table that is not closed keeps the head, the comment and the picture', async () => {
+  test('an edit in a table that is not closed keeps the head, the comment and the picture', async () => {
     const src = '<!doctype html><html><head><style>x</style></head><body>\n<!--keep-->\n<img src="http://r/1.png">\n<div class="d"><table><tr><td>a</div>\n<p>bye</p>\n</body></html>\n'
     const blocks = await blocksOf(src, 'a.html')
     expect(saveHtml(src, blocks)).toBe(src)
-    typeInto(blocks, 'bye')
-    const out = saveHtml(src, blocks)
-    for (const keep of ['<style>x</style>', '<!--keep-->', '<img src="http://r/1.png">', 'byeX']) expect(out).toContain(keep)
+    // (the `</div>` does not end the table it stands in: a browser has all that follows in the cell)
+    const table = blocks.find((b) => b.t === 'tbl')!
+    typeInto(table.rows[0].cells[0].blocks, 'bye')
+    expect(saveHtml(src, blocks)).toBe(src.replace('bye', 'byeX'))
   })
 })
 

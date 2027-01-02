@@ -109,11 +109,22 @@ function allDeclared(css: string, each: (prop: string, value: string, important:
   }
 }
 
+/** a CSS string as its text: without its quotes, `\#` and `\0022` as what they stand for */
+export const unescapeCss = (v: string) =>
+  v.replace(/^(["'])([\s\S]*)\1$/, '$2').replace(/\\(?:([0-9a-f]{1,6}) ?|([\s\S]))/gi, (_, code: string | undefined, c: string) => (code ? String.fromCodePoint(Math.min(parseInt(code, 16), 0x10ffff)) : c))
+
+/** the element before or after whose content the selector says something (`q::before`); '': it says something else */
+function besides(selector: string, side: string): string {
+  const at = selector.search(new RegExp(`::?${side}\\s*$`, 'i'))
+  return at < 0 ? '' : selector.slice(0, at).trim() || '*'
+}
+
 /**
  * Every declaration that holds for an element, by the page's style sheets and its `style` attribute: rules of one
  * element (a tag, classes, ids) weighed as a browser weighs them. Other selectors and `@media` rules say nothing.
+ * `side`: what holds for what the page puts before or after what the element holds (`q::before`).
  */
-export function declaredBy(sheets: string[]): (el: Styled) => Map<string, Declared> {
+export function declaredBy(sheets: string[], side?: 'before' | 'after'): (el: Styled) => Map<string, Declared> {
   type Said = Declared & { weight: number }
   interface Rule { tag?: string; parts: string[]; said: [string, Said][] }
   const rules = new Map<string, Rule[]>()
@@ -123,7 +134,7 @@ export function declaredBy(sheets: string[]): (el: Styled) => Map<string, Declar
       if (inAt) return
       order++
       for (const selector of selectors.split(',')) {
-        const s = simple(selector)
+        const s = simple(side ? besides(selector, side) : selector)
         if (!s) continue
         const said: [string, Said][] = []
         allDeclared(body, (prop, value, important) => said.push([prop, { value, byTag: !s.parts.length, weight: (important ? IMPORTANT : 0) + s.spec + order }]))
@@ -152,7 +163,7 @@ export function declaredBy(sheets: string[]): (el: Styled) => Map<string, Declar
       if (id) has.add('#' + id)
       for (const key of has) for (const r of rules.get(key) ?? []) if ((!r.tag || r.tag === el.tagName) && r.parts.every((p) => has.has(p))) for (const [prop, x] of r.said) take(ruled, prop, x)
     }
-    const style = el.getAttribute('style')
+    const style = side ? null : el.getAttribute('style')
     if (!style) return ruled
     const out = new Map(ruled)
     allDeclared(style, (prop, value, important) => take(out, prop, { value, byTag: false, weight: (important ? IMPORTANT : 0) + INLINE }))

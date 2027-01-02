@@ -384,18 +384,19 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   })
 }
 
-/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, and that text between two rules at the start shows (see `OpenResult.itemHeads`, `OpenResult.firstRule`) */
+/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, that text between two rules at the start shows, and (of an HTML file too) that its HTML was read otherwise before (see `OpenResult.itemHeads`, `OpenResult.firstRule`, `OpenResult.misnested`) */
 export interface MarkdownSays {
   titles?: Record<string, string>
   itemHeads?: true
   firstRule?: true
+  misnested?: true
 }
 
 /** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
 export function markdownParas(md: string, says?: (of: MarkdownSays) => void): ImportPara[] {
   const read = unitsOfSource(heldText(md).text)
   const titles = says && titlesOf(read.marked)
-  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}), ...(!read.source.front && ruledFront(read.source.lines) ? { firstRule: true } : {}) })
+  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}), ...(!read.source.front && ruledFront(read.source.lines) ? { firstRule: true } : {}), ...([read, ...read.notes].some((x) => x.units.some((u) => u.k === 'html' && u.html?.misnested)) ? { misnested: true } : {}) })
   return markdownDocument(read)
 }
 
@@ -444,8 +445,9 @@ export function pageLook(root: LElement): RunSet {
   return { ...(fontName ? { font: fontName } : {}), ...(sz ? { sz } : {}), ...(color ? { color } : {}), ...(hl ? { hl } : {}) }
 }
 
-function htmlDocx(html: string): Promise<Blob> {
+function htmlDocx(html: string, says?: (of: MarkdownSays) => void): Promise<Blob> {
   const { root, paras } = readPage(html)
+  if (root.misnested) says?.({ misnested: true })
   const look = pageLook(root)
   return parasToDocx(importParas(paras, { levels: true, look }), { page: { look } })
 }
@@ -493,13 +495,15 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       return parasToDocx(markdownParas(text, says))
     case 'html':
       if (isExcelHtml(name, type)) {
-        const sheets = htmlToSheets(text)
+        const root = parseHtml(text)
+        if (root.misnested) says?.({ misnested: true })
+        const sheets = htmlToSheets(text, root)
         if (sheets.length === 1 && !sheets[0].name) {
           sheets[0] = { ...sheets[0], name: fileBase(name) || 'Sheet1' }
         }
         return sheetsToXlsx(sheets)
       }
-      return htmlDocx(text)
+      return htmlDocx(text, says)
     case 'svg':
       return pictureDocx(svgParas(text, undrawn))
     case 'mermaid':

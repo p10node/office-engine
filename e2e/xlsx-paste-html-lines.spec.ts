@@ -24,6 +24,7 @@ const CASES: [string, string, string[]][] = [
   ['lines of a <pre>', '<pre>x = 1\ny = 2</pre><p style="white-space:pre-wrap">p\nq</p>', ['x = 1', 'y = 2', 'p', 'q']],
   ['a term and what it means, a rule', '<dl><dt>T</dt><dd>D</dd></dl><hr>z', ['T', 'D', 'z']],
   ['quotes are characters', '<p>"One" two</p><p>"three"</p><p>"four</p><p>five"</p>', ['"One" two', '"three"', '"four', 'five"']],
+  ['the marks of a quotation', '<p>He said <q>a <q>b</q></q></p><p lang="fr"><q>oui</q></p>', ['He said “a ‘b’”', '«oui»']],
   ['words without a block, as before', 'just <b>some</b> words', ['just some words']],
 ]
 
@@ -46,10 +47,18 @@ test('each block is a row', async () => {
   await v.clickCell('B1')
   await paste(v, '<table><tr><td><p>First</p>\n<p>Second\n line</p></td><td><ul><li>x</li><li>y</li></ul></td></tr><tr><td>under</td><td>a<br>b</td></tr></table>')
   await v.waitShown('B2', 'under')
-  for (const [ref, text] of [['B1', 'First\nSecond line'], ['C1', 'x\ny'], ['C2', 'a\nb']]) {
-    await v.clickCell(ref)
-    await v.page.waitForFunction(([ref, text]) => document.querySelector('.de-fx-ref')?.textContent === ref && document.querySelector<HTMLTextAreaElement>('.de-fx-input')?.value === text, [ref, text])
+  const holds = async (cells: [ref: string, text: string][]) => {
+    for (const [ref, text] of cells) {
+      await v.clickCell(ref)
+      await v.page.waitForFunction(([ref, text]) => document.querySelector('.de-fx-ref')?.textContent === ref && document.querySelector<HTMLTextAreaElement>('.de-fx-input')?.value === text, [ref, text])
+    }
   }
+  await holds([['B1', 'First\nSecond line'], ['C1', 'x\ny'], ['C2', 'a\nb']])
+  // (a cell reaches no further than the part of the table it is in)
+  await v.clickCell('B4')
+  await paste(v, '<table><thead><tr><th rowspan="2">H</th><th>I</th></tr></thead><tfoot><tr><td>F</td></tr></tfoot><tbody><tr><td><q>c</q></td><td>d</td></tr></tbody></table>')
+  await v.waitShown('B6', 'F')
+  await holds([['B4', 'H'], ['C4', 'I'], ['B5', '“c”'], ['C5', 'd']])
   expect(v.errors).toEqual([])
 })
 
