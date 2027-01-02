@@ -2495,6 +2495,8 @@ export class XlsxWorkbook {
     const xf = this.styles.xfs[style]
     const out: Pick<RangeStats, 'sumText' | 'averageText'> = {}
     if (!xf || of.errors || !of.numericCount) return out
+    // what differences of amounts leave open in their last digits (1.9073486E-08) is no amount to be shown: $0.00
+    const noise = Math.abs(of.sum) < 1e-7 && Number(of.sum.toPrecision(10)) !== of.sum
     // (15 significant digits, as Excel holds a number)
     const figure = (v: number) => {
       const n = Number(v.toPrecision(15))
@@ -2502,7 +2504,7 @@ export class XlsxWorkbook {
       if (!fmt || fmt === '@' || /^general$/i.test(fmt)) return undefined
       // $0.004 is not "$0.00": decimals are added until there is something to see of it, and two more if it has them
       const shows = (code: string) => roundAsShown(n, code)
-      for (let i = 0; n && !shows(fmt); i++) {
+      for (let i = 0; n && !noise && !shows(fmt); i++) {
         const more = decimals(fmt, 1)
         if (more === fmt || i === 10) return undefined
         fmt = more

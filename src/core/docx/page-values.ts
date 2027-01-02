@@ -287,7 +287,7 @@ interface Value {
 
 const number = (n: number, x: { fmt?: string; pic?: string }, fmt: string | undefined): Value | undefined => {
   if (!Number.isFinite(n) || Math.abs(n) > 1e15) return
-  // (1.1 * 10 is 11, without the noise of the binary digits)
+  // (7 * 0.01 * 100 is 7, without the noise of the binary digits)
   n = Number(n.toPrecision(15))
   if (x.pic) return { text: pictured(n, x.pic), num: n }
   // (without a picture, what a fraction looks like is the writer's locale's: not known here)

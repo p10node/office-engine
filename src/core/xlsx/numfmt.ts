@@ -650,7 +650,7 @@ const LONGEST_CODE = 255
 export function decimals(fmt: string, d: number, shown = ''): string {
   if (isDateFormat(fmt)) return fmt
   // (a number in a format for text is shown as in General)
-  const secs = splitSections(/^\s*(general|@)\s*$/i.test(fmt) ? 'General' : fmt)
+  const secs = splitSections(/^\s*(general|@)?\s*$/i.test(fmt) ? 'General' : fmt)
   const out = secs.map((src) => sectionDecimals(src, d, shown)).join(';')
   return out.length > LONGEST_CODE ? fmt : out
 }

@@ -166,7 +166,7 @@ describe('formulas and IF around page numbers (#773)', () => {
     expect([shown('0.5', '0'), shown('1.5', '#'), shown('2.45', '0.0'), shown('999.995', '#,##0.00')]).toEqual(['1', '2', '2.5', '1,000.00'])
     expect([shown('1.004', '0.00'), shown('-1.005', '0.00'), shown('-0.001', '0.00')]).toEqual(['1.00', '-1.01', '0.00'])
     // a whole number without the noise of its binary digits needs no picture
-    expect(pageValue(`= ${OPEN}PAGE${CLOSE} * 1.1 * 10`, at)).toBe('11')
+    expect(pageValue(`= ${OPEN}PAGE${CLOSE} * 0.07 * 100`, at)).toBe('7')
   })
 
   test('evaluation is bounded', () => {

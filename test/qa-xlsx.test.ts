@@ -685,6 +685,7 @@ describe('xlsx: one decimal more or less', () => {
     expect(await press(0.0000003, 'General', 1)).toEqual(['0.00000000', '0.00000030'])
     // (a number in a format for text shows as in General)
     expect(await press(1.25, '@', 1)).toEqual(['0.000', '1.250'])
+    expect(await press(1.25, '', 1)).toEqual(['0.000', '1.250'])
   })
 
   test('General beside words, a color or other sections is the only part that changes', async () => {
@@ -716,6 +717,7 @@ describe('xlsx: one decimal more or less', () => {
   test('a fraction, hidden cells and words alone have no decimals: the format stays', async () => {
     for (const f of ['# ?/?', '# ??/??', '?/8', ';;;', '"low"']) for (const d of [1, -1]) expect((await press(0.25, f, d))[0]).toBe(f)
     expect((await press(2, '0.00;h:mm', 1))[0]).toBe('0.000;h:mm')
+    expect((await press(2, '0.00;mm:ss.00', 1))[0]).toBe('0.000;mm:ss.00')
   })
 
   test('no more decimals than a file may ask for', async () => {
