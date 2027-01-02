@@ -1670,7 +1670,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, marginTop: style.marginTop, marginBottom: style.marginBottom, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
       {table}
       {handles}
     </div>

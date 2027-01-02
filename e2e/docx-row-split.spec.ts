@@ -650,3 +650,59 @@ test('a table whose cells stand apart is cut as in the PDF, and no row ends belo
     await v.ctx.close()
   }
 })
+
+test('while it is edited too, a table whose cells stand apart goes on at the top of the next page, as it does to be read', async () => {
+  const body = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblCellSpacing w:w="200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${Array.from({ length: 60 }, (_, i) => row([p(`r${i + 1}`)])).join('')}</w:tbl>${p('After')}`
+  const src = `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${(await docx(body)).toString('base64')}`
+  const seen: number[][][] = []
+  for (const editable of [false, true]) {
+    const v = await viewer({ src, name: 'case.docx', editable }, { viewport: { width: 1400, height: 3600 } })
+    await v.page.waitForTimeout(400)
+    // where the rows of each page begin and end, from the top of the page
+    seen.push(
+      await v.page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>('.de-pages .de-page')].map((page) => {
+          const b = page.getBoundingClientRect()
+          const rows = [...page.querySelectorAll('.de-page-body tr')].map((e) => e.getBoundingClientRect())
+          return [rows[0].top, rows.at(-1)!.bottom].map((y) => Math.round(((y - b.top) * 816) / b.width))
+        }),
+      ),
+    )
+    expect(v.errors).toEqual([])
+    await v.ctx.close()
+  }
+  expect(seen[1]).toEqual(seen[0])
+  // (half of the 27 px between two rows are above the first of a page, as in the PDF, and the text area ends at 960)
+  expect(seen[0].length).toBe(3)
+  expect(seen[0][1][0]).toBe(96 + 13)
+  for (const [, end] of seen[0]) expect(end).toBeLessThanOrEqual(960)
+})
+
+test('a long row that a merged cell joins to the one above is cut where the PDF cuts it', async () => {
+  const pair = (n: number) => [row([cell(paras(2, 'm'), '<w:vMerge w:val="restart"/>'), p('a')]), row([cell('<w:p/>', '<w:vMerge/>'), lines(n, 'b')])]
+  expect((await shown(await asPdf(tbl(2, ...pair(70)) + p('After')))).length).toBe(2)
+  await asPdf(paras(10) + tbl(2, row([p('x'), p('y')]), ...pair(50)) + p('After'))
+  // (a paragraph that keeps with the table is not left alone)
+  const kept = await shown(await asPdf(paras(51) + p('kept', '<w:keepNext/>') + p('too', '<w:keepNext/>') + p('last', '<w:keepNext/>') + tbl(2, ...pair(60)) + p('After')))
+  expect(kept[0]).not.toContain('kept')
+})
+
+test('rows that keep with the next go to the next page together from below a cut row too, as in the PDF', async () => {
+  const v = await asPdf(paras(30) + tbl(1, row([lines(40, 'a')]), row([lines(35, 'b')]), row([p('c', '<w:keepNext/>')]), row([lines(6, 'd')])) + p('After'))
+  const last = (await shown(v)).at(-1)!
+  expect(last).toContain('c')
+  expect(last).toContain('d1')
+})
+
+test('header rows are repeated by the height of the page they stand on again, as in the PDF', async () => {
+  const header = (type: string) => ({
+    // (empty lines, which take the text of the pages with them some of its room)
+    files: { 'word/header1.xml': wordPart('hdr', '<w:p/>'.repeat(28)) },
+    rels: `<Relationship Id="rH" Type="${R}/header" Target="header1.xml"/>`,
+    sectPr: `<w:headerReference w:type="${type}" r:id="rH"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/><w:titlePg/>`,
+  })
+  const body = tbl(1, row([lines(18, 'h')], '<w:tblHeader/>'), ...Array.from({ length: 14 }, (_, i) => row([lines(5, `r${i + 1}x`)]))) + p('After')
+  // a lower first page does not repeat them, the others do; and the other way round
+  expect((await shown(await asPdf(body, header('first'))))[1]).toContain('h1')
+  expect((await shown(await asPdf(body, header('default'))))[1]).not.toContain('h1')
+})

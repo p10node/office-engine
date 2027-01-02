@@ -7,7 +7,7 @@ import { columnWidths } from '../../core/docx/table-fit'
 import { encodeStrips } from './beside'
 import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage } from '../../core/docx/keep-rows'
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
-import { tableLeft, withoutHidden } from '../../core/docx/table-look'
+import { isHidden, tableLeft, withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
 import { columnsIn, countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Float, type Inline, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
@@ -357,10 +357,10 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
 /** the header rows of a table (none when it has no other rows) */
 const headRows = (l: Lines | undefined): number => (l?.head && l.head < l.ys.length - 1 ? l.head : 0)
 
-/** those it repeats at the top of the pages it goes on on */
-export function headOf(l: Lines | undefined, avail: number): number {
+/** those it repeats at the top of a page of that height, where it goes on with row `from` (which is below them) */
+export function headOf(l: Lines | undefined, avail: number, from = Infinity): number {
   const head = headRows(l)
-  return head && repeatsHead(l!.ys[head] - l!.ys[0], avail) ? head : 0
+  return head && from >= head && repeatsHead(l!.ys[head] - l!.ys[0], avail) ? head : 0
 }
 
 /**
@@ -801,6 +801,7 @@ function cutPages(
         while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
         last = !keeps[r]
         need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
+        if (last && r) need += leastOf(b, s, r) - (s.ys[r + 1] - s.ys[r])
       } else if (s.ps?.keepNext) need += Math.max(s.h + down, low)
       else {
         need += Math.max(firstPart(s) + down, low)
@@ -817,15 +818,30 @@ function cutPages(
     // what comes next is not measured yet
     return { need: 0, end: count }
   }
+  /**
+   * What row `r` of a table needs on the page of the rows above it that it is not cut from: all of it, but where only a
+   * merged cell joins it to them, and it may be cut, its first lines and the text of that cell
+   */
+  const leastOf = (t: Table, s: Shape, r: number): number => {
+    const h = s.ys[r + 1] - s.ys[r]
+    const row = s.keep?.has(r) && !setup?.widths ? s.l?.rows?.[r] : undefined
+    // (a row that is not there goes with the one above it, as in `keptRows`)
+    let above = r - 1
+    while (above > 0 && isHidden(t.rows[above])) above--
+    if (!row || row.exact || row.cantSplit || rowKeepsNext(t, above)) return h
+    return Math.min(h, cutRow({ ...row, want: 0 }, undefined, 0, true)!.h)
+  }
   /** of each row of a table, whether it keeps with what comes after it: worked out once for each table and page height */
-  const rowKeeps = new Map<Block, { avail: number; keeps: boolean[] }>()
+  const rowKeeps = new Map<Block, Map<number, boolean[]>>()
   const keptOf = (t: Table, s: Shape): boolean[] => {
-    let c = rowKeeps.get(t)
-    if (!c || c.avail !== avail) {
-      const h = (r: number) => (s.n === t.rows.length ? s.ys[r + 1] - s.ys[r] : 0)
-      rowKeeps.set(t, (c = { avail, keeps: keptRows(t, h, avail, (r) => !!s.keep?.has(r + 1)) }))
+    let of = rowKeeps.get(t)
+    if (!of) rowKeeps.set(t, (of = new Map()))
+    let keeps = of.get(avail)
+    if (!keeps) {
+      const rows = s.n === t.rows.length
+      of.set(avail, (keeps = keptRows(t, (r) => (rows ? s.ys[r + 1] - s.ys[r] : 0), avail, (r) => !!s.keep?.has(r + 1), (r) => (rows ? leastOf(t, s, r) : 0))))
     }
-    return c.keeps
+    return keeps
   }
   /** the block that calls each note first */
   const called = new Map<string, number>()
@@ -992,16 +1008,19 @@ function cutPages(
     const rows = b.t === 'tbl' && n === b.rows.length && !setup?.widths ? s.l?.rows : undefined
     /** the break row `k` goes on from, when a page cut it */
     let at: RowBreak | undefined
-    /** goes on in the next column or page (`page`: in the next page), with line / row `k` (0: all of it there) */
+    /** goes on in the next column or page (`page`: in the next page), with line / row `k` from its break `at` */
     const next = (k: number, page = false) => {
       const was = colW()
-      // (none of the block is left behind: its separator goes along)
-      if (!k) (y -= lead), (ink -= lead)
-      ;(page ? newPage : advance)(k ? i : (pend[0]?.i ?? i), k)
-      if (!k) (y += lead), (ink = y)
+      /** none of the block is left behind: its separator goes along */
+      const whole = !k && !at
+      if (whole) (y -= lead), (ink -= lead)
+      // (a page that has only the rest of a footnote is one of those the block is on, with none of its lines)
+      else (cur.end = i + 1), (cur.to = k), (cur.toRow = undefined)
+      ;(page ? newPage : advance)(whole ? (pend[0]?.i ?? i) : i, k, at)
+      if (whole) (y += lead), (ink = y)
       else lead = 0
       // (a block moved on whole takes its floats along; what goes on of one keeps its lines, as in the PDF)
-      if (!k) {
+      if (whole) {
         around(i, b)
         pushDown(b)
         if (wraps && (sig || wraps.beside.has(b))) {
@@ -1012,7 +1031,7 @@ function cutPages(
       } else if (sig) (cur.wraps ??= {})[i] = sig
       const w = colW()
       if (w === was) return
-      if (!k || w === undefined) s = shape(b)
+      if (whole || w === undefined) s = shape(b)
       else if (b.t === 'tbl') {
         const all = uneven!.whole(b, w)
         if (!all?.l || all.l.ys.length !== ys.length) return
@@ -1060,26 +1079,31 @@ function cutPages(
     }
     /**
      * the last cut where the part from `k` fits `room` and `ok` allows. Where it ends at a note that goes on, the keep
-     * rules do not choose (`cuts` still does)
+     * rules do not choose (`cuts` still does, but at the top of a page header rows are alone with such a note)
      */
     const best = (k: number, room: number, ok: (j: number) => boolean) => {
       let j = -1
       for (let x = k + 1; x < n && pieceInk(k, x) <= room + EPS; x++) {
         const c = notesOf(k, x)
         if (c && (pieceInk(k, x) + c.h > room + EPS || (c.upto !== undefined && c.upto < x))) break
-        if (c?.upto === x ? cuts(s, x) : ok(x)) j = x
+        if (c?.upto === x ? cuts(s, x) || (atTop() && x <= s.head && !s.keep?.has(x)) : ok(x)) j = x
       }
       return j
     }
     const begins = (r: number) => breaks.includes(r) && b.t === 'tbl' && n === b.rows.length && !s.keep?.has(r)
     for (let k = 0; ; ) {
+      // (header rows are repeated by the height of each page, which a tall header or footer makes less)
+      const head = headOf(s.l, avail)
+      if (head !== s.head) s = { ...s, head, headH: head ? ys[head] - ys[0] : 0 }
+      headH = k && k < heads ? 0 : s.headH
       // (a note that goes on has the rest of the page)
       if (fp.full) {
         next(k)
         continue
       }
-      // a row that begins a page (rows not measured one by one are not cut, nor those of a merged cell kept whole)
-      if (k && !at && begins(k) && cur.end > cur.start) {
+      // a row that begins a page (rows not measured one by one are not cut, nor those of a merged cell kept whole; not on
+      // a page that has nothing but the rest of a footnote above it, in the columns before)
+      if (k && !at && begins(k) && cur.end > cur.start && !(cur.start === i && cur.from === k)) {
         next(k, true)
         continue
       }
@@ -1096,7 +1120,7 @@ function cutPages(
         }
       }
       // rows that keep with the next are not parted from it (see `keep-rows.ts`)
-      if (b.t === 'tbl' && n === b.rows.length && i >= loose && !at) {
+      if (b.t === 'tbl' && n === b.rows.length && i >= loose) {
         const keeps = keptOf(b, s)
         let after = 0
         if (keeps[n - 1]) {
@@ -1105,7 +1129,7 @@ function cutPages(
         }
         // (rows one under the other have the gap between them; what ends a part has half of one)
         const above = apart ? pieceH(k, k) - (h - ys[n]) + apart / 2 : k > 0 ? headH : 0
-        const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, atTop(), after)
+        const upto = keepBreak(keeps, (r) => (r === k && at ? at.rest : ys[r + 1] - ys[r]), k, room - above, atTop(), after, (r) => leastOf(b, s, r))
         // (not after the header rows alone)
         if (upto !== undefined && upto < stop && (upto === k || (upto <= s.heads && !atTop()))) {
           next(k)
@@ -1113,6 +1137,7 @@ function cutPages(
         }
         if (upto !== undefined && upto < stop && cuts(s, upto) && fits(k, upto, room)) {
           place(k, upto)
+          at = undefined
           next(upto)
           k = upto
           continue
@@ -1128,18 +1153,25 @@ function cutPages(
       // the most lines / rows that fit
       let j = best(k, room, (x) => cuts(s, x) && kept(s, k, x))
       // the first row that does not fit, cut between lines of its cells into what is left
-      const first = k === 0 ? s.heads : k
-      const r = j < 0 ? first : j
-      const row = rows?.[r]
+      const first = !k || k < s.head ? s.heads : k
+      const top = j < 0 ? first : j
+      /** nothing but it, what it is not cut from, and header rows, on the page: what may not be cut is, when it is higher than a page */
+      const alone = atTop() && top === first
+      /** and a line of it goes there, whatever room is left (not below header rows that can end the page: none is left there) */
+      const force = alone && j < 0 && !(top > k && cuts(s, top))
+      // (there is no cut before a row that a merged cell joins to those above it: with them, as far as its text goes)
+      let r = top
+      while (r + 1 < n && s.keep?.has(r + 1) && (force || fits(k, r + 1, room))) r++
+      const above = notesOf(k, r)
+      // (no line of it goes below a note that goes on on the next page: see `notes-room.ts`)
+      const row = force || above?.upto === undefined ? rows?.[r] : undefined
       // (nor is that row the first after header rows not yet at the top of a page: they would stand alone with its start)
       // (a header row is cut only when it is higher than the page it begins)
       if (row && (r >= heads || (atTop() && row.h > avail)) && !(!atTop() && r === heads && r > k)) {
         // (what the part takes beside the text of that row: everything of one that ends where the row's text begins)
-        const before = notesOf(k, r)?.h ?? 0
+        const before = above?.h ?? 0
         const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 }) - before
-        /** nothing but it, and header rows, on the page: what may not be cut is, when it is higher than a page */
-        const force = atTop() && r === first
-        const whole = row.exact || (row.cantSplit && !(force && row.h > avail - headH)) || (!force && i >= loose && !!keptOf(b as Table, s)[r])
+        const whole = row.exact || (row.cantSplit && !(alone && ys[r] - ys[top] + row.h > avail - headH)) || (!alone && i >= loose && !!keptOf(b as Table, s)[r])
         let part = whole ? undefined : cutRow(row, r === k ? at : undefined, left, force)
         // (with the notes of the lines it takes: less of the row, until both go in)
         if (marks && part) {
@@ -1188,8 +1220,8 @@ function cutPages(
       place(k, j)
       // (`j` past `n`: a height that says nothing of the lines; every turn places some, so the block ends)
       if (j >= n) break
-      next(j)
       at = undefined
+      next(j)
       k = j
     }
     if (colW() !== undefined) note(b, h, s.l)
@@ -1229,8 +1261,9 @@ export function columnsOf(p: PageSlice): PageSlice[] {
     const col = { start: bi, from: k, used: p.used, ...(from ? { fromRow: from } : {}) }
     if (c + 1 === cuts.length) return { ...col, end: p.end, to: p.to, ...(p.toRow ? { toRow: p.toRow } : {}) }
     const [eb, ek, row] = cuts[c + 1]
-    if (row) return { ...col, end: eb + 1, to: ek + 1, toRow: row }
-    return { ...col, end: ek > 0 ? eb + 1 : eb, to: ek > 0 ? ek : undefined }
+    // (the next one begins where this one does: it has only the rest of a footnote)
+    if (row && row !== from) return { ...col, end: eb + 1, to: ek + 1, toRow: row }
+    return { ...col, end: ek > 0 || row ? eb + 1 : eb, to: ek > 0 || row ? ek : undefined }
   })
 }
 
@@ -1242,7 +1275,7 @@ export function columnAt(pages: PageSlice[], bi: number): number {
   return col
 }
 
-/** the lines / rows [from, to) of block `bi` that a page (or column) holds; to undefined: to its end */
+/** the lines / rows [from, to) of block `bi` that a page (or column) holds; to undefined: to its end; to = from: none of them, between two that hold some */
 export function pieceOf(p: PageSlice, bi: number): { from: number; to?: number; fromRow?: RowBreak; toRow?: RowBreak } {
   const first = bi === p.start
   const last = bi === p.end - 1
@@ -1319,7 +1352,7 @@ export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMa
         // (a floating table takes no place in the flow)
         if (p.stand?.[i] !== undefined) continue
         y += p.down?.[i] ?? 0
-        const head = b.t === 'tbl' && from ? headOf(l, p.area?.avail ?? secs[sec].avail) : 0
+        const head = b.t === 'tbl' && from ? headOf(l, p.area?.avail ?? secs[sec].avail, from) : 0
         // (a table that ends here: one that goes on is the last of its column)
         if (b.t === 'tbl') y += partHeight(gapOf(b), ys, h, n, head ? ys[head] - ys[0] : 0, from, z, fromRow)
         else y += (from ? -ys[from] : 0) + (z === n ? h : ys[z])
