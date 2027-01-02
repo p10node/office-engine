@@ -486,8 +486,15 @@
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
  *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: in a PlantUML sequence diagram `return` answers the message at which the running life line began, the life lines
+ *   of `autoactivate on` are drawn, `autonumber inc` begins the lower levels again, and a note beside a message that goes
+ *   to the left is on its own side of it (each copy reads the upload itself, and the picture is part of the document that
+ *   copies compare). A message with its color behind the head (`A <[#red]- B`) is drawn there, one that is `[hidden]` is
+ *   not, a participant declared again (`create X`, a second `participant X`) keeps its name and its kind, and what
+ *   follows a `ref over A` that `end` closes is no part of it. A diagram of nothing but messages with the color there
+ *   was not drawn and is now: see `DRAWN_REV`
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -516,7 +523,7 @@ export const MARKDOWN_RULE_REV = 164
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 165
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77

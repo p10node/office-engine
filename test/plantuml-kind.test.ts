@@ -90,6 +90,8 @@ const KINDS: Record<string, string[]> = {
     'A -> B : f(x)\n& note right: x\nnote across: all (of them)\nnote top: x (y)\n/ rnote over B\n(x)\nendrnote',
     'par\nA -> B : f(x)\nalso\nA -> C : g(x)\nend\nbreak (x)\ncritical [x]\npartition (x)\nelse\nend\nbox "A (x)"\nend box',
     'A -> B : f(x)\nB++ #red\nB--',
+    // (a message may be hidden; `-[norank]->` is of links alone)
+    'A --> B : f(x)\nA -[hidden]-> C',
     'A -> B : f(x)\ndestroy B',
     'A -> B : f(x)\n... (later) ...\n|||\n||45||\n...',
     'A -> B : f(x)\nskinparam componentStyle rectangle\n!pragma teoz true',
@@ -169,7 +171,6 @@ const KINDS: Record<string, string[]> = {
     'A::m --> C\nA --> C : f(x)',
     'A --> B : f(x)\nA --> C #red;line.dashed : g',
     'A --> B : x\nA --> C #line:red',
-    'A --> B : f(x)\nA -[hidden]-> C',
     'A --> B : f(x)\nA -[thickness=2]-> C',
     'A --> B : f(x)\nA -[norank]-> C',
     'database D {\n}\nA --> D : f(x)',
