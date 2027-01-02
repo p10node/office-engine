@@ -328,15 +328,18 @@ export function compare(a: Value, b: Value): number {
   return (a ? 1 : 0) - (b ? 1 : 0)
 }
 
+/** a whole number of at most 16 digits: two that differ are two card or account numbers, not the rest of a calculation */
+const wholeTo16 = (x: number) => Number.isInteger(x) && Math.abs(x) < 1e16
+
 /**
  * Two numbers as a rule or a filter of a sheet compares them: as a formula does, so that 0.7+0.1 is at least 0.8 for an
  * icon as it is for `=A2>=0.8`. (Excel's icons, color scales, bars and top 10 go by the last binary digit: of cells that
- * all show 0.8, one is yellow there and the others green.) But two whole numbers that differ stay two (1234567890123456 and the next one): whole
- * numbers are computed to their last digit, so what parts them is no rest of a calculation.
+ * all show 0.8, one is yellow there and the others green.) But two whole numbers that differ stay two, which `=` does not
+ * say of all with 16 digits: 1234567890123456 and the next one, 9876543210987654 and ...656.
  */
 export function compareNumbers(a: number, b: number): number {
   if (a === b) return 0
-  if (!(Number.isSafeInteger(a) && Number.isSafeInteger(b)) && numEq(a, b)) return 0
+  if (!(wholeTo16(a) && wholeTo16(b)) && numEq(a, b)) return 0
   return a < b ? -1 : 1
 }
 

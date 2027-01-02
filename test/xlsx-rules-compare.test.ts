@@ -94,6 +94,10 @@ describe('conditional formats', () => {
     const three = '<cfRule type="colorScale" priority="1"><colorScale><cfvo type="num" val="0"/><cfvo type="num" val="0.8"/><cfvo type="num" val="0.8"/><color rgb="FFFF0000"/><color rgb="FFFFFF00"/><color rgb="FF00FF00"/></colorScale></cfRule>'
     const step = await ruled([0.8, f('0.7+0.1'), 0], three)
     expect(step.looks.map((x) => x?.css?.background)).toEqual(['#00ff00', '#00ff00', '#ff0000'])
+    // (the least of them and the one in the middle are both 0.8: its cells have the color of the lower end)
+    const low = '<cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="FFFFFF00"/><color rgb="FF00FF00"/></colorScale></cfRule>'
+    const lower = await ruled([0.8, f('0.7+0.1'), 0.8, 1], low)
+    expect(lower.looks.map((x) => x?.css?.background)).toEqual(['#ff0000', '#ff0000', '#ff0000', '#00ff00'])
     const bars = await ruled(EIGHT, '<cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>')
     expect(new Set(bars.looks.map((x) => x?.bar?.to))).toEqual(new Set([0.9]))
   })
@@ -107,6 +111,17 @@ describe('conditional formats', () => {
     // (their 15 digits are rounded apart: they were no duplicates, and are none)
     const once = await ruled([1234567890123454, 1234567890123455], plain('type="duplicateValues"'))
     expect(once.looks.map((x) => !!x)).toEqual([false, false])
+  })
+
+  test('so are those above 2^53, as card numbers that begin with 9', async () => {
+    const cards = [9876543210987652, 9876543210987654, 9876543210987656]
+    const lit = await ruled(cards, icons(['type="num" val="0"', 'type="num" val="1"', 'type="num" val="9876543210987654"']))
+    expect(lit.looks.map((x) => x?.icon?.level)).toEqual([2, 3, 3])
+    const top = await ruled(cards, plain('type="top10" rank="1"'))
+    expect(top.looks.map((x) => !!x)).toEqual([false, false, true])
+    // (rounded apart at their 15th digit)
+    const twice = await ruled(cards.slice(1), plain('type="duplicateValues"'))
+    expect(twice.looks.map((x) => !!x)).toEqual([false, false])
   })
 })
 
@@ -144,6 +159,12 @@ describe('the filters of a file', () => {
     }
   })
 
+  test('a cell is equal by its number, also where it shows more decimals than the criterion has', async () => {
+    const list: CellSpec[][] = LIST.map(([v, kind]) => [typeof v === 'object' && v && 'f' in v ? f(v.f, 1) : { s: 1, v: v as number }, kind])
+    expect(await clear(await filtered(custom('equal', '0.3'), [3, 4, 5, 6, 7], list))).toEqual([6, 7])
+    expect(await clear(await filtered(custom('notEqual', '0.3'), [2, 3, 4, 5, 6, 7], list))).toEqual([2, 3, 4, 5])
+  })
+
   test('a top 10, and above average', async () => {
     // (the last of the first four is the typed 0.3)
     expect(await clear(await filtered('<top10 val="4" filterVal="0.3"/>', [3, 4, 5, 6, 7]))).toEqual([7])
@@ -171,6 +192,9 @@ describe('the filters of a file', () => {
     expect(await clear(await filtered(custom('equal', '1234567890123457'), [2, 3, 4], list))).toEqual([2, 4])
     expect(await clear(await filtered(custom('greaterThan', '1234567890123456'), [2, 3, 4], list))).toEqual([2])
     expect(await clear(await filtered(custom('notEqual', '1234567890123457'), [3, 4], list))).toEqual([3])
+    const cards = [[9876543210987652, 1], [9876543210987654, 2], [9876543210987656, 2]]
+    expect(await clear(await filtered(custom('equal', '9876543210987654'), [2, 3, 4], cards))).toEqual([2, 4])
+    expect(await clear(await filtered(custom('lessThan', '9876543210987654'), [3, 4], cards))).toEqual([3, 4])
   })
 
   test('the filter of a table decides in the same way which rows a group that opens leaves hidden', async () => {
@@ -229,6 +253,7 @@ test('Sort leaves the rows of values that are equal in their order, up and down,
 test('numbers that count as equal', () => {
   expect([compareNumbers(0.7 + 0.1, 0.8), compareNumbers(0.1 + 0.2, 0.3), compareNumbers(0.79, 0.8), compareNumbers(1, 0.9999999999999999)]).toEqual([0, 0, -1, 0])
   expect([compareNumbers(1234567890123456, 1234567890123457), compareNumbers(9007199254740991, 9007199254740990)]).toEqual([-1, 1])
+  expect([compareNumbers(9876543210987654, 9876543210987656), compareNumbers(-9876543210987654, -9876543210987656), compareNumbers(6.02e23, 0.1 * 6.02e24), compareNumbers(-6.02e23, -0.1 * 6.02e24)]).toEqual([-1, 1, 0, 0])
   const list = Float64Array.from([0.1, 0.3, 0.5, 0.5])
   expect([0.1 + 0.2, 0.3, 0.5, 0.4, 0, 1].map((x) => hasLike(list, x))).toEqual([true, false, false, false, false, false])
   expect(hasLike(new Float64Array(0), 1)).toBe(false)

@@ -75,7 +75,7 @@ export function criterionTest(c: Criterion, date1904: boolean): (text: string, n
 function customTest(op: string, val: string): (text: string, num: number) => boolean {
   const n = numberOf(val)
   // (numbers as a formula compares them: 0.1+0.2 is `= 0.3`, and not `> 0.3`)
-  const same = (num: number) => n !== undefined && !Number.isNaN(num) && compareNumbers(num, n) === 0
+  const same = (num: number) => n !== undefined && compareNumbers(num, n) === 0
   if (op === 'equal' || op === 'notEqual') {
     const is = op === 'equal'
     // (a blank cell: Excel writes a space for it)
