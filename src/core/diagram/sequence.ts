@@ -28,7 +28,7 @@ export interface SeqBox {
 export type MsgHead = 'filled' | 'open' | 'cross' | 'half' | 'none'
 
 export type SeqEvent =
-  | { t: 'msg'; from: string; to: string; text: string; dashed: boolean; head: MsgHead; both?: boolean; activate?: boolean; deactivate?: boolean; num?: string; /** its receiver begins here: the box stands at the end of the arrow */ creates?: boolean }
+  | { t: 'msg'; from: string; to: string; text: string; dashed: boolean; head: MsgHead; both?: boolean; activate?: boolean; deactivate?: boolean; num?: string; /** it has its room, its number and its life lines, and is not drawn */ hidden?: boolean; /** its receiver begins here: the box stands at the end of the arrow */ creates?: boolean }
   | { t: 'act'; who: string; on: boolean }
   | { t: 'note'; pos: 'left' | 'right' | 'over'; who: string[]; text: string }
   | { t: 'block'; kind: string; label: string; fill?: string }
@@ -53,8 +53,8 @@ export class SequenceBuilder {
   readonly s: Sequence = { participants: [], events: [] }
   private ids = new Map<string, Participant>()
   private open?: number
-  /** the numbering of the messages: the number of the next one (several levels: 1.2.3), how it counts, how it is written */
-  private numbers = { on: false, at: [1], step: 1, format: '' }
+  /** the numbering of the messages: the number of the next one (several levels: 1.2.3, each with the sign before it), how it counts, how it is written */
+  private numbers = { on: false, at: [1], before: [''], step: 1, format: '' }
   /** those a message has reached or left */
   private met = new Set<string>()
   /** those told to begin at a message that has not come yet, each with what to do when it does not come */
@@ -67,8 +67,10 @@ export class SequenceBuilder {
   autonumber(op: 'start' | 'stop' | 'resume', o: { start?: string; step?: number; format?: string } = {}) {
     const n = this.numbers
     n.on = op !== 'stop'
-    if (op === 'start') Object.assign(n, { at: (o.start ?? '1').split('.').slice(0, 8).map(Number), step: o.step ?? 1, format: o.format ?? '' })
-    else {
+    if (op === 'start') {
+      const levels = [...(o.start ?? '1').matchAll(/(\D*)(\d+)/g)].slice(0, 8)
+      Object.assign(n, { at: levels.map((m) => Number(m[2])), before: levels.map((m) => m[1]), step: o.step ?? 1, format: o.format ?? '' })
+    } else {
       if (o.step !== undefined) n.step = o.step
       if (o.format !== undefined) n.format = o.format
     }
@@ -87,9 +89,9 @@ export class SequenceBuilder {
   }
 
   private number(): string {
-    const { at, format, step } = this.numbers
+    const { at, before, format, step } = this.numbers
     const digits = /[0#]+/.exec(format)
-    const own = at.join('.')
+    const own = at.map((n, k) => before[k] + n).join('')
     const out = digits ? format.slice(0, digits.index) + own.padStart(Math.min(12, digits[0].split('0').length - 1), '0') + format.slice(digits.index + digits[0].length) : format + own
     at[at.length - 1] += step
     return out
@@ -120,14 +122,24 @@ export class SequenceBuilder {
     return this.ids.has(id)
   }
 
+  /** a participant that is there goes to the end of the row, and into the box that is open */
+  last(id: string) {
+    const p = this.participant(id)
+    this.s.participants.splice(this.s.participants.indexOf(p), 1)
+    this.s.participants.push(p)
+    p.box = this.open
+  }
+
   /**
    * `create X`: X begins at the first message another sends it, and not in the row at the top. Where there is none
    * (X sends first, or has had a message already) it stands in the row as all others do, and `missed` is called.
+   * Without `missed` the message is there, `A -> X **`: an X that waits for one begins at it.
    */
-  create(id: string, missed: () => void) {
-    if (this.met.has(id)) return missed()
+  create(id: string, missed?: () => void) {
+    if (this.met.has(id)) return missed?.()
+    if (!missed && this.coming.has(id)) return
     this.coming.get(id)?.()
-    this.coming.set(id, missed)
+    this.coming.set(id, missed ?? (() => {}))
   }
 
   /** no message can begin those any more that are still to come */
@@ -143,7 +155,7 @@ export class SequenceBuilder {
       this.participant(e.to)
       if (e.from !== e.to && this.coming.delete(e.to)) e.creates = true
       for (const id of [e.from, e.to]) {
-        this.met.add(id)
+        if (!e.hidden) this.met.add(id)
         this.coming.get(id)?.()
         this.coming.delete(id)
       }
@@ -414,11 +426,13 @@ export function renderSequence(s: Sequence): Rendered {
         const th = text.length * MLH
         const paint = { stroke: THEME.line, sw: 1.4, dash: e.dashed ? '6 4' : undefined }
         const nw = num(e.num)
+        // (one that is hidden is drawn on sheets nobody sees)
+        const [mid, front] = e.hidden ? [new Svg(), new Svg()] : [svgMid, svgFront]
         if (a === b) {
           y += th + 4
           const x0 = actX(a, 1)
           const loopW = 34
-          svgMid.poly(
+          mid.poly(
             [
               [x0, y],
               [x0 + loopW, y],
@@ -428,9 +442,9 @@ export function renderSequence(s: Sequence): Rendered {
             paint,
             false,
           )
-          arrowHead(svgMid, e.head, x0, y + 20, -1)
-          svgFront.text(x0 + 6 + nw, y - 4 - th / 2, text, { size: MSG })
-          if (e.num) numberBadge(svgFront, x0, y, e.num)
+          arrowHead(mid, e.head, x0, y + 20, -1)
+          front.text(x0 + 6 + nw, y - 4 - th / 2, text, { size: MSG })
+          if (e.num) numberBadge(front, x0, y, e.num)
           touch(cx[a] - 10, x0 + loopW + 6 + nw + Math.max(...text.map((l) => textWidth(l, MSG))))
           y += 20
           if (e.activate) activate(b, y)
@@ -446,11 +460,11 @@ export function renderSequence(s: Sequence): Rendered {
         if (e.activate) activate(b, y)
         const x1 = actX(a, dir)
         const x2 = e.creates ? cx[b] - (dir * boxes[b].w) / 2 : actX(b, -dir)
-        svgMid.line(x1, y, x2, y, paint)
-        arrowHead(svgMid, e.head, x2, y, dir)
-        if (e.both) arrowHead(svgMid, e.head, x1, y, -dir)
-        svgFront.text((x1 + x2) / 2 + (dir * nw) / 2, y - 5 - th / 2, text, { anchor: 'middle', size: MSG })
-        if (e.num) numberBadge(svgFront, x1, y, e.num)
+        mid.line(x1, y, x2, y, paint)
+        arrowHead(mid, e.head, x2, y, dir)
+        if (e.both) arrowHead(mid, e.head, x1, y, -dir)
+        front.text((x1 + x2) / 2 + (dir * nw) / 2, y - 5 - th / 2, text, { anchor: 'middle', size: MSG })
+        if (e.num) numberBadge(front, x1, y, e.num)
         if (e.deactivate) deactivate(a, y)
         touch(Math.min(cx[a], cx[b]), Math.max(cx[a], cx[b]))
         if (e.creates) touch(cx[b] - boxes[b].w / 2, cx[b] + boxes[b].w / 2)

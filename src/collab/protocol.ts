@@ -489,7 +489,10 @@
  * - 165: in a PlantUML sequence diagram `return` answers the message at which the running life line began, the life lines
  *   of `autoactivate on` are drawn, `autonumber inc` begins the lower levels again, and a note beside a message that goes
  *   to the left is on its own side of it (each copy reads the upload itself, and the picture is part of the document that
- *   copies compare)
+ *   copies compare). A message with its color behind the head (`A <[#red]- B`) is drawn there, one that is `[hidden]` is
+ *   not, a participant declared again (`create X`, a second `participant X`) keeps its name and its kind, and what
+ *   follows a `ref over A` that `end` closes is no part of it. A diagram of nothing but messages with the color there
+ *   was not drawn and is now: see `DRAWN_REV`
  */
 export const OPS_REV = 165
 
@@ -520,7 +523,7 @@ export const MARKDOWN_RULE_REV = 164
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 165
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77

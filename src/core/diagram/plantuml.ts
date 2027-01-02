@@ -499,27 +499,37 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
 /** the first line of a note, or of a `ref`, whose text is on the lines after it */
 const NOTE_BEGINS = /^(?:\/\s*)?(?:floating\s+)?[rh]?note\b(?:[^:"]|::)*$|^ref\s+over\b[^:]*$/i
 const NOTE_ENDS = /^end\s*(?:[rh]?note|ref)$/i
+const REF_ENDS = /^end(?:\s*(?:[rh]?note|ref))?$/i
+
+/** what ends the text that a line begins: `end` alone is enough for a `ref` */
+const endOfNote = (begins: string): RegExp => (/^ref\b/i.test(begins) ? REF_ENDS : NOTE_ENDS)
 
 /** the lines but for those in a note: what a note says tells nothing of the diagram around it */
 function withoutNotes(lines: string[]): string[] {
-  const ends = lines.flatMap((l, k) => (NOTE_ENDS.test(l) ? [k] : []))
-  if (!ends.length) return lines
   const out: string[] = []
-  let next = 0
+  /** how far the search for an end has come, for notes and for `ref`s */
+  const seen = new Map<RegExp, number>()
   for (let k = 0; k < lines.length; k++) {
     out.push(lines[k])
     if (!NOTE_BEGINS.test(lines[k])) continue
-    while (next < ends.length && ends[next] <= k) next++
+    const end = endOfNote(lines[k])
+    let next = Math.max(seen.get(end) ?? 0, k + 1)
+    while (next < lines.length && !end.test(lines[next])) next++
+    seen.set(end, next)
     // (one that is never closed takes nothing with it)
-    if (next < ends.length) k = ends[next]
+    if (next < lines.length) k = next
   }
   return out
 }
 
+/** the color or style of an arrow: `-[#red]->` (`[Web]-> B` links a component) */
+const ARROW_STYLE = '\\[(?:#|(?:bold|dashed|dotted|hidden)\\b)[^[\\]]*\\]'
+const ARROW_STYLES = new RegExp(`(-)\\[[^[\\]]*\\]|${ARROW_STYLE}`, 'gi')
+
 /** a message with one end outside the diagram: `[-> A`, `A ->]`, `?-> A` (`[x-ray] --> A` links a component) */
 function oneEnded(l: string): boolean {
-  const head = l.split(':')[0].replace(/-\[[^\[\]]*\]/g, '-')
-  return /[-<>]/.test(head) && (/^(?:\{\w+\}\s*)?[\[?][ox]?[<\\\/-][^\[\]]*$/.test(head) || /^[^\[\]]*[-\\\/>][ox]?[\]?](?:\s*(?:\+\+|--))?\s*$/.test(head))
+  const head = l.split(':')[0].replace(ARROW_STYLES, '$1')
+  return /[-<>]/.test(head) && (/^(?:\{\w+\}\s*)?[\[?][ox]?[<\\\/-][^\[\]]*$/i.test(head) || /^[^\[\]]*[-\\\/>][ox]?[\]?](?:\s*(?:\+\+|--))?\s*$/i.test(head))
 }
 
 /**
@@ -528,18 +538,18 @@ function oneEnded(l: string): boolean {
  */
 const OF_SEQUENCE = new RegExp(
   [
-    String.raw`(?:create\s+)?(?:participant|actor|boundary|control|entity|database|collections|queue)\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*")(?:\s+as\s+(?:[\w.$\u00C0-\uFFFF]+|"[^"]*"))?(?:\s*<<[^>]*>>)*(?:\s+order\s+-?\d+)?(?:\s+#\S+)?$`,
+    String.raw`(?:create\s+)?(?:participant|actor|boundary|control|entity|database|collections|queue)\s+(?:[\w.$@\u00C0-\uFFFF]+|"[^"]*")(?:\s+as\s+(?:[\w.$@\u00C0-\uFFFF]+|"[^"]*"))?(?:\s*<<[^>]*>>)*(?:\s+order\s+-?\d+)?(?:\s+#\S+)?$`,
     String.raw`(?:create|activate|deactivate|destroy)\s|deactivate$|(?:autonumber|return)(?![\w-])|ref\s+over\s`,
     String.raw`(?:[\/&]\s*)?[rh]?note\s+(?:left|right|over|across|(?:top|bottom)(?!\s+of))\b(?!\s+on\s+link)`,
     String.raw`(?:alt|opt|loop|par2?|break|critical|group|partition|else|also|end|box)(?![\w-])(?!.*\{$)`,
     String.raw`==.*==$|\.\.\.(?:.*\.\.\.)?$|\|\|\d*\|\|$|\|\|\|$`,
-    String.raw`\{\w+\}\s*<-+>|[\w.$\u00C0-\uFFFF]+\s*(?:\+\+|--)\s*(?:#\w+)?$`,
+    String.raw`\{\w+\}\s*<-+>|[\w.$@\u00C0-\uFFFF]+\s*(?:\+\+|--)\s*(?:#\w+)?$`,
   ].map((l) => `^(?:${l})`).join('|'),
   'i',
 )
 
-/** an arrow of links alone: `-[hidden]->` */
-const OF_LINKS = /-\[[^\]]*\b(?:hidden|norank|thickness)\b/
+/** an arrow of links alone: `-[norank]->` */
+const OF_LINKS = /-\[[^\]]*\b(?:norank|thickness)\b/
 
 /**
  * Whether all lines are of a sequence diagram. PlantUML takes a text for one first, and for another when a line of it
@@ -560,7 +570,7 @@ function ofMessages(lines: string[]): boolean {
 function umlKind(lines: string[], elements = false): 'activity' | 'sequence' | 'state' | 'description' {
   if (!elements && ofMessages(lines)) return 'sequence'
   // (the slant of a message and the marks of its time say nothing of the kind)
-  lines = lines.map((l) => l.replace(/(->|<-)\(\d+\)(?=\s)/, '$1').replace(/^(?:\{\w+\}|&)\s*/, ''))
+  lines = lines.map((l) => l.replace(SLANT, '$1').replace(/^(?:\{\w+\}|&)\s*/, ''))
   const has = (re: RegExp) => lines.some((l) => re.test(l))
   // `:Main Admin: as Admin` or `:Admin: --> (Use)` is an actor, not an action (actions run on to a closing `;`)
   const actor = /^:[^:;]+:\/?(?:\s+as\s|\s*<<|\s*[-.=<o*~#][^;]*$|\s*$)/
@@ -611,6 +621,9 @@ function ground(colors: string): string | undefined {
   return last ? color(last) ?? color('#' + last) : undefined
 }
 
+/** the `<` of a type in a name, `List<Employee>`: it begins none of the tags a label may have */
+const OF_TYPE = /(?<!<)<(?![<\/&]|(?:b|i|u|s|w|br|font|color|size|back|code|plain|strike|sub|sup)\b)/g
+
 const KIND: Record<string, PKind> = dict({ participant: 'participant', actor: 'actor', boundary: 'boundary', control: 'control', entity: 'entity', database: 'database', collections: 'collections', queue: 'queue' })
 
 /** `switched`: before which lines `autoactivate` is switched on or off */
@@ -637,16 +650,19 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
   }
   /** a message, and what it does to the life lines: `++` begins one of its receiver, `--` ends one of its sender */
   const send = (msg: Message, num: number, l: string) => {
-    const { from, to, text, dashed, head, both } = msg
+    const { from, to, text, dashed, head, both, hidden } = msg
     const drawn = !!from && !!to
     // (at one from or to the outside the first sign counts alone)
-    const act = msg.act?.slice(0, drawn ? undefined : 2) ?? (!auto || head === 'cross' ? '' : dashed ? '--' : '++')
-    if (drawn) b.push({ t: 'msg', from, to, text, dashed, head, both, activate: act.includes('++'), deactivate: act.includes('--') })
+    const act = msg.act?.slice(0, drawn ? undefined : 2) ?? (!auto || head === 'cross' ? '' : dashed && !hidden ? '--' : '++')
+    // (`A -> A --++`: the life line that runs ends, then the next one begins)
+    const again = act === '--++' && from === to
+    if (drawn) b.push({ t: 'msg', from, to, text, dashed, head, both, hidden, activate: act.includes('++') && !again, deactivate: act.includes('--') })
     else {
       // (one end is outside the diagram: named as not drawn, but it has its number, and its life line)
-      left.add(num, l)
+      if (!hidden) left.add(num, l)
       b.skip()
     }
+    if (again) b.push({ t: 'act', who: to, on: true })
     last = msg
     near = true
     for (const sign of act.match(/\+\+|--/g) ?? []) {
@@ -664,7 +680,7 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
   }
   for (let [k, l] of lines.entries()) {
     if (noteLines) {
-      if (/^end\s*(note|ref|rnote|hnote)$/i.test(l)) {
+      if (endOfNote(noteAt.l).test(l)) {
         if (note && note.who.length) b.push({ t: 'note', pos: note.pos, who: note.who, text: pText(noteLines.join('\n')) })
         else left.add(noteAt.line, noteAt.l)
         noteLines = null
@@ -677,9 +693,9 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
     // (before all others: a participant may be called `end`, `loop` or `database`)
     const msg = message(l)
     if (msg) {
-      // (`A <- B`: A is on the left, though B sends)
-      for (const [name, label] of msg.ends) b.participant(name, { label })
-      if (msg.act === '**') b.create(msg.to, () => {})
+      // (`A <- B`: A is on the left, though B sends; one that is there keeps its long name)
+      for (const [name, label] of msg.ends) if (!b.has(name)) b.participant(name, { label })
+      if (msg.act === '**') b.create(msg.to)
       send(msg, nums[k], l)
       if (msg.act === '!!') b.push({ t: 'destroy', who: msg.to })
       continue
@@ -695,7 +711,12 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
       const kinds = (rest.match(/<<[^>]*>>/g) ?? []).map(stereotype).filter(Boolean)
       rest = rest.replace(/<<[^>]*>>/g, '').trim()
       const { id: pid, label } = nameAlias(rest)
-      b.participant(pid, { kind: m[2] ? KIND[m[2].toLowerCase()] : undefined, label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      // (the first declaration counts: one that comes again moves X to the end of the row; `create X` alone begins it later)
+      if (!b.has(pid)) b.participant(pid, { kind: m[2] ? KIND[m[2].toLowerCase()] : undefined, label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      else if (m[2] || label !== pid || kinds.length || order) {
+        b.last(pid)
+        continue
+      }
       // (PlantUML refuses a text where another message comes first: here the line is named)
       if (m[1]) b.create(pid, () => left.add(nums[k], l))
       continue
@@ -718,7 +739,7 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
     if ((m = /^return\b(?:\s*#\w+(?=\s))?\s*(.*)$/i.exec(l))) {
       // (where no message began a life line that runs, the last message is answered, and none ends)
       const call = calls[calls.length - 1] ?? last
-      if (call) send({ ...call, from: call.to, to: call.from, text: pText(m[1]), dashed: true, act: calls.length ? '--' : '' }, nums[k], l)
+      if (call) send({ ...call, from: call.to, to: call.from, text: pText(m[1]), dashed: true, hidden: false, act: calls.length ? '--' : '' }, nums[k], l)
       else left.add(nums[k], l)
       continue
     }
@@ -799,7 +820,7 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
       continue
     }
     // `A++` is `activate A`
-    if ((m = /^([\w.$\u00C0-\uFFFF]+)\s*(\+\+|--)\s*(?:#\w+)?$/.exec(l)) && b.has(m[1])) {
+    if ((m = /^([\w.$@\u00C0-\uFFFF]+)\s*(\+\+|--)\s*(?:#\w+)?$/.exec(l)) && b.has(m[1])) {
       live(m[1], m[2] === '++')
       continue
     }
@@ -811,6 +832,8 @@ function sequence({ lines, nums, left }: Read, switched: Map<number, boolean>) {
   b.settle()
   // (who is named by such messages alone is not in the row)
   b.s.events = b.s.events.filter((e) => e.t !== 'act' || b.has(e.who))
+  // (one that no line declares shows its name, which may have line breaks)
+  for (const p of b.s.participants) if (p.label === p.id) p.label = pText(p.id.replace(OF_TYPE, '&lt;')) || p.id
   // (the lines of a note that nothing closes are in no drawing)
   for (const x of [...frames, ...grouped, ...(noteLines ? [noteAt] : [])]) left.unclosed(x.line, x.l)
   // (sorting leaves those of one place as they were declared)
@@ -831,9 +854,10 @@ function autonumber(b: SequenceBuilder, rest: string): boolean {
   else if (op === 'inc') b.increment(words[1] ? Math.max(0, words[1].toUpperCase().charCodeAt(0) - 65) : undefined)
   else {
     if (op === 'resume') words.shift()
-    if (words.some((w) => !/^\d+(?:[.;,:]\d+)*$/.test(w))) return false
+    // (the start may have levels, `1.1-1`, the step is a number)
+    if (words.some((w, k) => !(k || op === 'resume' ? /^\d+(?:\.\d+)?$/ : /^\d+(?:[^\p{L}\p{N}\s]{1,9}\d+)*$/u).test(w))) return false
     if (op === 'resume') b.autonumber('resume', { step: words[0] ? Number(words[0]) : undefined, format })
-    else b.autonumber('start', { start: words[0]?.replace(/[;,:]/g, '.'), step: words[1] ? Number(words[1]) : undefined, format })
+    else b.autonumber('start', { start: words[0], step: words[1] ? Number(words[1]) : undefined, format })
   }
   return true
 }
@@ -841,7 +865,13 @@ function autonumber(b: SequenceBuilder, rest: string): boolean {
 // In the patterns of this file, a part that may be absent takes the white space before it: `(?:\s*x)?(?:\s*y)?\s*$`,
 // not `\s*(x)?\s*(y)?$`. Written the second way, a run of spaces is shared out between the `\s*` in every way there
 // is before the line is given up: with five of them, a line of 800 spaces took half a minute.
-const ARROW = /^([[\]?]|[\w.$À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-+|\.{1,2})(?:\[[^\]]*\](-*))?(>>?|[\\/]{1,2})?([ox](?=[[\]?\s"]))?(?:\s*([[\]?]|[\w.$À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
+const ARROW = /^([[\]?]|[\w.$@À-￿]+|"[^"]+")?\s*(<<?|[\\/]{1,2})?(-+|\.{1,2})(?:\[([^\]]*)\](-*))?(>>?|[\\/]{1,2})?([oxOX](?=[[\]?\s"]))?(?:\s*([[\]?]|[\w.$@À-￿]+|"[^"]+"))?(?:\s*(\+\+--|--\+\+|\+\+|--|\*\*|!!))?(?:\s*:\s*(.*))?\s*$/u
+
+/** the style of an arrow before its line, `A[#red]-> B`, `A <[#red]- B`, and a name before it */
+const STYLE_FIRST = new RegExp(`(?!^)(${ARROW_STYLE})(-+)`, 'i')
+
+/** the slant of an arrow: `->(30) B`, `A (30)<-` (`->(30)` links a use case) */
+const SLANT = /([-\]]>>?|<-)\(\d+\)(?=\s*[\w"$@À-￿])|(?<=[\s\w"$@À-￿])\(\d+\)(?=<)/gu
 
 interface Message {
   /** the names of its ends; that of one outside the diagram (`[-> A`, `A ->]`, `?-> A`, `-> A`) is empty */
@@ -853,6 +883,8 @@ interface Message {
   dots: boolean
   head: MsgHead
   both: boolean
+  /** `-[hidden]->`: it has its place and its number, and is not drawn */
+  hidden: boolean
   act?: string
   /** its ends as they are written, from left to right, each with the name given there: `"Long name" as L <- B` */
   ends: [id: string, label?: string][]
@@ -871,39 +903,46 @@ function message(l: string): Message | null {
 function arrow(l: string): Message | null {
   const colon = /:(?!:)/.exec(l.replace(/"[^"]*"/g, (q) => ' '.repeat(q.length)))?.index ?? l.length
   // (most lines that are none have no arrow)
-  if (!/[<>\\/]|-x\s/.test(l.slice(0, colon))) return null
+  if (!/[<>\\/]|[-\]]x\s/i.test(l.slice(0, colon))) return null
   const named = new Map<string, string>()
+  // (what is in quotes is a name, whatever signs are in it: only its place is kept here)
+  const names: string[] = []
   const head = l
     .slice(0, colon)
+    .replace(/"([^"]+)"/g, (_, name: string) => `"${names.push(name) - 1}"`)
     .replace(/^(?:\{\w+\}\s*|&\s*)+/, '')
-    .replace(/(->|<-)\(\d+\)(?=\s)|(?<=\s)\(\d+\)(?=<)/, '$1')
-    .replace(/(?<=\s)#\w+(?=\s*$)/, '')
-    .replace(/("[^"]*")\s+as\s+([\w.$]+)/g, (_, label: string, id: string) => {
-      named.set(id, pText(label))
-      return id
+    .replace(SLANT, '$1')
+    .replace(/(?<=\s|\+\+|--|\*\*|!!)#\w+(?=\s*$)/, '')
+    .replace(/"(\d+)"\s+as\s+([\w.$@À-￿]+)|(?<![\w.$@À-￿])([\w.$@À-￿]+)\s+as\s+"(\d+)"/g, (_, k: string, id: string, first: string, n: string) => {
+      named.set(id ?? first, pText(names[Number(k ?? n)]))
+      return id ?? first
     })
+    .replace(STYLE_FIRST, '$2$1')
   // "o->", "x<-", `o\\--`: marks before the arrow, a space after the name (`Hugo->B` is Hugo's), none after `[`
   let before = ''
   const m = ARROW.exec(
-    head.replace(/^(\S+\s+|[[\]?])([ox])(?=[<\\\/-])/, (_, name: string, mark: string) => {
-      before = mark
+    head.replace(/^(\S+\s+|[[\]?])([ox])(?=[<\\\/-])/i, (_, name: string, mark: string) => {
+      before = mark.toLowerCase()
       return name
     }) + l.slice(colon),
   )
   if (!m) return null
-  const [, a = '', left, line, more, right, mark, z = '', act, text] = m
+  const [, a = '', left, line, style = '', more = '', right, sign = '', name, act, text] = m
+  // (`A ->x : hi`: with no name behind it, x is one)
+  const [mark, z] = name ? [sign.toLowerCase(), name] : ['', sign]
   if (!left && !right && mark !== 'x') return null
   if (!a && !z) return null
-  const clean = (s: string) => s.replace(/^"(.*)"$|^[[\]?]$/, '$1')
+  const clean = (s: string) => (s[0] === '"' ? names[Number(s.slice(1, -1))] : s.replace(/^[[\]?]$/, ''))
   const headOf = (s: string): MsgHead => (s === '>>' || s === '<<' ? 'open' : /[\\/]/.test(s) ? 'half' : 'filled')
   const back = !!left && !right
   return {
     from: clean(back ? z : a),
     to: clean(back ? a : z),
-    dashed: line.length + (more?.length ?? 0) > 1 || line[0] === '.',
+    dashed: line.length + more.length > 1 || line[0] === '.' || /\b(?:dashed|dotted)\b/i.test(style),
     dots: line[0] === '.',
     head: back ? (before === 'x' ? 'cross' : headOf(left)) : mark === 'x' ? 'cross' : headOf(right),
     both: !!left && !!right,
+    hidden: /\bhidden\b/i.test(style),
     act,
     text: pText(text ?? ''),
     ends: [clean(a), clean(z)].map((id) => [id, named.get(id)]),
