@@ -95,12 +95,14 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
   const left = new Undrawn('PlantUML', (line) => raw[line - at])
   const expanded = preprocess({ lines: checked(raw), nums: raw.map((_, k) => at + k) }, left)
   checked(expanded.lines)
-  const { lines, nums, title, dir, separator, elements, footer } = clean(expanded, left)
+  const { lines, nums, within, title, dir, separator, elements, footer } = clean(expanded, left, kind !== 'uml')
   const read = { lines, nums, left }
+  // (the members of a class, and what a note or an action says, tell nothing of the diagram around them)
+  const outer = lines.filter((_, k) => !within[k])
   // kinds PlantUML writes inside @startuml: they would otherwise be read as a description diagram and come out empty or bogus
   const inner =
-    lines.find((l) => /^(nwdiag|blockdiag|actdiag|packetdiag|rackdiag|seqdiag)\s*\{/.test(l))?.match(/^\w+/)?.[0] ??
-    (lines.some((l) => /^(robust|concise|clock|binary|analog)\s+("|\w+\s+(as|with)\b)/.test(l)) ? 'timing' : '')
+    outer.find((l) => /^(nwdiag|blockdiag|actdiag|packetdiag|rackdiag|seqdiag)\s*\{/.test(l))?.match(/^\w+/)?.[0] ??
+    (outer.some((l) => /^(robust|concise|clock|binary|analog)\s+("|\w+\s+(as|with)\b)/.test(l)) ? 'timing' : '')
   if (kind === 'uml' && inner) throw new DiagramError(`PlantUML “${inner}” diagrams are not supported yet`)
   switch (kind) {
     case 'uml':
@@ -111,7 +113,7 @@ function parseBlock(kind: string, raw: string[], at: number): Model {
     default:
       throw new DiagramError(`PlantUML “${kind}” diagrams are not supported yet`)
   }
-  switch (umlKind(withoutNotes(lines), elements)) {
+  switch (umlKind(outer, elements)) {
     case 'activity':
       return { t: 'graph', graph: { ...activity(read), title }, left }
     case 'sequence':
@@ -145,6 +147,18 @@ const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** characters the definitions of a text may put into it, in all */
 const MAX_EXPANDED = 2_000_000
+
+/**
+ * A line without the comments that begin it or end it. Elsewhere in a line the signs are text (`roots: ['/login', '/']`),
+ * but for `/'''…'''/`. One over several lines begins on a line of its own: see `clean`.
+ */
+const uncommented = (l: string): string =>
+  l.includes("/'")
+    ? l
+        .replace(/^(\s*)\/'.*?'\//, '$1')
+        .replace(/\/'(?:(?!\/').)*'\/\s*$/, '')
+        .replace(/\/'''.*?'''\//g, '')
+    : l
 
 /** `!define`, `!$var`, `!undef`, `!if` / `!ifdef` / `!ifndef` / `!else` / `!endif`: expanded in place (other `!` lines are left for `clean`) */
 function preprocess({ lines: raw, nums }: Lines, left: Undrawn): Lines {
@@ -212,7 +226,7 @@ function preprocess({ lines: raw, nums }: Lines, left: Undrawn): Lines {
   }
   const on = () => stack.every((f) => f.on)
   for (const [k, line] of raw.entries()) {
-    const t = line.trim()
+    const t = uncommented(line).trim()
     let m: RegExpExecArray | null
     if (!t.startsWith('!')) {
       if (on()) at.push(nums[k]), out.push(expand(line))
@@ -340,6 +354,32 @@ function joined(raw: string[], k: number): { line: string; last: number } | null
   return null
 }
 
+/** the first line of a note, or of a `ref`, whose text is on the lines after it */
+const NOTE_BEGINS = /^(?:\/\s*)?(?:floating\s+)?[rh]?note\b(?!\s*"[^"]*"\s+as\s)(?:[^:"]|::|"[^"]*")*$|^ref\s+over\b[^:]*$/i
+const NOTE_ENDS = /^end\s*(?:[rh]?note|ref)$/i
+
+/** the words that declare a class or an object (`object -> B` is a link); a brace behind one begins its body, the lines down to the `}` */
+const DECLARES_CLASS =
+  /^(?:abstract|class|interface|enum|annotation|struct|protocol|entity|exception|metaclass|stereotype|dataclass|record|object|map|json)\s(?!\s*[^\s"]*(?:->|<-|--|\.\.))/
+
+/** the first line of an action whose text goes on below to a `;` (`:Guest: as g` is an actor) */
+const ACTION_BEGINS = /^\s*(?:#\w+(?:[-\\|/]\w+)?)?:/
+const TEXT_BEGINS = /^(?:#\w+(?:[-\\|/]\w+)?)?:(?![^:;]+:\/?(?:\s+as\s|\s*<<|\s*[-.=<o*~#]|\s*$))/
+/** and that of a box of a mind map (`*:one` in an activity is an item of a list, of one line) */
+const BOX_BEGINS = /^[*+\-#]+_?(?:\s*\[#\w+\])?\s*:/
+const TEXT_ENDS = /;\s*(?:<<[^<>]+>>\s*)*(?:\[\[[^[\]]*\]\]\s*)?$/
+
+/** a rule of more signs than an arrow has: the patterns of links are slow on it */
+const RULE = /[-.=~]{99}/
+
+/** the words that begin a directive of one line, which may be the names of things too */
+const TITLES = /^\s*(?:title|header|footer|caption)\b/i
+const WORDS = /\b(?:title|header|footer|caption|skinparam|hide|show|remove|restore|scale|page|newpage|mainframe|sprite|set|allow_?mixing|autoactivate)\b/i
+/** how a link begins whose first end is one word, with a member of it or a number behind it (`scale .5` is none) */
+const LINK_BEGINS = /^\w+(?:::[^\s:]+)?\s*(?:"[^"]*"\s*)?[<>*o#x+^{}|()0@:_\\\/]{0,3}[-.](?!\d)/
+/** a mark that only the links between classes have */
+const CLASS_MARK = /[*o#+^{}|]/
+
 /** of the lines `clean` leaves out, those PlantUML has no use for in a sequence diagram */
 const ELEMENTS_ONLY = /^(?:(?:left\s+to\s+right|top\s+to\s+bottom)\s+direction$|set\s+(?:namespaceSeparator|separator)\s|allow_?mixing$|(?:hide|show|remove|restore)\s+(?!footbox|unlinked|stereotype)[\w@$*<"])/i
 
@@ -350,10 +390,103 @@ const ELEMENTS_ONLY = /^(?:(?:left\s+to\s+right|top\s+to\s+bottom)\s+direction$|
  * `<style>` (looks), `hide` / `show` / `remove` / `restore` (filters), `scale`, `page`, `newpage` (paper), `header`,
  * `footer`, `caption`, `legend`, `mainframe` (words around the diagram), `sprite` (icons), `set`, `allowmixing`,
  * `autoactivate` (switches), every other `!` line of the preprocessor, and what `NO_PICTURE` and `unaddressed` take.
+ * Not where such a word begins a member of a class, or a line of a note, an action or one of the `boxes` of a mind map.
  */
-function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
+function clean({ lines: raw, nums }: Lines, left: Undrawn, boxes: boolean): Lines & { within: boolean[]; title?: string; dir?: 'LR' | 'TB'; separator?: string; elements?: boolean; footer?: boolean } {
   const lines: string[] = []
   const at: number[] = []
+  /** of each of those lines whether it is one of a text that began before it: of `inText` */
+  const within: boolean[] = []
+  /** whether a line ends the text being read: the body of a class, a note, an action of several lines */
+  let inText: ((t: string) => boolean) | undefined
+  /** within a diagram in that text, `{{` … `}}`: its directives are left out as those around it are */
+  let embedded = false
+  /** the last line that ends such a text, of each kind: one that is never closed takes nothing with it */
+  let ends: { body: number; note: number; text: number } | undefined
+  const textAt = (k: number, line: string): typeof inText => {
+    const body = line.endsWith('{') && DECLARES_CLASS.test(line)
+    const note = !body && NOTE_BEGINS.test(line) && marksOf(line) === undefined
+    if (!body && !note && (!(boxes ? BOX_BEGINS : TEXT_BEGINS).test(line) || TEXT_ENDS.test(line))) return
+    if (!ends) {
+      ends = { body: -1, note: -1, text: -1 }
+      for (const [j, l] of raw.entries()) {
+        const t = uncommented(l).trim()
+        if (t === '}') ends.body = j
+        if (NOTE_ENDS.test(t)) ends.note = j
+        if (TEXT_ENDS.test(t)) ends.text = j
+      }
+    }
+    if (ends[body ? 'body' : note ? 'note' : 'text'] <= k) return
+    if (note) return (t) => NOTE_ENDS.test(t)
+    if (body) {
+      // (the braces within a body of `json` or `map`)
+      const nested = /^(?:json|map)\s/.test(line)
+      let depth = 0
+      return (t) => {
+        if (t === '}' && !depth) return true
+        if (nested) depth += (/[{\[]$/.test(t) ? 1 : 0) - (/^[}\]],?$/.test(t) ? 1 : 0)
+        return false
+      }
+    }
+    // (an action that another one follows before any `;` ends with a sign of its shape: `:text|`)
+    if (!boxes && ACTION_BEGINS.test(line)) {
+      let j = k + 1
+      while (!ACTION_BEGINS.test(raw[j]) && !TEXT_ENDS.test(uncommented(raw[j]).trim())) j++
+      if (ACTION_BEGINS.test(raw[j])) return
+    }
+    return (t) => TEXT_ENDS.test(t)
+  }
+  /** the marks at the ends of the link that a line beginning with a word is (`''` of `A -- B`), or nothing where it is none */
+  const marksOf = (t: string): string | undefined => {
+    if (!LINK_BEGINS.test(t) || RULE.test(t)) return
+    // (`Header::size --> Page` is a link of the class)
+    const l = t.replace(/^(\w+)::[^\s:]+/, '$1')
+    const link = LINK.exec(l)
+    if (link) return link[3] + link.at(-4)
+    const marks = OTHER_LINK.exec(l)?.[2] ?? ''
+    return /[-.=~]/.test(marks) ? marks : message(l) ? '>' : undefined
+  }
+  /** what is called `title`, `page`… in this diagram, a class, a state, the end of a link, and how many lines name it */
+  let things: Map<string, number> | undefined
+  /** whether the diagram is one of classes: it declares some, or has a link of two names that is no message */
+  let classes: boolean | undefined
+  const ofClasses = (l: string): boolean => {
+    if (/^\s*(?:abstract|class|enum|annotation|object)\s/.test(l)) return true
+    const link = TITLES.test(l) || RULE.test(l) ? null : LINK.exec(l.trim())
+    return !!link && !/^[[(:]/.test(link[1]) && !/^[[(:]/.test(link.at(-2)!) && !message(l.trim())
+  }
+  /**
+   * Whether a line that begins with such a word is of a thing called so: a link of it (`Header --> Page`,
+   * `Page "1" -- "*" Section`), or a member of one that the text declares or links (`Header : size`). The words of a
+   * header may begin with a dash, and those of a title with a name in quotes: `header - Draft` and `title "Shop" -> cart`
+   * are links only in a diagram of classes, as with PlantUML, or where another line names such a thing.
+   */
+  const ofThing = (t: string): boolean => {
+    const [, word, member] = /^(\w+)\s*(:(?!:))?/.exec(t) ?? []
+    if (!word) return false
+    if (!member) {
+      const marks = marksOf(t)
+      if (marks === undefined) return false
+      if (/^\w+::/.test(t) || CLASS_MARK.test(marks) || (marks && !(TITLES.test(t) && t.includes('"')))) return true
+      if ((classes ??= raw.some(ofClasses))) return true
+    }
+    if (!things) {
+      things = new Map()
+      for (const l of raw) {
+        if (!WORDS.test(l) || RULE.test(l)) continue
+        const t = l.trim()
+        const link = LINK.exec(t)
+        const named = link
+          ? [link[1], link.at(-2)!]
+          : DECLARES.test(t) || DECLARES_CLASS.test(t) || /^state\s/i.test(t)
+            ? /^(?:abstract\s+class|\S+)\s+(?!\s)(?:.*\sas\s+)?(\w+)/.exec(t)?.slice(1)
+            : []
+        for (const name of new Set(named)) things.set(name, (things.get(name) ?? 0) + 1)
+      }
+    }
+    // (the line of a link names its first end itself)
+    return (things.get(word) ?? 0) > (member ? 0 : 1)
+  }
   let title: string | undefined
   /** a line that is left out is one that only diagrams of elements have, not those of messages */
   let elements = false
@@ -414,13 +547,12 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
       l = l.slice(e + 2)
       inComment = false
     }
-    l = l.replace(/\/'.*?'\//g, '')
-    const c = l.indexOf("/'")
-    if (c >= 0) {
+    l = uncommented(l)
+    if (/^\s*\/'/.test(l)) {
       // (inside a block of another kind the comment is the block's, and the block is what is looked for)
       if (!braces && !skip && !titleLines) inComment = opens('comment', k, raw[k].trim())
       else inComment = true
-      l = l.slice(0, c)
+      continue
     }
     const t = l.trim()
     if (braces) {
@@ -441,6 +573,17 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     }
     // (a second `@startuml` within a diagram says nothing)
     if (!t || t.startsWith("'") || /^@(?:start|end)\w+/.test(t)) continue
+    if (inText) {
+      if (/^:?\{\{/.test(t) || t.startsWith('}}')) embedded = !t.startsWith('}}')
+      if (!embedded) {
+        if (t.startsWith('!')) continue
+        at.push(nums[k])
+        lines.push(unaddressed(t))
+        within.push(true)
+        if (inText(t)) inText = undefined
+        continue
+      }
+    }
     let m: RegExpExecArray | null
     if (/^skinparam\b.*\{$/i.test(t)) {
       if (opens('brace', k, t)) braces = 1
@@ -464,9 +607,9 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     if (set) separator = set[1]
     if (ELEMENTS_ONLY.test(t)) elements = true
     if (/^hide\s+footbox$/i.test(t)) footer = false
-    if (/^(?:skinparam|hide|show|remove|restore|scale|page|newpage|ignore\s+newpage|caption|mainframe|sprite|set|allow_?mixing|autoactivate)(?![\w.-])(?!\s*(?:--|\.\.|<\||<-|\*-|o-|->|:))/i.test(t) || t.startsWith('!')) continue
-    if (/^(?:(?:left|right|center)\s+)?(?:header|footer)\s/i.test(t) || /^legend\s*:/i.test(t) || NO_PICTURE.test(t)) continue
-    if ((m = /^title(?![\w.-])(?!\s*(?:[-.<*|]|o[-.]))\s*:?\s*(.*)$/i.exec(t))) {
+    if ((/^(?:skinparam|hide|show|remove|restore|scale|page|newpage|ignore\s+newpage|mainframe|sprite|set|allow_?mixing|autoactivate)(?![\w.-])(?!\s*(?:--|\.\.|<\||<-|\*-|o-|->|:))/i.test(t) && !ofThing(t)) || t.startsWith('!')) continue
+    if ((/^(?:(?:(?:left|right|center)\s+)?(?:header|footer)[\s:]|caption(?![\w.-]))/i.test(t) && !ofThing(t)) || /^legend\s*:(?!:)/i.test(t) || NO_PICTURE.test(t)) continue
+    if ((m = /^title(?![\w.-])\s*:?\s*(.*)$/i.exec(t)) && !ofThing(t)) {
       if (m[1]) title = pText(m[1])
       else if (opens('title', k, t)) titleLines = []
       continue
@@ -489,28 +632,13 @@ function clean({ lines: raw, nums }: Lines, left: Undrawn): Lines & { title?: st
     // (a message has no style after it, `A --> B #red;line.dashed`)
     if (line !== styled && message(line)) elements = true
     lines.push(unaddressed(line))
+    within.push(!!inText)
+    if (!inText) {
+      inText = textAt(k, line)
+      embedded = line.startsWith(':{{')
+    } else if (inText(line)) inText = undefined
   }
-  return { lines, nums: at, title, dir, separator, elements, footer }
-}
-
-/** the first line of a note, or of a `ref`, whose text is on the lines after it */
-const NOTE_BEGINS = /^(?:\/\s*)?(?:floating\s+)?[rh]?note\b(?:[^:"]|::)*$|^ref\s+over\b[^:]*$/i
-const NOTE_ENDS = /^end\s*(?:[rh]?note|ref)$/i
-
-/** the lines but for those in a note: what a note says tells nothing of the diagram around it */
-function withoutNotes(lines: string[]): string[] {
-  const ends = lines.flatMap((l, k) => (NOTE_ENDS.test(l) ? [k] : []))
-  if (!ends.length) return lines
-  const out: string[] = []
-  let next = 0
-  for (let k = 0; k < lines.length; k++) {
-    out.push(lines[k])
-    if (!NOTE_BEGINS.test(lines[k])) continue
-    while (next < ends.length && ends[next] <= k) next++
-    // (one that is never closed takes nothing with it)
-    if (next < ends.length) k = ends[next]
-  }
-  return out
+  return { lines, nums: at, within, title, dir, separator, elements, footer }
 }
 
 /** a message with one end outside the diagram: `[-> A`, `A ->]`, `?-> A` (`[x-ray] --> A` links a component) */
@@ -928,7 +1056,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
   const element = (raw: string): string => {
     let t = raw.trim()
     let m: RegExpExecArray | null
-    if (t === '(*)') return 'start'
+    if (t === '(*)') return t
     if ((m = /^\[(.+)\]$/.exec(t))) return ensure(m[1], 'component')
     if ((m = /^\((.*)\)$/.exec(t))) return ensure(m[1], 'ellipse')
     if ((m = /^:(.+):$/.exec(t))) return ensure(m[1], 'actor')
@@ -1202,11 +1330,11 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
   for (const [id, shape] of [...containers].reverse()) b.dissolve(id, shape)
   if (!members) for (const x of [...b.g.nodes, ...b.g.clusters]) x.label = x.label.replace(/\u2237/g, '::')
   // start / end of old-style activity links
-  const start = b.get('start')
-  if (start && start.label === 'start' && b.g.edges.some((e) => e.from === 'start' || e.to === 'start')) {
+  const start = b.get('(*)')
+  if (start) {
     start.shape = 'start'
     start.label = ''
-    const ins = b.g.edges.filter((e) => e.to === 'start')
+    const ins = b.g.edges.filter((e) => e.to === '(*)')
     if (ins.length) {
       b.node('__end', { shape: 'end', label: '' })
       for (const e of ins) e.to = '__end'
