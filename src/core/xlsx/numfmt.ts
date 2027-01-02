@@ -636,6 +636,73 @@ export function elapsedFormat(fmt: string, v: number): string {
   return parts.join(';')
 }
 
+/** what a section of a format code is made of: texts, brackets and escaped characters whole, then its codes */
+const PIECES = /"[^"]*(?:"|$)|\[[^\]]*(?:\]|$)|\\[^]?|[_*][^]?|general|e[+-]|[^]/giu
+/** Excel takes no more decimals, nor a longer code */
+const MOST_DECIMALS = 30
+const LONGEST_CODE = 255
+
+/**
+ * The format with one decimal place more or less (`d`: 1 or -1) than the active cell shows, in each of its sections.
+ * All else in the code stays: texts, colors, grouping, a percent sign, an exponent. So does one without decimals to add
+ * to: of dates and times, fractions, and words alone. `shown`: what the cell shows, with a point and no grouping signs.
+ */
+export function decimals(fmt: string, d: number, shown = ''): string {
+  if (isDateFormat(fmt)) return fmt
+  // (a number in a format for text is shown as in General)
+  const secs = splitSections(/^\s*(general|@)\s*$/i.test(fmt) ? 'General' : fmt)
+  const out = secs.map((src) => sectionDecimals(src, d, shown)).join(';')
+  return out.length > LONGEST_CODE ? fmt : out
+}
+
+function sectionDecimals(src: string, d: number, shown: string): string {
+  const sec = parseSection(src)
+  if (sec.isDate || sec.toks.some((t) => t.k === 'slash')) return src
+  const pieces: string[] = src.match(PIECES) ?? []
+  // the number in the text shown: not a digit among the words of the format
+  let bare = shown
+  for (const p of pieces) {
+    const word = p[0] === '"' ? p.slice(1, -1) : p[0] === '\\' ? p.slice(1) : p.startsWith('[$') ? p.slice(2, -1).split('-')[0] : ''
+    if (/[\d.]/.test(word)) bare = bare.replace(word, ' ')
+  }
+  const number = /(?:\d+(?:\.(\d*))?|\.(\d+))(E[+-]\d+)?/i.exec(bare)
+  const seen = number ? (number[1] ?? number[2] ?? '').length : undefined
+  const some = (n: number) => '0'.repeat(Math.max(0, Math.min(MOST_DECIMALS, n)))
+  // General has no places of its own: those the cell shows, and its exponent
+  const general = pieces.findIndex((p) => /^general$/i.test(p))
+  if (general >= 0) {
+    const places = some((seen ?? 0) + d)
+    pieces[general] = '0' + (places && '.' + places) + (number?.[3] ? 'E+00' : '')
+    return pieces.join('')
+  }
+  const exp = pieces.findIndex((p) => /^e[+-]$/i.test(p))
+  const end = exp < 0 ? pieces.length : exp
+  const dot = pieces.indexOf('.')
+  const digits = pieces.flatMap((p, i) => (i < end && /^[0#?]$/.test(p) ? [i] : []))
+  // (`"-"??` is a dash and room beside it, for zero in the accounting formats)
+  if (dot < 0 && digits.every((i) => pieces[i] === '?') && sec.toks.some((t) => t.k === 'lit' && t.v.trim())) return src
+  const whole = digits.filter((i) => dot < 0 || i < dot)
+  const places = digits.filter((i) => dot >= 0 && i > dot)
+  // (of `0.0##` one to three are seen: as many as the number has)
+  const least = places.map((i) => pieces[i]).lastIndexOf('0') + 1
+  const now = Math.max(least, Math.min(places.length, seen ?? places.length))
+  const want = Math.max(0, Math.min(Math.max(MOST_DECIMALS, now), now + d))
+  if (d > 0) {
+    places.slice(0, want).forEach((i) => (pieces[i] = '0'))
+    const more = some(want - places.length)
+    if (dot < 0) pieces[whole[whole.length - 1]] += '.' + more
+    else pieces[places.at(-1) ?? dot] += more
+  } else {
+    for (const i of places.slice(want)) pieces[i] = ''
+    if (!want && places.length) {
+      // (`#` alone shows nothing of 0.3, where `#.#` showed .3)
+      pieces[dot] = whole.length ? '' : '0'
+      if (whole.length && !whole.some((i) => pieces[i] === '0')) pieces[whole[whole.length - 1]] = '0'
+    }
+  }
+  return pieces.join('')
+}
+
 /** whether `fmt` shows a number as a percentage: a `%` that is not quoted, nor the width of one (`0_%`) */
 export const isPercentFormat = (fmt: string): boolean => fmt.replace(/"[^"]*"|\\.|[_*].|\[[^\]]*\]/g, '').includes('%')
 

@@ -31,7 +31,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { dateOf, formatValue, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
+import { dateOf, formatValue, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
 import { serialFrom1900, shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
@@ -7845,9 +7845,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             const taken = look?.icon && !look.hide ? ICON_ROOM : 0
             if (css.shrinkToFit && !css.textRotate) return look?.text ?? cell[1]
             const h = actM ? rowAxis.pos(actM.r1 + 1) - rowAxis.pos(actM.r0) : rowAxis.size(act.r)
-            const text = fittedNumber(look?.text ?? cell[1], w - taken, h, css, meta.formats[cell[2]]).text
+            const all = look?.text ?? cell[1]
+            const fitted = fittedNumber(all, w - taken, h, css, meta.formats[cell[2]]).text
+            // (1234567 in a narrow column reads 1E+06: an exponent for want of room is none to keep)
+            const text = /\dE[+-]\d/.test(fitted) && !/\dE[+-]\d/.test(all) ? all : fitted
             // (the places are counted after a point)
-            return store.signs ? text.replace(store.signs.decimal, '.') : text
+            const { decimal, group } = store.signs ?? POINT
+            return (group ? text.replaceAll(group, '') : text).replace(decimal, '.')
           }}
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}

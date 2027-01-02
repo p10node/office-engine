@@ -630,7 +630,7 @@ describe('xlsx: arrays where a function takes one value (P1-006)', () => {
 
 describe('xlsx: one decimal more or less', () => {
   test('General starts at the displayed precision of the active cell', async () => {
-    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    const { decimals } = await import('../src/core/xlsx/numfmt')
     const { fitNumber } = await import('../src/core/xlsx/fit')
     const value = 1234.5678
     const shown = formatValue(value, 'General').text
@@ -647,7 +647,7 @@ describe('xlsx: one decimal more or less', () => {
   })
 
   test('in every section of a format; a date or a time is left as it is', async () => {
-    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    const { decimals } = await import('../src/core/xlsx/numfmt')
     expect(decimals('#,##0.00;[Red](#,##0.00)', 1)).toBe('#,##0.000;[Red](#,##0.000)')
     expect(decimals('#,##0.00;[Red](#,##0.00)', -1)).toBe('#,##0.0;[Red](#,##0.0)')
     expect(decimals('0%', -1)).toBe('0%')
@@ -657,7 +657,7 @@ describe('xlsx: one decimal more or less', () => {
   })
 
   test('a 0 in brackets, in quotes or after a backslash is no decimal place', async () => {
-    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    const { decimals } = await import('../src/core/xlsx/numfmt')
     // (`[$€-407]` became `[$€-40.07]`)
     expect(decimals('[$€-407] #,##0.00', 1)).toBe('[$€-407] #,##0.000')
     expect(decimals('[$€-407] #,##0.00', -1)).toBe('[$€-407] #,##0.0')
@@ -667,6 +667,62 @@ describe('xlsx: one decimal more or less', () => {
     expect(decimals('"Q0" 0.00', 1)).toBe('"Q0" 0.000')
     expect(decimals('\\00.0', 1)).toBe('\\00.00')
     expect(decimals('0.00;"0"', 1)).toBe('0.000;"0"')
+  })
+
+  /** the formats after each of `n` presses, and what `v` shows in the last */
+  const press = async (v: number, fmt: string, d: number, n = 1) => {
+    const { decimals } = await import('../src/core/xlsx/numfmt')
+    let f = fmt
+    for (let i = 0; i < n; i++) f = decimals(f, d, formatValue(v, f).text.replace(/,/g, ''))
+    return [f, formatValue(v, f).text]
+  }
+
+  test('a number that General shows with an exponent keeps it, and has one place more or less', async () => {
+    expect(await press(1.23456e-7, 'General', 1)).toEqual(['0.000000E+00', '1.234560E-07'])
+    expect(await press(1.23456e-7, 'General', -1)).toEqual(['0.0000E+00', '1.2346E-07'])
+    expect(await press(1.23456e-7, 'General', -1, 9)).toEqual(['0E+00', '1E-07'])
+    expect(await press(1234567890123456, 'General', 1)).toEqual(['0.000000E+00', '1.234568E+15'])
+    expect(await press(0.0000003, 'General', 1)).toEqual(['0.00000000', '0.00000030'])
+    // (a number in a format for text shows as in General)
+    expect(await press(1.25, '@', 1)).toEqual(['0.000', '1.250'])
+  })
+
+  test('General beside words, a color or other sections is the only part that changes', async () => {
+    expect(await press(1.5, 'General" pcs"', 1)).toEqual(['0.00" pcs"', '1.50 pcs'])
+    expect(await press(1.5, '"v2.125 "General', 1)).toEqual(['"v2.125 "0.00', 'v2.125 1.50'])
+    expect(await press(1.5, '[Red]General;[Blue]-General;"none"', -1)).toEqual(['[Red]0;[Blue]-0;"none"', '2'])
+  })
+
+  test('places that show only as needed: one more or less than is seen, the grouping and the rest stay', async () => {
+    expect(await press(1234.5, '#,###.#', 1)).toEqual(['#,###.00', '1,234.50'])
+    expect(await press(1234.5, '#,###.#', -1)).toEqual(['#,##0', '1,235'])
+    expect(await press(0.983278, '0.####', 1)).toEqual(['0.00000', '0.98328'])
+    expect(await press(0.983278, '0.####', -1)).toEqual(['0.###', '0.983'])
+    // (the other cells of the selection keep what they can show)
+    expect(await press(0.5, '0.####', 1)).toEqual(['0.00##', '0.50'])
+    expect(await press(0.3, '#.#', -1)).toEqual(['0', '0'])
+    expect(await press(1.5, '[$kr.-41D] #,##0.0#', 1)).toEqual(['[$kr.-41D] #,##0.00', 'kr. 1.50'])
+    expect(await press(0.00000123, '#.##E+0', 1)).toEqual(['#.000E+0', '1.230E-6'])
+    expect(await press(0.5, '.00', 1)).toEqual(['.000', '.500'])
+    expect(await press(0.5, '.00', -1, 2)).toEqual(['0', '1'])
+  })
+
+  test('the place goes behind the last digit: of a telephone number, of thousands, not of the width of a sign', async () => {
+    expect(await press(123456789, '000-00-0000', 1)).toEqual(['000-00-0000.0', '123-45-6789.0'])
+    expect(await press(1234567, '#,##0,"k"', 1)).toEqual(['#,##0.0,"k"', '1,234.6k'])
+    expect(await press(1234.5, '_0* #,##0.00_0;_0* "-"??_0', 1)).toEqual(['_0* #,##0.000_0;_0* "-"??_0', formatValue(1234.5, '_0* #,##0.000_0').text])
+  })
+
+  test('a fraction, hidden cells and words alone have no decimals: the format stays', async () => {
+    for (const f of ['# ?/?', '# ??/??', '?/8', ';;;', '"low"']) for (const d of [1, -1]) expect((await press(0.25, f, d))[0]).toBe(f)
+    expect((await press(2, '0.00;h:mm', 1))[0]).toBe('0.000;h:mm')
+  })
+
+  test('no more decimals than a file may ask for', async () => {
+    const [f] = await press(0.5, '0.00', 1, 100)
+    expect(f).toBe('0.' + '0'.repeat(30))
+    const long = `"${'x'.repeat(248)}"0.00`
+    expect((await press(0.5, long, 1, 3))[0].length).toBeLessThanOrEqual(255)
   })
 })
 
