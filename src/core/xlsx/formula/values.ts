@@ -83,8 +83,14 @@ const MIXED_RE = /^([+-])?\s*(\d+)\s+(\d+)\/(\d+)$/
 /** a sign, a currency sign with one after it perhaps, the number, `%` or a currency sign: those a cell reads too (`MONEY`) */
 const NUM_RE = new RegExp(`^([+-])?\\s*(?:([${MONEY}])\\s*(?:([+-])\\s*)?)?(?=[\\d.])((?:\\d{1,3}(?:,\\d{3})+|\\d*)(?:\\.\\d*)?(?:[eE][+-]?\\d+)?)\\s*([%${MONEY}])?$`)
 
-/** `x` percent as Excel reads it from text and from typing: 7.2% is 0.072, where 7.2/100 is 0.07200000000000001 */
-export const hundredth = (x: number): number => Number((x / 100).toPrecision(15))
+/**
+ * So many percent, from the digits written: the decimal point is moved before they are read, so 7.2% is 0.072, where
+ * 7.2/100 is 0.07200000000000001, and 12.345678901234567% keeps all its digits.
+ */
+export function hundredth(digits: string): number {
+  const [mantissa, exponent = '0'] = digits.split(/e/i)
+  return Number(`${mantissa}e${Number(exponent) - 2}`)
+}
 
 /**
  * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
@@ -113,9 +119,9 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     const money = before ?? (percent ? undefined : after)
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
-    const n = Number(digits.replace(/,/g, ''))
-    const value = percent ? hundredth(n) : n
-    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -value : value
+    const plain = digits.replace(/,/g, '')
+    const value = percent ? hundredth(plain) : Number(plain)
+    if (!Number.isNaN(value)) return (sign ?? second) === '-' ? -value : value
   }
   return parseDateText(t, ofThisYear)
 }

@@ -798,9 +798,9 @@ function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string
   // (without parentheses only "5 %" is left to read here; inside them a sign would be a second one)
   if (!n || unsure(n, ctx) || (!negative && n.kind !== 'percent') || (negative && (/^[-+]/.test(n.canon) || /^[$€£¥₫₩₹₽₱฿]?\s*[-+]/.test(inner))) || n.canon.replace(/\D/g, '').length > 15) return undefined
   const sign = negative ? -1 : 1
-  if (n.kind === 'percent') return { value: sign * hundredth(n.value), fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
+  if (n.kind === 'percent') return { value: sign * hundredth(n.canon), fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
   if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
-  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -hundredth(n.value) : -n.value }
+  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -hundredth(n.canon) : -n.value }
 }
 
 /** the format that shows `v` as `text` does, by the signs in it: a percentage, thousands set apart. Undefined: General */
@@ -873,8 +873,8 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? hundredth(n.value) : n.value, style], want: plain }
-  if (n?.kind === 'percent') return { e: [T_NUM, hundredth(n.value), style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? hundredth(n.canon) : n.value, style], want: plain }
+  if (n?.kind === 'percent') return { e: [T_NUM, hundredth(n.canon), style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (n && unsure(n, ctx)) return { e: [T_STR, input, style] }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
   if (n) return { e: [T_NUM, n.value, style], want: general ? (amountFormat(n) ?? plain) : undefined }

@@ -47,6 +47,10 @@ const CASES: [string, Value][] = [
   // text reads 7.2% as typing does, a formula works it out
   ['VALUE("7.2%")', 0.072],
   ['"-8.2%"+0', -0.082],
+  // (and keeps every digit written)
+  ['VALUE("12.345678901234567%")', 0.12345678901234567],
+  ['VALUE("1,234.5E-3 %")', 0.012345],
+  ['VALUE("$7.%")', 0.07],
   ['VALUE("2026-05-04 0:21")', 46146 + 21 / 1440],
   ['7.2%', 7.2 / 100],
   // rounded to a multiple, with nothing behind it
@@ -131,6 +135,15 @@ describe('what is typed is the number a lookup finds', () => {
     expect(await o.shown(0, 1, 4)).toBe('2')
     await o.set(0, 'D2', '(8.2)')
     expect([await held(o, 'D2'), await o.shown(0, 1, 4)]).toEqual(['-0.082', '3'])
+  })
+
+  test('a percentage of more than 15 digits keeps them', async () => {
+    const o = await sheet()
+    const list: [string, number][] = [['12.345678901234567%', 0.12345678901234567], ['98.3278426211%', 0.983278426211], ['33.33333333333333', 0.3333333333333333]]
+    for (const [typed, want] of list) {
+      await o.set(0, 'D1', typed)
+      expect([typed, Number(await held(o, 'D1'))]).toEqual([typed, want])
+    }
   })
 
   test('a day with its time', async () => {
