@@ -4,7 +4,7 @@ import { linkedFrame } from './linked'
 import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
 import type { DocComment } from '../comments'
-import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
+import { readPptxComments, PptxComments, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { flowOf } from './direction'
@@ -21,7 +21,7 @@ import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
 import { boundsOf, diagramIn, unshadow } from './group-fx'
 import { spansOf, tableEdges, type StylePart } from './table-edges'
-import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
+import { DELETED_PART, deletedIds, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, readPlaces, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
@@ -49,9 +49,9 @@ interface GenPara {
 
 const RPR_KIDS = ['ln', 'noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill', 'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn', 'uFillTx', 'uFill', 'latin', 'ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst']
 const FILLS = new Set(['noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill'])
-const ALGN_OUT: Record<string, string> = dict({ left: 'l', center: 'ctr', right: 'r', justify: 'just' })
+const ALGN_OUT: Record<string, string> = dict({ left: 'l', center: 'ctr', right: 'r', justify: 'just', dist: 'dist' })
 
-function findShape(nodes: RChild[], sid: number): RNode | undefined {
+export function findShape(nodes: RChild[], sid: number): RNode | undefined {
   let found: RNode | undefined
   for (const n of nodes) {
     if (!isNode(n)) continue
@@ -244,6 +244,8 @@ interface RunProps {
   /** the value of `u` */
   u?: string
   strike?: boolean
+  /** `strike` is two lines */
+  dstrike?: boolean
   color?: string
   line?: TRun['line']
   hollow?: true
@@ -326,7 +328,7 @@ interface Layout extends Part {
   clrMap: Record<string, string>
 }
 
-const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify', justLow: 'justify' })
+const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'dist', thaiDist: 'justify', justLow: 'justify' })
 const DASH: Record<string, string> = dict({
   dash: '4 3', sysDash: '3 1', dot: '1 3', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',
@@ -367,12 +369,13 @@ function runLook(rp: RunProps, fontScale: number): RunLook {
 }
 
 /** what of a run's properties its model holds */
-function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
+function looks(rp: RunProps): Pick<TRun, 'lang' | 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'dstrike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'symText' | 'hl' | 'line' | 'hollow' | 'grad' | 'uColor'> {
   const u = rp.u !== undefined && rp.u !== 'none'
   const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
   return {
     b: rp.b, i: rp.i, u: rp.u === undefined ? undefined : u, strike: rp.strike, font: rp.font, baseline: rp.baseline, caps: rp.cap === undefined ? undefined : rp.cap === 'all', hl: rp.hl,
     ...(u && rp.u !== 'sng' ? { uStyle: rp.u } : {}),
+    ...(rp.dstrike ? { dstrike: true as const } : {}),
     ...(rp.cap === 'small' ? { smallCaps: true } : {}),
     ...(rp.spc ? { spc: rp.spc } : {}),
     ...(sym ? { sym } : {}),
@@ -571,10 +574,11 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.placeholders(slide)).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.corners(slide)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
+    pres.comments.gone = await readPlaces(pkg)
     return pres
   }
 
@@ -799,7 +803,7 @@ export class PptxPresentation {
     if (!c) {
       c = (async () => {
         const model = this.pkg.has(target)
-          ? await readSavedChart(await this.pkg.chartXml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, budget: this.chartPoints })
+          ? await readSavedChart(await this.pkg.chartXml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, left: !(await this.pkg.ofOffice2007()), budget: this.chartPoints })
           : null
         return model && { ...model, key: this.chartKey(as) }
       })().catch((e: Error) => {
@@ -878,24 +882,41 @@ export class PptxPresentation {
 
   private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
   /**
-   * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
-   * slide is another, or has another layout: the comments ask at every save.
+   * Where the shapes of slide `slide` stand, by their ids (none where the slide or its layout cannot be read). Kept until
+   * the slide is another, or has another layout: the comments ask after every change.
    */
-  async placeholders(path: string): Promise<Map<number, Box>> {
-    const xml = await this.pkg.text(path)
-    const layout = relOfType(await this.pkg.rels(path), 'slideLayout')?.target
-    const had = this.places.get(path)
+  async corners(slide: string): Promise<Map<number, Box>> {
+    if (!this.pkg.has(slide)) return new Map()
+    const xml = await this.pkg.text(slide)
+    const layout = relOfType(await this.pkg.rels(slide), 'slideLayout')?.target
+    const had = this.places.get(slide)
     if (had?.xml === xml && had.layout === layout) return had.of
-    const read = async () => (await this.renderer(this.meta.slides.findIndex((s) => s.path === path), await this.part(path), new Date())).placeholders()
+    const read = async () => {
+      const part = await this.part(slide)
+      const r = await this.renderer(this.meta.slides.findIndex((s) => s.path === slide), part, new Date()).catch(() => undefined)
+      // (a layout that cannot be read: the places the slide itself says)
+      return r?.corners() ?? cornersOf(part.spTree, (el, xf) => ((raw) => raw && xf(raw))(readXfrm(path(el, 'spPr', 'xfrm'))))
+    }
     const of = read().catch(() => new Map<number, Box>())
-    this.places.set(path, { xml, layout, of })
+    this.places.set(slide, { xml, layout, of })
     return of
+  }
+
+  /** the ids no new shape of slide `path` gets: those of deleted shapes, and of the shapes its comments go with */
+  takenIds(path: string): number[] {
+    return [...deletedIds(this.deleted.get(path)), ...this.comments.tiedTo(path)]
   }
 
   /** see `SlideRenderer.placeOf` */
   async placeOf(index: number, id: number): Promise<Box | undefined> {
     const info = this.meta.slides[index]
     return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
+  }
+
+  /** see `SlideRenderer.heldAt` */
+  async heldAt(index: number, id: number): Promise<Box | undefined> {
+    const info = this.meta.slides[index]
+    return info && (await this.renderer(index, await this.part(info.path), new Date())).heldAt(id)
   }
 
   /**
@@ -1391,7 +1412,7 @@ export class PptxPresentation {
     // a copy of the package: the presentation goes on as it was, and what it saves later is what a copy that never
     // saved does.
     const pkg = this.pkg.fork()
-    if (this.keepDeleted) writeDeleted(pkg, this.deleted)
+    if (this.keepDeleted) writeDeleted(pkg, this.deleted, this.comments.gone)
     else {
       for (const { path } of this.meta.slides) {
         if (!this.pkg.has(path)) continue
@@ -1401,8 +1422,7 @@ export class PptxPresentation {
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
     }
-    // (also when a shape a thread was anchored to moved from under it: the file would give the thread back elsewhere)
-    if (this.comments.dirty || (await staleAnchors(pkg, this.comments, this.meta.slides))) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides)
+    if (this.comments.dirty || (!this.keepDeleted && this.comments.gone.length)) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides, this.keepDeleted)
     return pkg.save(PPTX_MIME)
   }
 }
@@ -1413,6 +1433,34 @@ function clrMapOf(root: XEl, inherited: Record<string, string>): Record<string, 
 }
 
 type Xform = (b: Box) => Box
+
+/** the boxes on the slide of all shapes and groups of `tree`, by their ids; `placeOf`: that of what is no frame and no group */
+function cornersOf(tree: XEl | undefined, placeOf: (el: XEl, xf: Xform) => Box | undefined): Map<number, Box> {
+  const out = new Map<number, Box>()
+  const visit = (tree: XEl | undefined, xf: Xform) => {
+    for (const c of tree?.c ?? []) {
+      const id = Number(kid(c.c[0], 'cNvPr')?.a.id)
+      const own = c.n === 'graphicFrame' ? kid(c, 'xfrm') : c.n === 'grpSp' ? path(c, 'grpSpPr', 'xfrm') : undefined
+      const raw = readXfrm(own)
+      const box = raw ? xf(raw) : /^(sp|pic|cxnSp)$/.test(c.n) ? placeOf(c, xf) : undefined
+      if (box && !Number.isNaN(id) && !out.has(id)) out.set(id, box)
+      if (c.n === 'grpSp') visit(c, insideOf(own, xf) ?? xf)
+    }
+  }
+  visit(tree, identity)
+  return out
+}
+
+/** `xf` for what stands in a group whose transform is `x` (none: it says no frame) */
+function insideOf(x: XEl | undefined, xf: Xform): Xform | undefined {
+  const [ext, chOff, chExt] = [kid(x, 'ext'), kid(x, 'chOff'), kid(x, 'chExt')]
+  if (!kid(x, 'off') || !ext) return undefined
+  const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
+  const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
+  const frame = readXfrm(x)!
+  const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
+  return (b) => xf(throughGroup(b, frame, ch))
+}
 const identity: Xform = (b) => b
 
 /** a fill that does not turn with its shape */
@@ -1923,19 +1971,15 @@ class SlideRenderer {
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
   }
 
-  /** `placeOf` for every placeholder of the slide, in one pass */
-  placeholders(): Map<number, Box> {
-    const out = new Map<number, Box>()
-    const visit = (tree: XEl | undefined) => {
-      for (const c of tree?.c ?? []) {
-        const id = phOf(c) ? Number(kid(c.c[0], 'cNvPr')?.a.id) : NaN
-        const box = !Number.isNaN(id) && !out.has(id) && this.boxOf(this.inheritChain(c, this.slide).chain, ['spPr', 'xfrm'], identity)
-        if (box) out.set(id, box)
-        if (c.n === 'grpSp') visit(c)
-      }
-    }
-    visit(this.slide.spTree)
-    return out
+  /** where the layout or master has the placeholder `id` of the slide, wherever it stands itself */
+  heldAt(id: number): Box | undefined {
+    const el = this.shapeOf(id)
+    return el && this.boxOf(this.inheritChain(el, this.slide).chain.filter((x) => x !== el), ['spPr', 'xfrm'], identity)
+  }
+
+  /** `cornersOf` the slide: of a placeholder where its layout puts it */
+  corners(): Map<number, Box> {
+    return cornersOf(this.slide.spTree, (el, xf) => this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], xf))
   }
 
   /** the shape of the slide with the id `id`, one of a group too */
@@ -1976,7 +2020,10 @@ class SlideRenderer {
     if (a.b !== undefined) out.b = a.b === '1' || a.b === 'true'
     if (a.i !== undefined) out.i = a.i === '1' || a.i === 'true'
     if (a.u !== undefined) out.u = a.u
-    if (a.strike !== undefined) out.strike = a.strike !== 'noStrike'
+    if (a.strike !== undefined) {
+      out.strike = a.strike !== 'noStrike'
+      out.dstrike = a.strike === 'dblStrike'
+    }
     if (a.baseline !== undefined) out.baseline = Number(a.baseline) / 1000
     if (a.cap !== undefined) out.cap = a.cap
     if (a.lang !== undefined) out.lang = a.lang
@@ -2146,7 +2193,8 @@ class SlideRenderer {
       const t = masterType(ph.type)
       base = t === 'title' ? m?.title : t === 'body' ? m?.body : m?.other
     }
-    const sources: (XEl | RunProps | undefined)[] = ph ? [base] : [m?.other, this.pres.defaults]
+    // (a table's text takes nothing from the presentation's defaults: what the master does not say is PowerPoint's own)
+    const sources: (XEl | RunProps | undefined)[] = ph ? [base] : cell ? [CELL_TEXT, m?.other] : [m?.other, this.pres.defaults]
     sources.push(look)
     for (const sp of chain) sources.push(path(sp, 'txBody', 'lstStyle'))
     const lv = this.levels(sources)
@@ -2272,10 +2320,13 @@ class SlideRenderer {
       anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert, paras: out, empty: empty || undefined,
       ...(empty && ph ? { ph: ph.type === 'title' || ph.type === 'ctrTitle' ? 'title' as const : ph.type === 'subTitle' ? 'subtitle' as const : 'text' as const } : {}),
       ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
+      // (a cell's text does not say it)
+      ...(!cell && /^(1|true)$/.test(bodyAttrs.spcFirstLastPara ?? '') ? { edgeSpace: true } : {}),
       ...(rot ? { rot } : {}),
       ...(bodyAttrs.upright === '1' || bodyAttrs.upright === 'true' ? { upright: true } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
+      ...(bodyAttrs.vertOverflow === 'clip' || bodyAttrs.vertOverflow === 'ellipsis' ? { over: bodyAttrs.vertOverflow } : {}),
       ...(fontScale !== 1 ? { fontScale } : {}),
       ...(lnReduce ? { lnReduce } : {}),
     }
@@ -2503,19 +2554,12 @@ class SlideRenderer {
     const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
     const start = out.length
-    const off = kid(x, 'off')
-    const ext = kid(x, 'ext')
-    const chOff = kid(x, 'chOff')
-    const chExt = kid(x, 'chExt')
-    if (!off || !ext) {
+    const local = insideOf(x, xf)
+    if (!local) {
       this.walk(part, el, xf, out, skipPh, top, inAction, grp)
       return this.groupEffects(el, part, undefined, out, start)
     }
-    const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
-    const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
-    const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
-    const local: Xform = (b) => xf(throughGroup(b, frame, ch))
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
@@ -2661,8 +2705,13 @@ class SlideRenderer {
           if (tx) {
             if (tx.a.b === 'on' || tx.a.b === 'off') look.b = tx.a.b === 'on'
             if (tx.a.i === 'on' || tx.a.i === 'off') look.i = tx.a.i === 'on'
-            const c = colorOf(tx, this.cc()) ?? colorOf(kid(tx, 'fontRef'), this.cc())
+            const ref = kid(tx, 'fontRef')
+            const c = colorOf(tx, this.cc()) ?? colorOf(ref, this.cc())
             if (c) look.color = c
+            // a font of the theme, or one by its name
+            const face = ref ? (ref.a.idx === 'major' ? '+mj-lt' : ref.a.idx === 'minor' ? '+mn-lt' : undefined) : kid(kid(tx, 'font'), 'latin')?.a.typeface
+            const f = this.font(face)
+            if (f) (look.font = f), (look.face = face)
           }
         }
         const own = this.fill(tcPr, part.rels)
@@ -2724,8 +2773,12 @@ const styleEl = (n: string, c: XEl[] = [], a: Record<string, string> = {}): XEl 
 const themeColor = (val: string, tint?: string) => styleEl('schemeClr', tint ? [styleEl('tint', [], { val: tint })] : [], { val })
 const styleLine = (val: string, w: string) => styleEl('ln', [styleEl('solidFill', [themeColor(val)])], { w })
 
-/** how Excel sets the text of a shape that says nothing of it: 11 pt in the theme's minor font, in its dark color */
-const SHEET_TEXT: XEl = styleEl('defaultTextStyle', [styleEl('defPPr', [styleEl('defRPr', [styleEl('solidFill', [styleEl('schemeClr', [], { val: 'tx1' })]), styleEl('latin', [], { typeface: '+mn-lt' })], { sz: '1100' })])])
+/** text that nothing is said of: in the theme's minor font and its dark color */
+const plainText = (sz: string) => styleEl('defaultTextStyle', [styleEl('defPPr', [styleEl('defRPr', [styleEl('solidFill', [themeColor('tx1')]), styleEl('latin', [], { typeface: '+mn-lt' })], { sz })])])
+/** how Excel sets the text of a shape that says nothing of it: 11 pt */
+const SHEET_TEXT = plainText('1100')
+/** how PowerPoint sets the text of a table that neither its style nor the master says anything of: 18 pt */
+const CELL_TEXT = plainText('1800')
 
 /** PowerPoint's "No Style, No Grid" and "No Style, Table Grid", as a `tableStyles.xml` would define them */
 function plainTableStyle(id: string): XEl | undefined {

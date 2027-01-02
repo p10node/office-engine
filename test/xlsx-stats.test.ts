@@ -7,6 +7,8 @@ import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { loadDelimited, type LoadReport } from '../src/core/xlsx/import'
 import type { ByteSource } from '../src/core/source'
+import { resolveStrings } from '../src/react/strings'
+import { figureText } from '../src/react/xlsx/figure'
 import { MAX_ROWS, SheetData, XlsxWorkbook } from '../src/core/xlsx/workbook'
 
 async function stats(rows: string, range: { r0: number; c0: number; r1: number; c1: number }, tail = '') {
@@ -169,4 +171,58 @@ test('a whole column of a text longer than a workbook, held in memory, counts ev
   expect(await wb.stats(0, { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: 0 })).toEqual(whole)
   // a double click on the fill handle goes to the end of the column beside
   expect(await wb.fillTarget(0, { r0: n - 3, c0: 1, r1: n - 3, c1: 1 })).toBe(n - 1)
+})
+
+test('a sum is that of the numbers as written: small ones are kept, and numbers that balance are 0', async () => {
+  const sum = async (...xs: number[]) => (await figures(xs.map((x) => [x, 0]))).sum
+  expect(await sum(1e-7, 2e-7)).toBe(3e-7)
+  expect(await sum(0.1, 0.2)).toBe(0.3)
+  expect(await sum(0.1, 0.2, -0.3, 0)).toBe(0)
+  expect(await sum(1e9, 1e-7, -1e9)).toBe(1e-7)
+  expect(await sum(1e16, 1, -1e16)).toBe(1)
+  // (computed ones, whose last digits are open: thirds, and 1.1-1)
+  expect(await sum(1 / 3, 1 / 3, 1 / 3, -1, 0)).toBe(0)
+  expect(await sum(1.1 - 1, -0.1, 0)).toBe(0)
+  // (differences of large amounts: 0.77 but for what those leave open; a difference that was typed counts)
+  expect(await sum(1234567890.12 - 1234567889.35, -0.77)).toBe(0)
+  expect(await sum(10.1 - 10, -0.1)).toBe(0)
+  expect(await sum(106375.13 - 100000, 30020.08, -6375.13, -30020.08)).toBe(0)
+  // (what lies further from cents than that, or is all there is, stays)
+  expect(await sum(0.1234567890123456, -0.123)).toBeCloseTo(0.0004567890123456, 16)
+  expect(await sum(5.684341886080802e-14)).toBe(5.684341886080802e-14)
+  expect(await sum(1.0000000000001, -1)).toBeCloseTo(1e-13, 15)
+  expect(await sum(0.123456789012345, -0.12345)).toBeCloseTo(6.789012345e-6, 16)
+  expect(await sum(1e-20, 2e-20)).toBeCloseTo(3e-20, 30)
+  expect(await sum(5e-324)).toBe(5e-324)
+  expect(await sum(1.7e308, 1.7e308)).toBe(1.7e308)
+  // amounts in cents, up and down again in another order
+  const amounts = Array.from({ length: 1000 }, (_, i) => Math.round(((i * 7919) % 100_003) * 1.37e5) / 100)
+  expect(await sum(...amounts, ...[...amounts].reverse().map((x) => -x), 0.01)).toBe(0.01)
+})
+
+test('a format that would show zero of a figure that is not gets the decimals to show it', async () => {
+  expect(await figures([[0.001, 2], [0.003, 2]])).toMatchObject({ sumText: '$0.004', averageText: '$0.002' })
+  expect(await figures([[0.00123456, 1]])).toMatchObject({ sumText: '0.123%' })
+  expect(await figures([[-0.00049, 4]])).toMatchObject({ sumText: '-0.00049' })
+  // (as it was where there is something to see, and where it is 0)
+  expect(await figures([[0.1, 2], [0.005, 2]])).toMatchObject({ sumText: '$0.11', averageText: '$0.05' })
+  expect(await figures([[0.1, 2], [0.2, 2], [-0.3, 2], [0, 2]])).toMatchObject({ sumText: '$0.00', averageText: '$0.00' })
+  // what differences of amounts leave in their last digits is no amount
+  for (const left of [4.35 * 100 - 435, 1234567890.12 - 1234567889.35 - 0.77]) expect(await figures([[left, 2], [0, 2]])).toMatchObject({ averageText: '$0.00' })
+  expect(await figures([[1e-8, 2]])).toMatchObject({ sumText: '$0.00000001' })
+  // too small for that: left to the view
+  expect((await figures([[1e-15, 2]])).sumText).toBeUndefined()
+})
+
+test('a figure of cells in General has the digits that count, and no others', () => {
+  const s = resolveStrings('en-US')
+  const shown = (v: number, strings = s) => figureText(strings, v)
+  expect([1e-7 + 2e-7, 0.1 + 0.2, 0.983278426211, 1 / 3, 5 / 3].map((v) => shown(v))).toEqual(['0.0000003', '0.3', '0.9832784262', '0.3333333333', '1.666666667'])
+  // six decimals at least, as before
+  expect([12345678.987654321, 1234.5, 1e6].map((v) => shown(v))).toEqual(['12,345,678.987654', '1,234.5', '1,000,000'])
+  expect([1.23456789012e-7, -3.3e-20, 5e-324].map((v) => shown(v))).toEqual(['1.23456789E-07', '-3.3E-20', '5E-324'])
+  // whole numbers to the last digit as far as a double has it; past that no zeros in the place of digits
+  expect([1234567890123456, 9007199254740991, 1e16, 12345678901234567890, 1e300].map((v) => shown(v))).toEqual(['1,234,567,890,123,456', '9,007,199,254,740,991', '10,000,000,000,000,000', '1.23456789012346E+19', '1E+300'])
+  expect([0, -0].map((v) => shown(v))).toEqual(['0', '0'])
+  expect([1.23456e-7, 1234.5].map((v) => shown(v, resolveStrings('de')))).toEqual(['1,23456E-07', '1.234,5'])
 })

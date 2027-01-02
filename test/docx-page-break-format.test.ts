@@ -74,10 +74,12 @@ test('a selection over several paragraphs takes the whole of those it begins and
 test('in the cell of a table', async () => {
   const d = await open(table([['x', 'y']]).replace(para('x'), cut('One', 'Two')) + para('z'))
   const parts = () => (d.blocks[0].t === 'tbl' ? d.blocks[0].rows[0].cells[0].blocks : []) as Paragraph[]
-  expect(parts().map(textOf)).toEqual(['One', 'Two'])
-  await at(d, caret('0.0.0.1', 1), (ed) => ed.setPara({ align: 'center' }, { align: 'center' }))
-  expect(parts().map(align)).toEqual(['center', 'center'])
+  // (the break does nothing there: one paragraph)
+  expect(parts().map(textOf)).toEqual(['OneTwo'])
+  await at(d, caret('0.0.0.0', 5), (ed) => ed.setPara({ align: 'center' }, { align: 'center' }))
+  expect(parts().map(align)).toEqual(['center'])
   expect(await count(d, '<w:jc w:val="center"/>')).toBe(1)
+  expect(await count(d, '<w:br w:type="page"/>')).toBe(1)
   d.close()
 })
 

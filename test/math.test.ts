@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { findMath } from '../src/core/math/scan'
 import { mathOmml, mathOf } from '../src/core/math/omml'
-import { MAX_TEX, mathmlString, texMathml, texToMathml, type MNode } from '../src/core/math/tex'
+import { MAX_TEX, mathmlString, texMathml, texToMathml, textOf, type MNode } from '../src/core/math/tex'
 import { ommlText } from '../src/core/math/linear'
 import { ommlMathml } from '../src/core/math/omml-mathml'
 import { parseXml } from '../src/core/xml'
@@ -162,6 +162,30 @@ describe('TeX → MathML: text, fonts, spaces, color, environments', () => {
     expect(body('\\text{a $x^2$ b}')).toBe(`<mrow><mtext>a${NBSP}</mtext><msup><mi>x</mi><mn>2</mn></msup><mtext>${NBSP}b</mtext></mrow>`)
     expect(body('\\textbf{bold}')).toBe('<mtext mathvariant="bold">bold</mtext>')
     expect(body('\\text{50\\% off}')).toBe('<mtext>50% off</mtext>')
+  })
+
+  test('\\text: accents, letters with a command, what is not known (#1767)', () => {
+    const words = (tex: string) => {
+      const { node, error } = texToMathml(`\\text{${tex}}`, false)
+      return [textOf(node.k![0].k![0]).replaceAll(NBSP, ' '), error]
+    }
+    expect(body(String.raw`\text{caf\'e, ma\~nana, fa\c{c}ade, \"uber} = 4`)).toBe('<mrow><mtext>café, mañana, façade, über</mtext><mo>=</mo><mn>4</mn></mrow>')
+    expect(words(String.raw`\`a \^o \H{o} \r a \k a \d{h} \=a \.z \u g \v{S}`)[0]).toBe('à ô ő å ą ḥ ā ż ğ Š')
+    // white space ends a command and is no text; an i or j loses its dot; two accents go on one letter
+    expect(words(String.raw`Stra\ss e, \o re, \aa{} \'{\i}, \'{\^e}, \' e`)).toEqual(['Straße, øre, å í, ế, é', undefined])
+    // no letter to stand on
+    expect(words(String.raw`\'{}x a\' \'$y$`)).toEqual(['´x a´´y', undefined])
+    expect(words(String.raw`\textbf{\'e} \small a\-b \(x\)`)).toEqual(['é  ab x', undefined])
+    expect(body(String.raw`\text{a \foo b}`)).toBe(`<mrow><mtext>a${NBSP}</mtext><merror><mtext>\\foo</mtext></merror><mtext>${NBSP}b</mtext></mrow>`)
+    expect(words(String.raw`a \foo $\baz$`)[1]).toBe('Not supported: \\foo, \\baz')
+    // math in a text that is itself in math in a text
+    expect(words(String.raw`a \(\text{b \(y\)}\) c $\text{d $z$}$`)).toEqual(['a b y c d z', undefined])
+    // what a formula knows, its arguments as words
+    expect(body(String.raw`\text{a\hspace{1em}b \alpha c}`)).toBe(`<mrow><mtext>a</mtext><mspace width="1em"/><mtext>b α c</mtext></mrow>`)
+    expect(body(String.raw`\text{\textcolor{red}{two \'e}, {\color{blue}b c} d}`)).toBe(
+      `<mrow><mstyle mathcolor="red"><mtext>two é</mtext></mstyle><mtext>,${NBSP}</mtext><mstyle mathcolor="blue"><mtext>b c</mtext></mstyle><mtext>${NBSP}d</mtext></mrow>`,
+    )
+    expect(words(String.raw`\fbox{two words} \mbox{x y} \small z`)).toEqual(['two words x y  z', undefined])
   })
 
   test('font commands: the letters of the math alphabets', () => {

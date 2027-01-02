@@ -533,6 +533,10 @@ function inPre(el: LElement | undefined): boolean {
   return false
 }
 
+/** an element of nothing but white space, as in `one <b> </b>two`: it would show were the space before it taken out */
+const onlySpace = (el: LElement): boolean =>
+  FORMATS.has(el.tagName) && el.childNodes.length > 0 && el.childNodes.every((k) => (k.nodeType === 3 ? /^[ \t\r\n\f]+$/.test(k.textContent ?? '') : onlySpace(k as LElement)))
+
 /** the leaves of a paragraph of the file */
 function leavesOf(file: File, f: FilePara): Leaf[] {
   const { src, from } = file
@@ -637,7 +641,7 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
         run = undefined
       }
       if (run) out.push({ t: run.t === 'ref' || run.t === 'img' ? '\uFFFC' : '\n', s: child.from, e: child.to, chain })
-      else if (!shown.has(child)) zero(child.from, child.to, chain)
+      else if (!shown.has(child) && !onlySpace(child)) zero(child.from, child.to, chain)
       else {
         const inner = [...chain, child]
         walk(child, inner, child.inner, child.innerEnd)
@@ -1247,9 +1251,9 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
     const where = slot >= 0 ? slot : br >= 0 ? br : out.length
     merged.push(...out.slice(0, where), ...lead, ...out.slice(where))
   }
-  // (white space of the source that shows nothing, as after another space, or beside a comment there)
+  // (white space of the source that shows nothing, as after another space or a line break, or beside a comment there)
   const gap = (l: Kept) => !pre && !l.t && l.raw === undefined && l.s >= 0 && /^[ \t\r\n\f]+$/.test(w.file.src.slice(l.s, l.e))
-  /** typed after a space that such white space follows: it goes after that too, which would show behind it */
+  /** typed after a space or a line break that such white space follows: it goes after that too, which would show behind it */
   let waiting: Kept[] = []
   let spaced = false
   for (const l of merged.length ? merged.splice(0) : out) {
@@ -1259,7 +1263,7 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       waiting = []
     }
     merged.push(l)
-    if (l.t) spaced = l.t === ' '
+    if (l.t) spaced = l.t === ' ' || l.t === '\n'
     const typed = before.get(l)
     if (!typed) continue
     const next = out.indexOf(l) + 1
@@ -1270,7 +1274,8 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
   }
   merged.push(...waiting)
   if (!pre) {
-    // and one that would show now, the space before it gone, goes with that space
+    spaces(merged, origin)
+    // and one that would show now, the space before it gone or written as a no-break one, goes with that space
     let last = ''
     merged.forEach((l, n) => {
       if (l.t) return void (last = l.t)
@@ -1279,7 +1284,6 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       while (k < merged.length && !merged[k].t) k++
       if (k < merged.length && merged[k].t !== ' ' && merged[k].t !== '\n') merged[n] = { ...l, raw: '' }
     })
-    spaces(merged, origin)
   }
   // a line break that ends the paragraph has a line after it in the document: a browser shows one only after another
   if (chars.at(-1)?.t === '\n' && !chars.at(-1)!.math) {

@@ -31,7 +31,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, safeHref, typedHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { dateOf, formatValue, numberShown, type ShownSigns } from '../../core/xlsx/numfmt'
+import { dateOf, formatValue, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
 import { serialFrom1900, shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
@@ -82,7 +82,8 @@ import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type GridNow, type Pick, type RowOutcome, type Turn } from './held'
-import { formatCount, formatNumber, langOf, useStrings } from '../strings'
+import { formatCount, langOf, useStrings } from '../strings'
+import { figureText } from './figure'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
 import { useRoving } from '../common/roving'
@@ -1159,8 +1160,6 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const state = store.sheet(cur)
   const str = useStrings()
   const n = (v: number) => formatCount(str, v)
-  /** a sum or an average of cells without a number format (15 significant digits: no noise of binary fractions) */
-  const figure = (v: number) => formatNumber(str, Number(v.toPrecision(15)), { useGrouping: true, maximumFractionDigits: 6 })
 
   const status = state.error
     ? str.common.error(state.error)
@@ -1641,9 +1640,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         <div className="de-tab-stats" lang={langOf(str)} aria-live="polite" hidden={!!chartSheet}>
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
           {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
-          {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
+          {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figureText(str, stats.sum)) : '…'}</span>}
           <span>{str.xlsx.selectionCount}: {stats ? formatCount(str, stats.count) : '…'}</span>
-          {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figure(stats.sum / stats.numericCount)) : '—') : '…'}</span>}
+          {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figureText(str, stats.sum / stats.numericCount)) : '—') : '…'}</span>}
           {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
         {!chartSheet && <ZoomControl zoom={state.zoom ?? state.savedZoom} effective={state.zoom ?? state.savedZoom} onChange={(z) => store.zoomTo(cur, z === 'fit' ? 1 : z)} />}
@@ -7845,9 +7844,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             const taken = look?.icon && !look.hide ? ICON_ROOM : 0
             if (css.shrinkToFit && !css.textRotate) return look?.text ?? cell[1]
             const h = actM ? rowAxis.pos(actM.r1 + 1) - rowAxis.pos(actM.r0) : rowAxis.size(act.r)
-            const text = fittedNumber(look?.text ?? cell[1], w - taken, h, css, meta.formats[cell[2]]).text
+            const all = look?.text ?? cell[1]
+            const fitted = fittedNumber(all, w - taken, h, css, meta.formats[cell[2]]).text
+            // (1234567 in a narrow column reads 1E+06: an exponent for want of room is none to keep)
+            const text = /\dE[+-]\d/.test(fitted) && !/\dE[+-]\d/.test(all) ? all : fitted
             // (the places are counted after a point)
-            return store.signs ? text.replace(store.signs.decimal, '.') : text
+            const { decimal, group } = store.signs ?? POINT
+            return (group ? text.replaceAll(group, '') : text).replace(decimal, '.')
           }}
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}

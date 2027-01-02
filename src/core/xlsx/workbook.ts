@@ -22,7 +22,7 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, levelOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownBefore, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, decimals, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownBefore, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { checkboxComplements } from './checkbox'
 import { quoteSheet, THIS_BOOK } from './formula/refs'
@@ -36,7 +36,7 @@ import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
-import { settled } from './formula/values'
+import { ExactSum } from './exact-sum'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
@@ -2411,9 +2411,7 @@ export class XlsxWorkbook {
     // the format the figures are shown in: the active cell's when it is counted, else the first number's
     let first: number | undefined
     let active: number | undefined
-    // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
-    let lost = 0
-    let before = 0
+    const sum = new ExactSum()
     const scan = (cols: [number, number][], r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, d.rowHidden(r))) return
       for (let k = 0; k < row.length; k += 4) {
@@ -2433,12 +2431,7 @@ export class XlsxWorkbook {
         }
         if (num !== undefined && Number.isFinite(num)) {
           out.numericCount++
-          const sum = out.sum + num
-          if (Number.isFinite(sum)) {
-            before = out.sum
-            lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
-            out.sum = sum
-          }
+          sum.add(num)
           first ??= row[k + 3] as number
           if (look.at && r === look.at.r && c === look.at.c) active = row[k + 3] as number
         }
@@ -2466,9 +2459,7 @@ export class XlsxWorkbook {
         }
       }
     }
-    if (Number.isFinite(out.sum + lost)) out.sum += lost
-    // (0 for numbers that balance, as SUM of them is)
-    out.sum = settled(before, out.sum)
+    out.sum = sum.total
     const shown = active ?? first
     if (shown !== undefined) {
       // (said only where it writes something: General, and cells with an error, leave the figures as they are)
@@ -2504,11 +2495,21 @@ export class XlsxWorkbook {
     const xf = this.styles.xfs[style]
     const out: Pick<RangeStats, 'sumText' | 'averageText'> = {}
     if (!xf || of.errors || !of.numericCount) return out
+    // what differences of amounts leave open in their last digits (1.9073486E-08) is no amount to be shown: $0.00
+    const noise = Math.abs(of.sum) < 1e-7 && Number(of.sum.toPrecision(10)) !== of.sum
     // (15 significant digits, as Excel holds a number)
     const figure = (v: number) => {
       const n = Number(v.toPrecision(15))
-      const fmt = elapsedFormat(xf.numFmt, n)
+      let fmt = elapsedFormat(xf.numFmt, n)
       if (!fmt || fmt === '@' || /^general$/i.test(fmt)) return undefined
+      // $0.004 is not "$0.00": decimals are added until there is something to see of it, and two more if it has them
+      const shows = (code: string) => roundAsShown(n, code)
+      for (let i = 0; n && !noise && !shows(fmt); i++) {
+        const more = decimals(fmt, 1)
+        if (more === fmt || i === 10) return undefined
+        fmt = more
+        if (shows(fmt)) for (let k = 0; k < 2 && shows(fmt) !== n; k++) fmt = decimals(fmt, 1)
+      }
       const f = this.formatted(n, fmt === xf.numFmt ? xf : { numFmt: fmt }, signs)
       return f.invalid ? undefined : f.text.trim() || undefined
     }

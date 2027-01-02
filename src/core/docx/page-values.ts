@@ -5,6 +5,7 @@
  * Anything not known in full keeps the result the file has. The instruction is of a stranger's file: nothing of it is
  * run, and its length and depth are bounded.
  */
+import { fixedDecimal } from '../xlsx/numfmt'
 import { numFormat, pageNumber } from './sections'
 import type { Block, Inline, Paragraph } from './types'
 
@@ -271,7 +272,7 @@ export function resolveStyles(code: string, id: (name: string) => string | undef
 /** `n` as the picture of `\#` writes it */
 function pictured(n: number, pic: string): string {
   const [whole, frac = ''] = pic.split('.')
-  const [int, dec = ''] = Math.abs(n).toFixed(frac.length).split('.')
+  const [int, dec = ''] = fixedDecimal(Math.abs(n), frac.length).split('.')
   let i = int.padStart(whole.split('0').length - 1, '0')
   if (whole.includes(',')) i = i.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   const least = frac.lastIndexOf('0') + 1
@@ -286,6 +287,8 @@ interface Value {
 
 const number = (n: number, x: { fmt?: string; pic?: string }, fmt: string | undefined): Value | undefined => {
   if (!Number.isFinite(n) || Math.abs(n) > 1e15) return
+  // (7 * 0.01 * 100 is 7, without the noise of the binary digits)
+  n = Number(n.toPrecision(15))
   if (x.pic) return { text: pictured(n, x.pic), num: n }
   // (without a picture, what a fraction looks like is the writer's locale's: not known here)
   if (!Number.isInteger(n)) return

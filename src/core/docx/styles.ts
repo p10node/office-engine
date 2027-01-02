@@ -3,7 +3,7 @@ import { cssFont } from '../fonts'
 import { lineCount, styleOf, thickness } from './border-lines'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
-import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
+import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, StyleText, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict, own } from '../dict'
 import { marksSaid, marksStyled } from './marks'
 import { overStyles } from './toggle'
@@ -573,6 +573,22 @@ export class StyleSheet {
     return out
   }
 
+  /** see `DocxMeta.looks` */
+  looks(): Record<string, StyleText> {
+    const of = (id: string | undefined): StyleText => {
+      const { b, i, u, strike, caps, smallCaps, spacing, color, sz, font, hl, va } = overStyles(this.docRs, this.para(id).rs, this.docRs)
+      return { b, i, u, strike, caps, smallCaps, spacing, color, sz, font, hl, va }
+    }
+    const out: Record<string, StyleText> = dict({ '': of(undefined) })
+    for (const d of this.defs.values()) if (d.type === 'paragraph') out[d.id] = of(d.id)
+    return out
+  }
+
+  /** what the editor is told of the styles */
+  told() {
+    return { styles: this.quickStyles(), marks: this.marks(), looks: this.looks() }
+  }
+
   private chain(id: string | undefined): StyleDef[] {
     const out: StyleDef[] = []
     const seen = new Set<string>()
@@ -663,6 +679,7 @@ export class StyleSheet {
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
       ...(marks.length ? { marks: marks.join(' ') } : {}),
+      ...(this.defaultPara ? { plain: this.defaultPara } : {}),
     }
   }
 

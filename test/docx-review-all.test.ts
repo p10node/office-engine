@@ -205,19 +205,37 @@ describe('what stands between paragraphs, in cells and at the edge of what is ed
     const d = await load(await bareDocx(toc(p(run('Two'), mark('del')) + p(run('Three') + box)) + para('z')))
     const { left } = await d.ed.reviewAll(true)
     const xml = await d.xml()
-    expect([left, plain(xml.replace(/^[^]*<w:body>/, ''))]).toEqual([1, ['First', 'Two', 'Threein', 'Last', 'z']])
+    expect([left, plain(xml.replace(/^[^]*<w:body>/, ''))]).toEqual([0, ['First', 'TwoThreein', 'Last', 'z']])
     d.close()
+    // (one of two boxes would have to move, and get another number)
+    const both = await load(await bareDocx(toc(p(run('Two') + box, mark('del')) + p(run('Three') + box)) + para('z')))
+    expect((await both.ed.reviewAll(true)).left).toBe(1)
+    expect(plain((await both.xml()).replace(/^[^]*<w:body>/, ''))).toEqual(['First', 'Twoin', 'Threein', 'Last', 'z'])
+    both.close()
     const e = await load(await bareDocx(p(fld('begin') + '<w:r><w:instrText>TOC</w:instrText></w:r>' + fld('separate') + run('First')) + p(run('Last') + fld('end'), mark('del')) + para('z')))
     expect((await e.ed.reviewAll(true)).left).toBe(1)
     expect(e.blocks.map(textOf)).toEqual(['First', 'Last', 'z'])
     e.close()
   })
 
-  test('an entry that ends a section joins no other', async () => {
+  test('an entry with a box before one with none: the box stays where it is, in the look of the next one', async () => {
+    const box = `<w:r><w:pict><v:shape style="width:100pt;height:50pt"><v:textbox><w:txbxContent>${p(ins('in'))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+    const [right, center, sect] = ['<w:jc w:val="right"/>', '<w:jc w:val="center"/>', '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>']
+    for (const [pPr, left] of [[center, 0], ['', 0], [center + sect, 1]] as const) {
+      const d = await load(await bareDocx(toc(p(run('Two') + box, right + mark('del')) + p(run('Three'), pPr)) + para('z')))
+      expect((await d.ed.reviewAll(true)).left).toBe(left)
+      const xml = (await d.xml()).replace(/^[^]*<w:body>/, '')
+      expect(plain(xml)).toEqual(left ? ['First', 'Twoin', 'Three', 'Last', 'z'] : ['First', 'Twoin', 'Last', 'z'])
+      expect([xml.includes(right), xml.includes(center), xml.includes('>Three<')]).toEqual([!!left, !!pPr, true])
+      d.close()
+    }
+  })
+
+  test('an entry that ends a section joins none after it, and one before it goes on in it', async () => {
     const sect = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>'
     for (const [body, now] of [
       [p(run('Two'), mark('del') + sect) + p(run('Three')), ['First', 'Two', 'Three', 'Last', 'z']],
-      [p(run('Two'), mark('del')) + p(run('Three'), sect), ['First', 'Two', 'Three', 'Last', 'z']],
+      [p(run('Two'), mark('del')) + p(run('Three'), sect), ['First', 'TwoThree', 'Last', 'z']],
       [p(del('Two'), mark('del')) + p(run('Three'), sect), ['First', 'Three', 'Last', 'z']],
     ] as const) {
       const d = await load(await bareDocx(toc(body) + para('z')))
@@ -534,10 +552,10 @@ describe('changes of format', () => {
   test('in what is not edited: a grid, the properties a row has of its table, a mark with a format and a change', async () => {
     const inner =
       `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/><w:tblGridChange w:id="${++id}"><w:tblGrid><w:gridCol w:w="700"/></w:tblGrid></w:tblGridChange></w:tblGrid>` +
-      `<w:tr><w:tblPrEx><w:jc w:val="center"/>${change('tblPrEx', '<w:jc w:val="right"/>')}</w:tblPrEx>${cell(p(run('in'), `<w:rPr><w:ins ${by()}/><w:b/>${change('rPr', '<w:i/>')}</w:rPr>`) + para('end'))}</w:tr></w:tbl>`
+      `<w:tr><w:tblPrEx><w:jc w:val="center"/>${change('tblPrEx', '<w:jc w:val="right"/>')}</w:tblPrEx>${cell(p(run('in'), mark('ins')) + p(run('end'), `<w:rPr><w:b/>${change('rPr', '<w:i/>')}</w:rPr>`))}</w:tr></w:tbl>`
     const body = tbl(cell(inner + para('c')) + cell(para('d'))) + para('z')
     const yes = await decided(true, body)
-    expect(yes.xml).toMatch(/<w:gridCol w:w="900"\/>[^]*<w:jc w:val="center"\/>[^]*<w:pPr><w:rPr><w:b\/><\/w:rPr><\/w:pPr>[^]*>in</)
+    expect(yes.xml).toMatch(/<w:gridCol w:w="900"\/>[^]*<w:jc w:val="center"\/>[^]*>in<[^]*<w:pPr><w:rPr><w:b\/><\/w:rPr><\/w:pPr>[^]*>end</)
     const no = await decided(false, body)
     expect(no.xml).toMatch(/<w:gridCol w:w="700"\/>[^]*<w:jc w:val="right"\/>[^]*<w:i\/>[^]*>in<[^]*>end<\/w:t><\/w:r><\/w:p><\/w:tc>/)
     // (the change of the mark of a paragraph one edits is the editor's: rejecting the format leaves it)

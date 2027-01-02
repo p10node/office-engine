@@ -158,6 +158,17 @@ describe('formulas and IF around page numbers (#773)', () => {
     expect(doc.dirty).toBe(false)
   })
 
+  test('a number picture rounds the number as it is written, half up', () => {
+    const at: PageAt = { page: 1, pages: 3, sectionPages: 3, section: 1 }
+    const shown = (sum: string, pic: string) => pageValue(`= ${OPEN}PAGE${CLOSE} * ${sum} \\# "${pic}"`, at)
+    // (1.005 is a little less than that as a binary number)
+    expect(['1.005', '2.675', '0.125', '1.255', '8.345'].map((x) => shown(x, '0.00'))).toEqual(['1.01', '2.68', '0.13', '1.26', '8.35'])
+    expect([shown('0.5', '0'), shown('1.5', '#'), shown('2.45', '0.0'), shown('999.995', '#,##0.00')]).toEqual(['1', '2', '2.5', '1,000.00'])
+    expect([shown('1.004', '0.00'), shown('-1.005', '0.00'), shown('-0.001', '0.00')]).toEqual(['1.00', '-1.01', '0.00'])
+    // a whole number without the noise of its binary digits needs no picture
+    expect(pageValue(`= ${OPEN}PAGE${CLOSE} * 0.07 * 100`, at)).toBe('7')
+  })
+
   test('evaluation is bounded', () => {
     const at: PageAt = { page: 3, pages: 9, sectionPages: 4, section: 2 }
     const nest = (code: string) => `= ${OPEN}${code}${CLOSE} + 1`
