@@ -46,10 +46,9 @@ import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothi
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
 import { nameFrom, refsBack } from './formula'
-import { compare } from './formula/values'
+import { compare, hundredth } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
-import { tokenize } from './formula/lexer'
 import { dataTablesOf, staleDataTables } from './datatable'
 import { dataTableXml, isXml, numberFormula, VALUE_FORMULA, xtraOf, type CellXtra } from './cellxtra'
 import { dropOrphanSlicers, fitQueryTables, WB_ORDER } from './fit-parts'
@@ -72,11 +71,24 @@ import { rowSays,
   ROW_KEEP,
 } from './workbook'
 import { ofAnotherBook, quoteSheet, THIS_BOOK } from './formula/refs'
-import { asExcel, capitalFunctions, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
+import { asExcel, asMeant, excelFault, formulaForFile, functionsDeep, plainSigns, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
 import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
 import { replaceInRuns } from './runs'
+
+/**
+ * A number a series made, as it is stored: 15 significant digits, as in Excel, so 0.2 + 0.1 is 0.3 and not
+ * 0.30000000000000004. 15 are too few for a day with a time (`date`): that is the day and the part of it, as the same
+ * one typed is, so that a lookup finds it; only one between two seconds is left with the 15.
+ */
+const made15 = (x: number, date: boolean): number => {
+  const v = Number(x.toPrecision(15))
+  const day = Math.floor(v)
+  const seconds = (v - day) * 86400
+  const whole = Math.round(seconds)
+  return date && Math.abs(seconds - whole) < 1e-3 ? day + whole / 86400 : v
+}
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -359,9 +371,12 @@ const PASTE_SPARE = 1000
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
 
+/** the arguments of a total: of `SUM(IF(…, cells))` the cells, where there are none for the other case */
+const ofCases = (args: Ast[]) => args.map((a) => (a.type === 'call' && a.name === 'IF' && (!a.args[2] || a.args[2].type === 'str' || a.args[2].type === 'num') && a.args[1]) || a)
+
 /** the functions whose result is in the unit of what they read, each with the arguments that hold it (left out: all) */
 const SAME_UNIT: Record<string, ((args: Ast[]) => Ast[]) | null> = dict({
-  SUM: null, AVERAGE: null, MIN: null, MAX: null, MEDIAN: null,
+  SUM: ofCases, AVERAGE: ofCases, MIN: null, MAX: null, MEDIAN: null,
   LARGE: (a: Ast[]) => a.slice(0, 1), SMALL: (a: Ast[]) => a.slice(0, 1),
   SUMIF: (a: Ast[]) => [a[2] ?? a[0]], AVERAGEIF: (a: Ast[]) => [a[2] ?? a[0]],
   SUMIFS: (a: Ast[]) => a.slice(0, 1), AVERAGEIFS: (a: Ast[]) => a.slice(0, 1), MINIFS: (a: Ast[]) => a.slice(0, 1), MAXIFS: (a: Ast[]) => a.slice(0, 1),
@@ -603,7 +618,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   for (let closed = 0; closed <= 64; closed++) {
     try {
       parseFormula(text, undefined, book?.callable)
-      return capitalFunctions(renameCellNames(text), book)
+      return asMeant(text, book)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
       // an open text, a mistake or a token where none may be: as typed it is no formula that reads
@@ -672,22 +687,6 @@ function excelLimits(a: Ast): { nest: number; over?: string } {
   }
 }
 
-/** how many functions are inside one another in a formula too deep to be read, from its words alone */
-function functionsDeep(f: string): number {
-  const open: boolean[] = []
-  let deep = 0
-  let most = 0
-  let called = false
-  for (const t of tokenize(f)) {
-    if (t.t === 'punc' && t.v === '(') {
-      open.push(called)
-      if (called) most = Math.max(most, ++deep)
-    } else if (t.t === 'punc' && t.v === ')' && open.pop()) deep--
-    called = t.t === 'func'
-  }
-  return most
-}
-
 /** a typed input that can be over a limit: 65 functions inside one another take twice as many characters, the other limits more */
 const maybeOver = (input: string) => input.length > 2 * EXCEL_NEST && /^\s*[=+\-@]/.test(input)
 
@@ -695,7 +694,8 @@ const maybeOver = (input: string) => input.length > 2 * EXCEL_NEST && /^\s*[=+\-
 function overExcelLimit(input: string, f: string | undefined): string | undefined {
   if (f === undefined && !input.startsWith('=')) return undefined
   // (before the parse: a text the parser gives up on is still over the limit)
-  if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
+  // (nor after: what is written in another way to be taken can be longer)
+  if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS || (f?.length ?? 0) >= EXCEL_CHARS) return LIMIT_MESSAGE.chars
   const text = f ?? input.slice(1)
   try {
     const r = excelLimits(parseFormula(text, undefined, () => f !== undefined))
@@ -798,9 +798,9 @@ function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string
   // (without parentheses only "5 %" is left to read here; inside them a sign would be a second one)
   if (!n || unsure(n, ctx) || (!negative && n.kind !== 'percent') || (negative && (/^[-+]/.test(n.canon) || /^[$€£¥₫₩₹₽₱฿]?\s*[-+]/.test(inner))) || n.canon.replace(/\D/g, '').length > 15) return undefined
   const sign = negative ? -1 : 1
-  if (n.kind === 'percent') return { value: (sign * n.value) / 100, fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
+  if (n.kind === 'percent') return { value: sign * hundredth(n.canon), fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
   if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
-  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -n.value / 100 : -n.value }
+  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -hundredth(n.canon) : -n.value }
 }
 
 /** the format that shows `v` as `text` does, by the signs in it: a percentage, thousands set apart. Undefined: General */
@@ -832,8 +832,8 @@ function writes(text: string, v: number): boolean {
   })
 }
 
-/** a duration of a day or more (`want`: the format it is typed as) in a cell of format `fmt`, which would show it as a time of day or a date */
-const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFormat(fmt) && !countsOn(fmt)
+/** a duration of a day or more (`want`: the format it is typed as), or a time below zero, in a cell of format `fmt`, which would show it as a time of day or a date */
+const hidesHours = (want: string, fmt: string, v: number) => isDateFormat(fmt) && !countsOn(fmt) && (want === DURATION || (v < 0 && !(timeOnly(fmt) && !/[ap]m?\//i.test(fmt))))
 
 /** the format of a date or a time typed (as `typed`) into a column of dates of the format `fmt`, where that one does not show it */
 const besideColumn = (typed: string, fmt: string): string | undefined =>
@@ -873,8 +873,8 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style], want: plain }
-  if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? hundredth(n.canon) : n.value, style], want: plain }
+  if (n?.kind === 'percent') return { e: [T_NUM, hundredth(n.canon), style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (n && unsure(n, ctx)) return { e: [T_STR, input, style] }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
   if (n) return { e: [T_NUM, n.value, style], want: general ? (amountFormat(n) ?? plain) : undefined }
@@ -888,7 +888,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   const dated = isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || !/^(?:d-mmm|mmm-yy)$/.test(date.fmt) || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
+    if (date && (general || dated || !/^(?:d-mmm|mmm-yy)$/.test(date.fmt) || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt, date.serial) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }
@@ -935,7 +935,7 @@ function readInput(input: string, read: unknown, style: number, fmt: string, boo
     case 'n':
       if (typeof v !== 'number' || !Number.isFinite(v) || typeof want !== 'string' || want.length > 255) return text
       // (a format given to the cell meanwhile stays; but a date stays a date in a cell with a number format, and a duration one)
-      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt)) || hidesHours(want, fmt)) ? want : undefined }
+      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt)) || hidesHours(want, fmt, v)) ? want : undefined }
     case 'b':
       return typeof v === 'boolean' ? { e: [T_BOOL, v ? 1 : 0, style] } : text
     case 'e':
@@ -3421,7 +3421,7 @@ export class XlsxEditor {
           e = p.e
           f = p.f
           quote = !!p.quote
-          if (p.want && !x.numFmt && (general || hidesHours(p.want, ctx.fmt))) st = styles.derive(st, { numFmt: p.want })
+          if (p.want && !x.numFmt && (general || hidesHours(p.want, ctx.fmt, Number(e?.[1])))) st = styles.derive(st, { numFmt: p.want })
         }
         if (e && e[0] !== T_EMPTY && quote !== !!xfs[base]?.quote) st = styles.quoted(st, quote)
         if (x.look || x.text.includes('\n')) st = styles.derive(st, { ...x.look, ...(x.text.includes('\n') ? { wrap: true } : {}) })
@@ -7466,7 +7466,7 @@ export class XlsxEditor {
           const iso1 = samples[at[at.length - 1]].e![0] === T_DATE
           const days = kind === 'date' && !byMonth && wholeDays(nums)
           goOn(at, (x, i) => {
-            const v = Number((byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!).toPrecision(15))
+            const v = made15(byMonth ? (dated(() => byMonth(x - at.length + 1)) ?? NaN) : value(x)!, kind === 'date')
             const n = days ? Math.round(v) : v
             return !Number.isFinite(n) ? null : iso1 && samples[i].e![0] === T_DATE ? [T_DATE, iso(n), 0] : [T_NUM, n, 0]
           })
@@ -7508,9 +7508,7 @@ export class XlsxEditor {
           const st = pick.e?.[2] ?? 0
           if (named) next = [T_STR, named(k), st]
           else if ((counted || months) && last.e) {
-            // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
-            // has no more than 11 of them, which this leaves as they are)
-            const v = Number((months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k)).toPrecision(15))
+            const v = made15(months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k), isDates)
             const n = days ? Math.round(v) : v
             if (Number.isFinite(n)) next = pick.e?.[0] === T_DATE && last.e[0] === T_DATE ? [T_DATE, iso(n), st] : [T_NUM, n, st]
           } else {

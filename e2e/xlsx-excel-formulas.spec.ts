@@ -13,13 +13,15 @@ async function open(texts?: string) {
 describe('xlsx: a formula Excel cannot read', () => {
   test('is not entered: it is said what is wrong with which function, and it is back in its cell to be put right', async () => {
     const v = await open()
-    await v.typeCell('B3', '=ROUND(D1/3)')
-    expect(await v.toast()).toBe('ROUND: Too few arguments for this function.')
-    await v.page.waitForFunction(() => (document.activeElement as HTMLTextAreaElement | null)?.value === '=ROUND(D1/3)')
+    await v.typeCell('B3', '=MROUND(D1/3)')
+    expect(await v.toast()).toBe('MROUND: Too few arguments for this function.')
+    await v.page.waitForFunction(() => (document.activeElement as HTMLTextAreaElement | null)?.value === '=MROUND(D1/3)')
     await v.page.keyboard.press('ControlOrMeta+a')
-    await v.page.keyboard.insertText('=ROUND (D1/3,0)')
+    await v.page.keyboard.insertText('=ROUND (D1/3)')
     await v.page.keyboard.press('Enter')
     await v.waitShown('B3', '13')
+    // (the argument left out is written in, as Excel needs it)
+    expect(await v.formula('B3')).toBe('=ROUND(D1/3,0)')
     expect(v.errors.filter((e) => !e.includes('[office-engine]'))).toEqual([])
   })
 

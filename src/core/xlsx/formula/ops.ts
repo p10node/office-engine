@@ -1,5 +1,5 @@
 /** The operators of a formula on two values. */
-import { MAX_CELL_TEXT } from '../limits'
+import { MAX_JOINED_TEXT } from '../limits'
 import type { BinOp } from './parser'
 import { ERR, FormulaError, type Value } from './types'
 import { compare, settled, toNum, toStr } from './values'
@@ -45,9 +45,11 @@ export function binop(op: BinOp, a: Value, b: Value, last = false): Value {
   if (a instanceof FormulaError) return a
   if (b instanceof FormulaError) return b
   switch (op) {
-    case '&':
-      // (what is past the longest text a cell holds is cut off, #1707)
-      return ((toStr(a) as string) + (toStr(b) as string)).slice(0, MAX_CELL_TEXT)
+    case '&': {
+      // (the text may be longer than a cell holds while a formula works on it)
+      const s = (toStr(a) as string) + (toStr(b) as string)
+      return s.length > MAX_JOINED_TEXT ? ERR.VALUE : s
+    }
     case '=':
       return compare(a, b) === 0
     case '<>':

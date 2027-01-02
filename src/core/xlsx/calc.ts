@@ -38,7 +38,7 @@ import { saysNothing } from './layout'
 import type { Merge } from './types'
 import { filteredRow } from './filtered'
 import { externalKnown } from './external'
-import { MAX_CELL_TEXT } from './limits'
+import { cellText } from './limits'
 import { dataTableHeld, dataTablesOf, type DataTable } from './datatable'
 import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
@@ -3451,13 +3451,10 @@ function store(d: SheetData, key: number, v: Value): boolean {
     // (what a query found empty: see `Ev.blanks`)
     t = T_EMPTY
     val = ''
-  } else if (v.length > MAX_CELL_TEXT) {
-    // as Excel has it: a formula that gives more than a cell holds (`&`, SUBSTITUTE…) is #VALUE!
-    t = T_ERR
-    val = '#VALUE!'
   } else {
+    // (of a text joined by `&` a cell holds as much as it can, in Excel too; what a function makes is not as long: see `within`)
     t = T_STR
-    val = v
+    val = cellText(v)
   }
   for (let k = 0; k < row.length; k += 4) {
     if (row[k] === c) {

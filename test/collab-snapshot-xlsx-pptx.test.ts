@@ -379,6 +379,29 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(await shown({ client: old } as Copy)).toEqual(typed.map(() => undefined))
   })
 
+  test('holds the rules on whole columns and rows that the file writes without their corners', async () => {
+    const hub = new CollabHub()
+    const tail =
+      '<conditionalFormatting sqref="B:B"><cfRule type="cellIs" priority="1" operator="lessThan"><formula>5</formula></cfRule></conditionalFormatting>' +
+      '<dataValidations count="2"><dataValidation type="list" sqref="C:C"><formula1>"S,M"</formula1></dataValidation><dataValidation type="whole" sqref="2:3 A9"><formula1>1</formula1></dataValidation></dataValidations>'
+    const file = await book({ sheets: [{ name: 'S', rows: rows([[1, 2, 'S'], [3, 4, 'M']]), tail }] })
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    await a.client.call('xlsx.sheetOp', 0, { op: 'insertCols', at: 1, n: 1 })
+    await b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 2 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    const kinds = (x: Copy) => Promise.all([[0, 3], [900, 3], [3, 8], [0, 2]].map(async ([r, c]) => (await x.client.call('xlsx.cell', 0, r, c))?.validation?.type))
+    for (const x of [a, j]) expect(await kinds(x)).toEqual(['list', 'list', 'whole', undefined])
+    await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    // (a list back in its place is saved as the file wrote it, `C:C`, by those who opened that file)
+    expect(new Set(await Promise.all([a, b, j].map((c) => c.client.direct('collab.digest')))).size).toBe(1)
+    for (const x of [a, j]) expect(await kinds(x)).toEqual([undefined, undefined, 'whole', 'list'])
+  })
+
   test('holds the sheet a chart sheet of an .xls file opens as, with what was typed in it (#1547)', async () => {
     const hub = new CollabHub()
     const file = new Blob([xlsFile({ sheets: [{ name: 'Data', records: [number(0, 0, 7)] }, { name: 'Plot', type: 2, records: [rec(0x1002, new Array(16).fill(0))] }] })])

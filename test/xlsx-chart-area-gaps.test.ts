@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { renderChart, stretches } from '../src/core/xlsx/chart-svg'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { of2007 } from './office-2007'
 import { book, openBook, rows } from './xlsx-builder'
 
 const HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -26,7 +27,7 @@ const chart = (sers: string, grouping = 'standard', kind = 'areaChart', cat = 'c
   `<c:${cat}Ax><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:${cat}Ax><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>`
 
 const draw = async (area: string, blanks?: string, view = '') => {
-  const file = await book({
+  const file = await of2007(await book({
     sheets: [{ name: 'S', rows: rows([['Month', 'One'], ...MONTHS.map((m, k) => [m, ONE[k] ?? ''])]), tail: `<drawing xmlns:r="${REL}" r:id="rId1"/>` }],
     parts: {
       'xl/worksheets/_rels/sheet1.xml.rels': `${HEAD}<Relationships xmlns="${PKG}"><Relationship Id="rId1" Type="${REL}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
@@ -37,7 +38,7 @@ const draw = async (area: string, blanks?: string, view = '') => {
     types:
       '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' +
       '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
-  })
+  }))
   const model: ChartModel = ((await (await openBook(file)).engine.call('xlsx.drawings', [0])) as SheetDrawing[])[0].model!
   const svg = renderChart(model, 500, 300)
   return svg

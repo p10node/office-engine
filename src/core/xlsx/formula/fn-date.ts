@@ -1,7 +1,7 @@
 /** Date & time functions (serial numbers; 1900 system with Lotus bug or 1904). */
 import { dateToSerial, daysInMonth, getDate1904, parseDateText, serialSeconds, serialToYmd, ymdToSerial } from './dates'
 import { days360, yearfrac } from './daycount'
-import { A, opt, S, type Ev, type FnDef } from './fn'
+import { A, lift, opt, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { bool, num, RangeV, str, UnionV, whole, type Val } from './values'
 
@@ -94,6 +94,9 @@ function networkdays(s: number, e: number, holidays: Set<number>): number {
   return sign * n
 }
 
+/** the arguments of the .INTL functions that are single values: all but the holidays */
+const dated = (i: number) => i < 3
+
 export const DATE: Record<string, FnDef> = {
   TODAY: A(0, 0, (_a, ev) => Math.floor(dateToSerial(ev.now()))),
   NOW: A(0, 0, (_a, ev) => dateToSerial(ev.now())),
@@ -102,7 +105,7 @@ export const DATE: Record<string, FnDef> = {
     if (yy >= 0 && yy < 1900) yy += 1900
     if (yy < 0 || yy > 9999) throw ERR.NUM
     const s = ymdToSerial(yy, whole(m), whole(d))
-    if (s < 0 || s > lastDay()) throw ERR.NUM
+    if (!(s >= 0 && s <= lastDay())) throw ERR.NUM
     return s
   }),
   TIME: S(3, 3, ([h, m, s]) => {
@@ -130,7 +133,7 @@ export const DATE: Record<string, FnDef> = {
     const hol = new Set(a.length > 2 ? holidays(a[2], ev) : [])
     return networkdays(day(ev.scalar(a[0])), day(ev.scalar(a[1])), hol)
   }),
-  'NETWORKDAYS.INTL': A(2, 4, (a, ev) => {
+  'NETWORKDAYS.INTL': A(2, 4, lift(dated, (a, ev) => {
     const off = weekend(a.length > 2 ? ev.scalar(a[2]) : 1, true)
     const hol = new Set(a.length > 3 ? holidays(a[3], ev) : [])
     const s = day(ev.scalar(a[0]))
@@ -142,11 +145,11 @@ export const DATE: Record<string, FnDef> = {
     for (let d = hi - (days % 7) + 1; d <= hi; d++) if (!off[serialToYmd(d).dow]) n++
     for (const h of hol) if (h >= lo && h <= hi && !off[serialToYmd(h).dow]) n--
     return s <= e ? n : 0 - n
-  }),
+  })),
   WORKDAY: A(2, 3, (a, ev) => workday(day(ev.scalar(a[0])), Math.trunc(num(ev.scalar(a[1]))), weekend(1), a.length > 2 ? holidays(a[2], ev) : [])),
-  'WORKDAY.INTL': A(2, 4, (a, ev) =>
+  'WORKDAY.INTL': A(2, 4, lift(dated, (a, ev) =>
     workday(day(ev.scalar(a[0])), Math.trunc(num(ev.scalar(a[1]))), weekend(a.length > 2 ? ev.scalar(a[2]) : 1), a.length > 3 ? holidays(a[3], ev) : []),
-  ),
+  )),
   DATEVALUE: S(1, 1, ([x], ev) => {
     if (typeof x !== 'string') throw ERR.VALUE
     const t = x.trim()

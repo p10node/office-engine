@@ -710,7 +710,7 @@ describe('comments are kept as the file gives them back (a copy that opens the s
     expect(await partText(out, 'ppt/_rels/presentation.xml.rels')).not.toContain('authors')
   })
 
-  test('pptx: a thread anchored to a shape stays where the document has it when the shape moves', async () => {
+  test('pptx: a thread anchored to a shape goes with it when the shape moves', async () => {
     const mem = new Blob([await Bun.file(SAMPLE_PPTX).arrayBuffer()])
     const first = await openPptx(mem)
     // (a shape that says where it is: a placeholder takes its place from the layout)
@@ -730,14 +730,14 @@ describe('comments are kept as the file gives them back (a copy that opens the s
     expect(anchoredXml).toContain('ac:spMk')
     const src = await rebuildZip(zip, new Map([[part, anchoredXml]]), 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
     const { engine, list } = await openPptx(src)
-    expect(list[0].at).toEqual({ slide, x: shape.box.x + 10, y: shape.box.y + 20 })
-    // nothing is said of the comments: the shape moves, the thread does not
+    const on = { shape: shape.sid, x: 10, y: 20 }
+    expect(list[0].at).toEqual({ slide, x: shape.box.x + 10, y: shape.box.y + 20, on })
     await engine.call('pptx.shapes', [2, [{ op: 'xfrm', top: shape.top, box: { ...shape.box, x: shape.box.x + 100, y: shape.box.y + 60 } }]])
     const now = (await engine.call('comments.list', [])) as DocComment[]
-    expect(now).toEqual(list)
+    expect(now).toEqual([{ ...list[0], at: { slide, x: shape.box.x + 110, y: shape.box.y + 80, on } }])
     const re = await openPptx((await engine.call('save', [])) as Blob)
     expect(re.list).toEqual(now)
-    // while the shape is where it was, the anchor is written back as it was read
+    // the anchor is written back as it was read
     const still = await openPptx(src)
     await still.engine.call('comments.set', [id, { ...list[0], text: 'On the title!' }])
     expect(await partText((await still.engine.call('save', [])) as Blob, part)).toContain('ac:spMk')

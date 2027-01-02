@@ -31,10 +31,10 @@ test('the formula bar and F2 have the number of a date or a duration that its fo
   const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="${codes.length}">${codes.map((c, i) => `<numFmt numFmtId="${170 + i}" formatCode="${c.replace(/"/g, '&quot;')}"/>`).join('')}</numFmts><cellXfs count="${codes.length + 1}"><xf numFmtId="0"/>${codes.map((_, i) => `<xf numFmtId="${170 + i}" applyNumberFormat="1"/>`).join('')}</cellXfs></styleSheet>`
   const blob = await book({ styles, sheets: [{ name: 'S', rows: rows([[{ s: 1, v: 0 }, { s: 1, v: 1.5 }], [{ s: 2, v: 0 }], [{ s: 3, v: -1.5 }], [{ s: 4, v: 0 }]]) }] })
   const src = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`
-  for (const [locale, said] of [['en-US', ['0', '0', '-1.5', '12:00:00 AM']], ['de-DE', ['0', '0', '-1,5', '00:00:00']], [undefined, ['0', '0', '-1.5', '00:00:00']]] as const) {
+  for (const [locale, said] of [['en-US', ['0', '0', '-36:00:00', '12:00:00 AM']], ['de-DE', ['0', '0', '-36:00:00', '00:00:00']], [undefined, ['0', '0', '-36:00:00', '00:00:00']]] as const) {
     const v = await viewer({ src, name: 'b.xlsx', editable: true, ...(locale ? { locale } : {}) })
     await v.waitShown('B1', '36:00')
-    // (a duration of 0 is `0`, or `0:00:00` where one is edited as hours, minutes and seconds: #1279)
+    // (a duration of 0 is `0`, or `0:00:00` where one is edited as hours, minutes and seconds: #1279; a time below zero is one of hours too: #1227)
     for (const [i, value] of said.entries()) {
       await v.clickCell(`A${i + 1}`)
       await v.page.waitForFunction((want) => document.querySelector<HTMLTextAreaElement>('.de-fx-input')?.value.replace(/^0:00:00$/, '0') === want, value)
@@ -49,6 +49,15 @@ test('the formula bar and F2 have the number of a date or a duration that its fo
     await v.clickCell('A1')
     await v.page.waitForFunction(() => /^0(:00:00)?$/.test(document.querySelector<HTMLTextAreaElement>('.de-fx-input')?.value ?? ''))
     expect(await v.shown('A1')).toBe('')
+    // (and so with the hours below zero, which are -1.5 days still)
+    await v.clickCell('A3')
+    await v.page.keyboard.press('F2')
+    await v.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('textarea.de-cell-edit')?.value === '-36:00:00')
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForSelector('textarea.de-cell-edit', { state: 'detached' })
+    await v.typeCell('C3', '=A3*2')
+    await v.waitShown('C3', '-3')
+    expect(await v.shown('A3')).toBe('')
     expect(v.errors).toEqual([])
   }
 })

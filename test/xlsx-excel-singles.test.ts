@@ -36,7 +36,7 @@ test('AVERAGEA and its like leave TRUE, FALSE and text of an array out, AVERAGEA
 
 test('a number that becomes text has its digits up to 1E+20, and small ones too (#1573)', () => {
   all('goods', [
-    ['1234567890123456&""', '1234567890123450'], ['"Order "&4000123412341230', 'Order 4000123412341230'], ['1E+15&""', '1000000000000000'], ['1E+16&"x"', '10000000000000000x'],
+    ['1234567890123456&""', '1234567890123456'], ['"Order "&4000123412341230', 'Order 4000123412341230'], ['1E+15&""', '1000000000000000'], ['1E+16&"x"', '10000000000000000x'],
     ['1E+19&""', '10000000000000000000'], ['1E+20&""', '1E+20'], ['-1234567890123450000&""', '-1234567890123450000'], ['0.0000000001&""', '0.0000000001'], ['123456789012345&""', '123456789012345'],
     ['LEN(1/3)', '17'], ['LEFT(1234567890123456,3)', '123'],
   ])
@@ -75,9 +75,11 @@ test('arrays over several sheets are taken one after the other (#1587)', async (
   expect(await o.shown(0, 0, 0)).toBe('337')
 })
 
-test('functions of the Analysis ToolPak take no range of several cells and no TRUE; an array they do (#1677)', () => {
+test('functions of the Analysis ToolPak work through a range of several cells and through an array, and take no TRUE (#1677)', () => {
   all('dates', [
-    ...['EDATE(A1:B1,1)', 'EOMONTH(A1:B1,0)', 'WEEKNUM(A1:B1)', 'QUOTIENT(C1:D1,2)', 'DEC2BIN(C1:D1)', 'MROUND(TRUE,2)', 'GCD(TRUE,4)', 'LCM(TRUE,4)', 'ISEVEN(C1:D1)', 'ERF(C1:D1)', 'CONVERT(C1:D1,"m","km")', 'EFFECT(C1:D1,2)', 'EDATE(A1,TRUE)'].map((f): [string, string] => [f, '#VALUE!']),
+    ...['MROUND(TRUE,2)', 'GCD(TRUE,4)', 'LCM(TRUE,4)', 'EDATE(A1,TRUE)', 'EDATE(A1,A1:B1=1)'].map((f): [string, string] => [f, f.includes(':') ? '#VALUE! #VALUE!' : '#VALUE!']),
+    ['EDATE(A1:B1,1)', '46068 46096'], ['EOMONTH(A1:B1,0)', '46053 46081'], ['WEEKNUM(A1:B1)', '3 8'], ['QUOTIENT(C1:D1,2)', '4 2'], ['DEC2BIN(C1:D1)', '1001 100'], ['ISEVEN(C1:D1)', 'FALSE TRUE'], ['CONVERT(C1:D1,"m","km")', '0.009 0.004'],
+    ['DATE(2026,1E300,1)', '#NUM!'], ['DATE(2026,1,-1E300)', '#NUM!'], ['SUMPRODUCT(EDATE(A1:B1,1))', 46068 + 46096], ['NETWORKDAYS(A1:B1,B1)', '22 0'], ['WORKDAY(A1:B1,1)', '46038 46069'], ['NETWORKDAYS.INTL(A1:B1,B1,1)', '22 0'], ['WORKDAY.INTL(A1:B1,1,{1;7})', '46038 46069, 46040 46069'], ['FVSCHEDULE(C1:D1,{1;1})', '36 16'], ['SERIESSUM(C1:D1,1,1,{1,1})', '90 20'],
     ['WEEKNUM(+A1:B1)', '3 8'], ['EDATE(A1,1)', 46068], ['EDATE(+A1:B1,1)', '46068 46096'], ['GCD(C1:D1)', 1], ['GCD(8,C1:D1)', 1], ['LCM(C1:D1)', 36], ['ISEVEN({1,2})', 'FALSE TRUE'], ['NETWORKDAYS(A1,B1,C1:D1)', 22], ['XNPV(0.1,C1:D1,A1:B1)', 12.96775135112028],
   ])
 })
@@ -88,10 +90,10 @@ test('complex numbers with spaces round the sign, and at the limits (#1679)', ()
   ])
 })
 
-test('functions that count, at their limits (#1682)', () => {
+test('functions that count, at their limits and at the ends of what they take (#1682)', () => {
   all('goods', [
     ['COMBIN(1029,514)', 1.4298206864989042e308], ['COMBIN(1030,515)', '#NUM!'], ['COMBIN(52,5)', 2598960], ['PERMUT(0,0)', 1], ['LCM(A4,24)', 24], ['LCM(A4:A4,24,9)', 72], ['LCM(0,24)', '0'], ['GCD(A4,24)', 24],
-    ['DECIMAL("0x1F",16)', 31], ['DECIMAL("1Fh",16)', 31], ['DECIMAL("1F",16)', 31], ['DECIMAL("0x1F",36)', 1527 + 33 * 36 ** 2 - 1476], ['BETA.INV(1,2,3)', '#NUM!'], ['NEGBINOM.DIST(2,3,0,FALSE)', '#NUM!'],
+    ['DECIMAL("0x1F",16)', 31], ['DECIMAL("1Fh",16)', 31], ['DECIMAL("1F",16)', 31], ['DECIMAL("0x1F",36)', 1527 + 33 * 36 ** 2 - 1476], ['BETA.INV(1,2,3)', '1'], ['BETA.INV(0,2,3)', '0'], ['BETA.INV(1.1,2,3)', '#NUM!'], ['NEGBINOM.DIST(2,3,0,FALSE)', '0'],
   ])
 })
 
@@ -102,10 +104,11 @@ test('an odd root of a negative number (#1684)', () => {
 })
 
 describe('looking up', () => {
-  test('across kinds of values, too long a text, wildcards in a search by halves (#1699)', () => {
+  test('across kinds of values, a long text, wildcards in a search by halves (#1699)', () => {
     all('goods', [
       ['XLOOKUP("a",{5;8;"b"},{10;20;30},"none",-1)', 20], ['XMATCH(5,{"x";"y";TRUE},1)', '1'], ['XLOOKUP("P*",A1:A3,C1:C3,"none",2,2)', '#VALUE!'], ['XMATCH("P*",A1:A3,2,-2)', '#VALUE!'], ['XLOOKUP("P*",A1:A3,C1:C3,"none",2)', 10],
-      ['MATCH(REPT("a",256),A1:A3,0)', '#VALUE!'], ['MATCH(REPT("a",255),A1:A3,0)', '#N/A'], ['VLOOKUP(REPT("a",256),A1:C3,2,FALSE)', '#VALUE!'],
+      ['MATCH(REPT("a",256),A1:A3,0)', '#N/A'], ['MATCH(REPT("a",255),A1:A3,0)', '#N/A'], ['VLOOKUP(REPT("a",256),A1:C3,2,FALSE)', '#N/A'], ['MATCH(REPT("a",300),{"b","x"}&REPT("a",299),0)', '#N/A'],
+      ['MATCH(REPT("a",300),REPT({"a","b","a"},{299,300,300}),0)', '3'],
     ])
   })
 
@@ -164,7 +167,7 @@ test('capital and small letters are as many as there were (#1706)', () => {
 
 test('texts and first cells (#1707)', () => {
   all('goods', [
-    ['SUBSTITUTE("aaaa","aa","b",2)', 'aba'], ['SUBSTITUTE("aaaa","aa","b")', 'bb'], ['SUBSTITUTE("abab","ab","x",2)', 'abx'], ['SUBSTITUTE("aaaa","aa","b",{3,1,4,2})', 'aab baa aaaa aba'], ['SEARCH("","")', '#VALUE!'], ['SEARCH("","a")', '1'], ['LEN(REPT("a",32767)&"b")', '32767'],
+    ['SUBSTITUTE("aaaa","aa","b",2)', 'aba'], ['SUBSTITUTE("aaaa","aa","b")', 'bb'], ['SUBSTITUTE("abab","ab","x",2)', 'abx'], ['SUBSTITUTE("aaaa","aa","b",{3,1,4,2})', 'aab baa aaaa aba'], ['SEARCH("","")', '#VALUE!'], ['SEARCH("","a")', '1'], ['LEN(REPT("a",32767)&"b")', '32768'],
     ['BAHTTEXT(1000001)', 'หนึ่งล้านเอ็ดบาทถ้วน'], ['BAHTTEXT(1)', 'หนึ่งบาทถ้วน'], ['BAHTTEXT(11)', 'สิบเอ็ดบาทถ้วน'], ['T(A1:A3)', 'Pen'], ['DECIMAL(1/0,"a")', '#DIV/0!'], ['N(B1:B3)', '1'], ['N(A1:A3)', '0'],
   ])
 })

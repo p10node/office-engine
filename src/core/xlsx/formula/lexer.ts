@@ -1,7 +1,6 @@
 /** Tokenizer for OOXML formula text (no leading '='). Tokens carry source spans so transforms can splice text. */
 import { colIndex, normalizeRef, THIS_BOOK, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type ErrorCode } from './types'
-import { readNumber } from './values'
 
 export class FormulaSyntaxError extends Error {
   constructor(
@@ -273,7 +272,7 @@ export function tokenize(src: string): Token[] {
       const m = at(RE_NUM, src, i)
       if (!m || ch === '$') throw new FormulaSyntaxError('bad number', i)
       i += m[0].length
-      out.push({ t: 'num', v: readNumber(m[0]), s, e: i })
+      out.push({ t: 'num', v: Number(m[0]), s, e: i })
       continue
     }
     if (isIdent(ch)) {

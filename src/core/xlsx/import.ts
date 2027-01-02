@@ -16,7 +16,7 @@ import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols, saysNothing } from './layout'
 import { columnPx } from './digits'
-import { MAX_CELL_TEXT } from './limits'
+import { cellText, MAX_CELL_TEXT } from './limits'
 import type { CellXtra } from './cellxtra'
 import { FormReader } from './dialect'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
@@ -262,9 +262,6 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
     }
   }
 }
-
-/** what a cell holds of a longer text (never half a character) */
-const cellText = (v: string) => v.slice(0, /[\ud800-\udbff]/.test(v[MAX_CELL_TEXT - 1]) ? MAX_CELL_TEXT - 1 : MAX_CELL_TEXT)
 
 /** where the text ends: the Ctrl+Z an old DOS program ends a file with, or fills up its last block with, is no row */
 async function textEnd(src: ByteSource, enc: Encoding): Promise<number> {

@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, digits15, fold, latin, near, numEq, plain, valueEq, type Equality } from './values'
+import { compare, compareText, digits15, fold, latin, manyDigits, near, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -270,7 +270,8 @@ export class Cells {
     if (x === null || typeof x === 'boolean') where = all(this.others.get(x))
     else if (typeof x === 'number') {
       if (this.wild || !Number.isFinite(x)) return undefined
-      where = this.equalNumbers(x)
+      where = manyDigits(x) ? all(this.numbers.get(x)) : []
+      if (!where.length) where = this.equalNumbers(x)
     } else if (typeof x !== 'string') return -1
     else if (!this.odd && plain(x)) where = all(this.texts.get(fold(x)))
     else {

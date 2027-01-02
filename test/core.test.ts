@@ -106,7 +106,7 @@ describe('numfmt', () => {
     expect(f(1 + nearMidnight, '[h]:mm:ss')).toBe('48:00:00')
     expect(f((86400 - 0.04) / 86400, 'h:mm:ss.0')).toBe('0:00:00.0')
     expect(f((86400 - 0.06) / 86400, 'h:mm:ss.0')).toBe('23:59:59.9')
-    expect(f(-0.00001, 'h:mm:ss')).toBe('########')
+    expect(f(-0.00001, 'h:mm:ss')).toBe('-0:00:01')
   })
   // https://github.com/p10node/office-engine/issues/194
   test('General inside a longer format is the number, not the letters', () => {

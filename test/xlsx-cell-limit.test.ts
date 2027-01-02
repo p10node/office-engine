@@ -87,7 +87,7 @@ describe('an entry longer than a cell holds', () => {
     expect(await cell(0, 0)).toBe('aaaa')
   })
 
-  test('given by a function is #VALUE!, also to what reads it; `&` cuts it off, as in Excel (#1707)', async () => {
+  test('that `&` joins is cut at what a cell holds, one a function makes is #VALUE!; inside a formula it is all there (#1707)', async () => {
     const { engine, cell } = await csv('x\n')
     await engine.call('xlsx.set', [
       0,
@@ -99,12 +99,42 @@ describe('an entry longer than a cell holds', () => {
         { r: 5, c: 0, input: '=SUBSTITUTE(A2,"a","bb")' },
         { r: 6, c: 0, input: '=LEN(A2)' },
         { r: 7, c: 0, input: '=LEN(A3)' },
+        { r: 8, c: 0, input: '=LEN(A2&A2)' },
+        { r: 9, c: 0, input: '=RIGHT(A2&A2&"end",5)' },
       ],
     ])
-    const block = (await engine.call('xlsx.block', [0, 0, 8])) as BlockOut
+    const block = (await engine.call('xlsx.block', [0, 0, 10])) as BlockOut
     const shown = (r: number) => block.rows.find((x) => x.r === r)?.cells[0][1]
-    expect([3, 4, 5, 6, 7].map(shown)).toEqual(['#VALUE!', '#VALUE!', '#VALUE!', '20000', '32767'])
+    expect([3, 4, 5, 6, 7, 8, 9].map(shown)).toEqual(['#VALUE!', '#VALUE!', '#VALUE!', '20000', '32767', '40000', 'aaend'])
+    expect(shown(2)).toBe('a'.repeat(32_767))
     expect((await cell(1, 0)).length).toBe(20_000)
+  })
+
+  test('a text grows no further inside a formula than four times of that, and a function makes none longer than a cell holds or it was given', async () => {
+    const { engine } = await csv('x\n')
+    const list: [string, string][] = [
+      ['LEN(LET(a,REPT("a",32767),a&a&a&a))', '131068'],
+      ['LEN(LET(a,REPT("a",32767),a&a&a&a&"12345"))', '#VALUE!'],
+      ['LEN(SUBSTITUTE(REPT("a",32767)&REPT("a",9),"a","b"))', '32776'],
+      ['LEN(SUBSTITUTE(REPT("a",32767),"a",REPT("b",32767)))', '#VALUE!'],
+      ['LEN(SUBSTITUTE(REPT("a",32767),"a","bb",1))', '#VALUE!'],
+      ['LEN(REPLACE(REPT("a",32767)&"bc",1,1,"d"))', '32769'],
+      ['LEN(REPLACE(REPT("a",32767),1,0,"d"))', '#VALUE!'],
+      ['LEN(CONCAT(REPT("a",32767)&"bc"))', '32769'],
+      ['LEN(CONCAT(REPT("a",32767),"bc"))', '#VALUE!'],
+      ['LEN(TEXTJOIN("",TRUE,REPT("a",32767)&"bc"))', '32769'],
+      ['LEN(ENCODEURL(REPT("é",20000)))', '#VALUE!'],
+      ['LEN(REGEXREPLACE(REPT("a",32767),"a","bb"))', '#VALUE!'],
+      // (never half a character)
+      ['LEN(A1)', '32766'],
+      ['LEN(TEXT(A1,"@@"))', '#VALUE!'],
+      ['VALUETOTEXT(A1,1)', '#VALUE!'],
+      ['LEN(ASC(REPT("ガ",20000)))', '#VALUE!'],
+      ['LEN(TEXT(A1&"bc","@"))', '32768'],
+    ]
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '=REPT("a",32766)&UNICHAR(128512)' }, ...list.map(([f], i) => ({ r: i + 1, c: 0, input: `=${f}` }))]])
+    const block = (await engine.call('xlsx.block', [0, 0, 20])) as BlockOut
+    expect(list.map(([f], i) => [f, block.rows.find((x) => x.r === i + 1)?.cells[0][1]])).toEqual(list)
   })
 
   test('in a room, what is refused where it is typed reaches nobody', async () => {

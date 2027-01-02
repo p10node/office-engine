@@ -200,9 +200,10 @@ function betaDist(x: number, a: number, b: number, cum: boolean, A_: number, B_:
 
 function betaInv(p: number, a: number, b: number, A_: number, B_: number): number {
   if (a <= 0 || b <= 0) throw ERR.NUM
-  // (Microsoft's page allows 1; Excel does not, #1682)
-  if (p <= 0 || p >= 1) throw ERR.NUM
+  if (p < 0 || p > 1) throw ERR.NUM
   if (A_ >= B_) throw ERR.NUM
+  // (the two ends are where nothing and where everything is below)
+  if (p === 0 || p === 1) return p ? B_ : A_
   const t = invCdf((x) => betaI(x, a, b), (x) => betaI(1 - x, b, a, x), p, false, 0, 1)
   return A_ + t * (B_ - A_)
 }
@@ -326,9 +327,10 @@ function hypgeomDist(x: number, n: number, K: number, M: number, cum: boolean): 
 }
 
 function negbinomDist(f: number, s: number, p: number, cum: boolean): number {
-  // (Microsoft's page allows 0; Excel does not, #1682)
-  if (p <= 0 || p > 1) throw ERR.NUM
+  if (p < 0 || p > 1) throw ERR.NUM
   if (f < 0 || s < 1) throw ERR.NUM
+  // (what never succeeds has no number of failures before it does)
+  if (p === 0) return 0
   if (cum) return betaI(p, s, f + 1)
   if (p === 1) return f === 0 ? 1 : 0
   return f === 0 ? Math.pow(p, s) : betaPower(p, 1 - p, s, f) / f

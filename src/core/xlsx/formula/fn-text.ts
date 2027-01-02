@@ -4,7 +4,7 @@ import { fixedDecimal, formatText, roundHalf } from './format'
 import { MAX_CELL_TEXT } from '../limits'
 import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, readNumber, str, whole, wildcard, type Val } from './values'
+import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, str, whole, wildcard, type Val } from './values'
 
 /** what the Windows-1252 code page has at 128-159 (Excel's CHAR / CODE); the five it leaves empty are the control codes */
 const CP1252 = [...'€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ']
@@ -69,14 +69,27 @@ function nthPlace(s: string, from: string, nth: number): number {
   return at[nth - 1]
 }
 
+/** `s`, which a function made of `of`: #VALUE! where it is longer than a cell holds, and than the longest of those (one that `&` joined) */
+const within = (s: string, ...of: number[]): string => {
+  if (s.length > Math.max(MAX_CELL_TEXT, ...of)) throw ERR.VALUE
+  return s
+}
+
 export const TEXT: Record<string, FnDef> = {
-  CONCATENATE: S(1, INF, (a) => a.map(str).join('')),
+  CONCATENATE: S(1, INF, (a) => {
+    const parts = a.map(str)
+    return within(parts.join(''), ...parts.map((p) => p.length))
+  }),
   CONCAT: A(1, INF, (a, ev) => {
     let s = ''
-    const add = (v: Value) => (s += str(v))
+    let most = 0
+    const add = (v: Value) => {
+      const t = str(v)
+      most = Math.max(most, t.length)
+      s += t
+    }
     for (const x of a) visit(x, ev, add, add)
-    if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
-    return s
+    return within(s, most)
   }),
   TEXTJOIN: A(3, INF, (a, ev) => {
     // (several are used in turn: a list of three with a semicolon last makes lines of three)
@@ -91,8 +104,7 @@ export const TEXT: Record<string, FnDef> = {
     }
     for (const x of a.slice(2)) visit(x, ev, add, add)
     const s = delims.length < 2 ? parts.join(delims[0] ?? '') : parts.map((p, i) => (i ? delims[(i - 1) % delims.length] : '') + p).join('')
-    if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
-    return s
+    return within(s, parts.reduce((n, p) => Math.max(n, p.length), 0))
     // (the empty ones are left out when it is not said whether they are, as in Excel; a reference to an empty cell is FALSE)
   }, [1]),
   LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
@@ -118,12 +130,17 @@ export const TEXT: Record<string, FnDef> = {
     const from = str(a[1])
     const to = str(a[2])
     if (from === '') return s
-    if (a.length < 4) return s.split(from).join(to)
+    if (a.length < 4) {
+      const parts = s.split(from)
+      // (looked at before it is made: it may be far longer)
+      if (s.length + (parts.length - 1) * (to.length - from.length) > Math.max(MAX_CELL_TEXT, s.length)) throw ERR.VALUE
+      return parts.join(to)
+    }
     const nth = whole(a[3])
     if (nth < 1) throw ERR.VALUE
     const idx = nthPlace(s, from, nth)
     if (idx < 0) return s
-    return s.slice(0, idx) + to + s.slice(idx + from.length)
+    return within(s.slice(0, idx) + to + s.slice(idx + from.length), s.length, to.length)
   }),
   REPLACE: S(4, 4, ([t, st, n, nw]) => {
     const s = str(t)
@@ -131,7 +148,7 @@ export const TEXT: Record<string, FnDef> = {
     const k = whole(n)
     const by = str(nw)
     if (start < 1 || k < 0) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
+    return within(s.slice(0, start - 1) + by + s.slice(start - 1 + k), s.length, by.length)
   }),
   REPT: S(2, 2, ([t, n]) => {
     const s = str(t)
@@ -152,7 +169,7 @@ export const TEXT: Record<string, FnDef> = {
     if (n === null) throw ERR.VALUE
     return n
   }),
-  TEXT: S(2, 2, ([v, f]) => formatText(v, str(f))),
+  TEXT: S(2, 2, ([v, f]) => within(formatText(v, str(f)), typeof v === 'string' ? v.length : 0, str(f).length)),
   CHAR: S(1, 1, ([x]) => {
     const n = whole(x)
     if (n < 1 || n > 255) throw ERR.VALUE
@@ -196,7 +213,7 @@ export const TEXT: Record<string, FnDef> = {
     const grp = a.length > 2 ? str(a[2]) : dec[0] === ',' ? '.' : ','
     return numberValue(str(a[0]), dec, grp)
   }),
-  VALUETOTEXT: S(1, 2, (a) => valueText(a[0], strict(opt(a, 1, 0)))),
+  VALUETOTEXT: S(1, 2, (a) => within(valueText(a[0], strict(opt(a, 1, 0))))),
   ARRAYTOTEXT: A(1, 2, (a, ev) => {
     const quoted = strict(a.length > 1 ? num(ev.scalar(a[1])) : 0)
     const d = ev.toArray(a[0])
@@ -225,11 +242,11 @@ export const TEXT: Record<string, FnDef> = {
     const k = whole(n)
     const by = str(nw)
     if (start < 1 || k < 0) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
+    return within(s.slice(0, start - 1) + by + s.slice(start - 1 + k), s.length, by.length)
   }),
   FINDB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
   SEARCHB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
-  ASC: S(1, 1, ([x]) => toHalfWidth(str(x))),
+  ASC: S(1, 1, ([x]) => within(toHalfWidth(str(x)), str(x).length)),
   DBCS: S(1, 1, ([x]) => toFullWidth(str(x))),
   JIS: S(1, 1, ([x]) => toFullWidth(str(x))),
   // the reading of a text is kept by the file for Japanese only: any other text reads as itself
@@ -241,7 +258,7 @@ export const TEXT: Record<string, FnDef> = {
   REGEXTEST: S(2, 3, (a) => regexOf(str(a[1]), { anyCase: opt(a, 2, 0) !== 0 }).test(str(a[0]))),
   // (of Google Sheets, where `\w` and its like are of ASCII)
   REGEXMATCH: S(2, 2, (a) => regexOf(str(a[1]), { google: true }).test(str(a[0]))),
-  REGEXREPLACE: S(3, 5, (a) => regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0)))),
+  REGEXREPLACE: S(3, 5, (a) => within(regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0))), str(a[0]).length)),
   REGEXEXTRACT: A(2, 4, lift(() => true, (a, ev) => {
     const text = str(ev.scalar(a[0]))
     const mode = a.length > 2 ? Math.trunc(num(ev.scalar(a[2]))) : 0
@@ -300,7 +317,7 @@ export const TEXT: Record<string, FnDef> = {
     if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
     return s
   }),
-  ENCODEURL: S(1, 1, ([x]) => encodeURIComponent(str(x)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)),
+  ENCODEURL: S(1, 1, ([x]) => within(encodeURIComponent(str(x)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`), str(x).length)),
 }
 
 /** 1 asks for the strict form (text in quotes), 0 for the concise one */
@@ -354,7 +371,7 @@ function numberValue(text: string, dec: string, grp: string): number {
   t = t.split(g).join('')
   if (at >= 0) t = t.replace(d, '.')
   if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) throw ERR.VALUE
-  const n = ((neg || sign === '-' ? -1 : 1) * readNumber(t)) / Math.pow(100, pct)
+  const n = ((neg || sign === '-' ? -1 : 1) * Number(t)) / Math.pow(100, pct)
   if (!Number.isFinite(n)) throw ERR.VALUE
   return n === 0 ? 0 : n
 }

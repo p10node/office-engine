@@ -83,12 +83,13 @@ const MIXED_RE = /^([+-])?\s*(\d+)\s+(\d+)\/(\d+)$/
 /** a sign, a currency sign with one after it perhaps, the number, `%` or a currency sign: those a cell reads too (`MONEY`) */
 const NUM_RE = new RegExp(`^([+-])?\\s*(?:([${MONEY}])\\s*(?:([+-])\\s*)?)?(?=[\\d.])((?:\\d{1,3}(?:,\\d{3})+|\\d*)(?:\\.\\d*)?(?:[eE][+-]?\\d+)?)\\s*([%${MONEY}])?$`)
 
-/** Digits as a number. Excel keeps the first 15 and takes zeros for the rest: 1234567890123456 is 1234567890123450. */
-export function readNumber(s: string): number {
-  if (s.length < 16) return Number(s)
-  let seen = 0
-  const kept = (d: string) => ((seen > 0 || d !== '0') && ++seen > 15 ? '0' : d)
-  return Number(s.replace(/^[^eE]+/, (m) => m.replace(/\d/g, kept)))
+/**
+ * So many percent, from the digits written: the decimal point is moved before they are read, so 7.2% is 0.072, where
+ * 7.2/100 is 0.07200000000000001, and 12.345678901234567% keeps all its digits.
+ */
+export function hundredth(digits: string): number {
+  const [mantissa, exponent = '0'] = digits.split(/e/i)
+  return Number(`${mantissa}e${Number(exponent) - 2}`)
 }
 
 /**
@@ -118,8 +119,9 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     const money = before ?? (percent ? undefined : after)
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
-    const n = readNumber(digits.replace(/,/g, ''))
-    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
+    const plain = digits.replace(/,/g, '')
+    const value = percent ? hundredth(plain) : Number(plain)
+    if (!Number.isNaN(value)) return (sign ?? second) === '-' ? -value : value
   }
   return parseDateText(t, ofThisYear)
 }
@@ -128,11 +130,13 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
  * The text of a number (15 significant digits), as `&` joins it: all digits up to 1E+20, and below 1 as long as it takes no
  * more than 20 characters (`0.0000123456789`, but `1.23456789012346E-05`); else with an exponent, past 1E+99 and below
  * 1E-98 with one digit less (#1573; the results of Excel are those Apache POI keeps for its `NumberToTextConverter`). A
- * cell shows a number in General otherwise, by its width.
+ * whole number that is kept exactly has all its digits (1234567890123456, where Excel ends in 60). A cell shows a number
+ * in General otherwise, by its width.
  */
 export function numToText(n: number): string {
   if (!Number.isFinite(n)) return '#NUM!'
   if (n === 0) return '0'
+  if (Number.isSafeInteger(n)) return String(n)
   let [mant, ex] = Math.abs(n).toExponential(14).split('e')
   if (Math.abs(Number(ex)) > 98) [mant, ex] = Math.abs(n).toExponential(13).split('e')
   const e = Number(ex)
@@ -250,11 +254,12 @@ const exponent = (x: number) => {
 /**
  * `r`, what adding to `x` (or taking from it) gave, as Excel ends a formula or a SUM: 0 when only the noise of the last
  * binary digits is left of `x` (0.1+0.2-0.3), that is when `r` is 50 powers of 2 or more below it. It is the exponents
- * that count, and those of `x` alone: 1E+15 less 999999999999999 is 1.
+ * that count, and those of `x` alone: 1E+15 less 999999999999999 is 1. What is left of two whole numbers is no noise:
+ * 9007199254740991 less 9007199254740990 is 1.
  */
 export function settled(x: number, r: number): number {
   // (seldom so near: the exponents are looked at then only)
-  if (Math.abs(r) > Math.abs(x) * 2 ** -48 || r === 0) return r
+  if (Math.abs(r) > Math.abs(x) * 2 ** -48 || r === 0 || (Number.isInteger(r) && Number.isSafeInteger(x))) return r
   return exponent(r) <= exponent(x) - 50 ? 0 : r
 }
 
@@ -274,6 +279,9 @@ export function numEq(a: number, b: number): boolean {
   if (near(a, b)) return true
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
+
+/** a whole number of 16 digits or more: `numEq` takes some of them for others */
+export const manyDigits = (x: Value): boolean => typeof x === 'number' && Math.abs(x) >= 1e15
 
 /**
  * Excel's text order: by letters, then accents, never by case; punctuation before digits before letters, and `đ`
@@ -324,7 +332,7 @@ export function compare(a: Value, b: Value): number {
   return (a ? 1 : 0) - (b ? 1 : 0)
 }
 
-/** Lookup equality: same type, text case-insensitive. */
+/** Lookup equality: same type, numbers as `=` has them, text case-insensitive. */
 export function valueEq(a: Value, b: Value): boolean {
   if (a === null || b === null) return a === b
   if (a instanceof FormulaError || b instanceof FormulaError) return false

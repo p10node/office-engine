@@ -8,6 +8,18 @@ import { decimals, int, num, str, toNum, whole, type Val } from './values'
 /** Remove binary noise (15 significant digits). */
 const clean = (x: number) => Number(x.toPrecision(15))
 
+/**
+ * How many times `d` goes into `n` where it does so without a remainder but for the last binary digits of the decimals:
+ * 0.3 / 0.1 is 2.9999999999999996 in binary, and 3 to everybody. Undefined where there is a remainder, and for two whole
+ * numbers, whose remainder is exact.
+ */
+function evenly(n: number, d: number): number | undefined {
+  if (Number.isInteger(n) && Number.isInteger(d)) return undefined
+  const q = n / d
+  const near = Math.round(q)
+  return Math.abs(q - near) <= Math.min(Math.abs(q) * 4 * Number.EPSILON, 1e-6) ? near : undefined
+}
+
 function roundDir(x: number, d: number, up: boolean): number {
   if (x === 0) return 0
   const ax = Math.abs(x)
@@ -57,9 +69,10 @@ function intArgs(args: Val[], ev: Ev): number[] {
 
 export const MATH: Record<string, FnDef> = {
   ABS: S(1, 1, ([x]) => Math.abs(num(x))),
-  ROUND: S(2, 2, ([x, d]) => roundHalf(num(x), decimals(num(d)))),
-  ROUNDUP: S(2, 2, ([x, d]) => roundDir(num(x), int(d), true)),
-  ROUNDDOWN: S(2, 2, ([x, d]) => roundDir(num(x), int(d), false)),
+  // (without the number of digits, as other programs write them, to a whole number)
+  ROUND: S(1, 2, ([x, d = 0]) => roundHalf(num(x), decimals(num(d)))),
+  ROUNDUP: S(1, 2, ([x, d = 0]) => roundDir(num(x), int(d), true)),
+  ROUNDDOWN: S(1, 2, ([x, d = 0]) => roundDir(num(x), int(d), false)),
   TRUNC: S(1, 2, (a) => roundDir(num(a[0]), Math.trunc(opt(a, 1, 0)), false)),
   // (0.29*100 is 28.999999999999996 in binary, and 29 to 15 digits; from 1E+15 on 15 digits say less than the number)
   INT: S(1, 1, ([x]) => {
@@ -70,8 +83,7 @@ export const MATH: Record<string, FnDef> = {
     const n = num(x)
     const d = num(y)
     if (d === 0) throw ERR.DIV0
-    // (a divisor that goes in so many times is too small for Excel)
-    if (Math.abs(n / d) >= 1125900000000) throw ERR.NUM
+    if (evenly(n, d) !== undefined) return 0
     // the remainder as it is, with nothing rounded, and of the sign of the divisor
     const r = n % d
     if (r === 0) return 0
@@ -232,8 +244,7 @@ export const MATH: Record<string, FnDef> = {
     const n = num(x)
     const d = num(y)
     if (d === 0) throw ERR.DIV0
-    // (cut off as it is, unlike INT(n / d): QUOTIENT(0.3, 0.1) is 2)
-    return Math.trunc(n / d)
+    return evenly(n, d) ?? Math.trunc(n / d)
   }),
   // up toward +∞ / down toward -∞, whatever the signs
   'CEILING.PRECISE': S(1, 2, (a) => precise(num(a[0]), opt(a, 1, 1), true)),

@@ -127,15 +127,16 @@ describe('xlsx: data validation', () => {
 
   test('a formula over a limit of Excel is not entered: it is said why, and it is back in its cell', async () => {
     const v = await open({ tail: '' })
-    const long = `=LEN("${'y'.repeat(256)}")`
+    const long = `=LEN({"${'y'.repeat(256)}"})`
     await v.typeCell('C4', long)
     expect(await v.toast()).toBe('A text inside a formula can be 255 characters long at most, Excel’s limit.')
     await v.page.waitForFunction((s) => (document.activeElement as HTMLTextAreaElement | null)?.value === s, long)
-    // one character less: taken
+    // one that is not in an array is taken, and written in two parts
     await v.page.keyboard.press('ControlOrMeta+a')
-    await v.page.keyboard.insertText(`=LEN("${'y'.repeat(255)}")`)
+    await v.page.keyboard.insertText(`=LEN("${'y'.repeat(256)}")`)
     await v.page.keyboard.press('Enter')
-    await v.waitShown('C4', '255')
+    await v.waitShown('C4', '256')
+    expect(await v.formula('C4')).toBe(`=LEN("${'y'.repeat(255)}"&"y")`)
   })
 
   test('the Data validation dialog gives the selected cells a list, edits it and takes it away; the file is saved with it', async () => {

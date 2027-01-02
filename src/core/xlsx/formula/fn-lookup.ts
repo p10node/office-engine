@@ -5,7 +5,7 @@ import { INTERSECT } from './parser'
 import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
+import { ArrayV, bool, compare, hasWildcard, int, manyDigits, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -34,7 +34,10 @@ function findExact({ list, kept }: Line, x: Value, wild: boolean, last = false):
     return findWhere(list, last, (v) => typeof v === 'string' && re.test(v))
   }
   const known = kept?.ready() ? kept.find(x, last) : undefined
-  return known ?? findWhere(list, last, (v) => valueEq(v, x))
+  if (known !== undefined) return known
+  // (among card numbers of 16 digits, more than `=` tells apart, the very one comes first)
+  const same = manyDigits(x) ? findWhere(list, last, (v) => v === x) : -1
+  return same >= 0 ? same : findWhere(list, last, (v) => valueEq(v, x))
 }
 
 /** the first text (the last, searching from the end) in which the regular expression `x` finds something; -1 if none */
@@ -104,13 +107,6 @@ function lookupValue(v: Val, ev: Ev): Value {
   return x
 }
 
-/** the longest text MATCH, VLOOKUP and HLOOKUP look for in cells in no order; a longer one is #VALUE! (#1699) */
-const MAX_SOUGHT = 255
-const sought = (x: Value): Value => {
-  if (typeof x === 'string' && x.length > MAX_SOUGHT) throw ERR.VALUE
-  return x
-}
-
 function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
   const x = lookupValue(a[0], ev) ?? 0
@@ -119,7 +115,7 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
   if (idx < 1) throw ERR.VALUE
   const keys = line(d, vertical ? 'col' : 'row')
-  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, sought(x), true)
+  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
   if (i < 0) throw ERR.NA
   // (only now, as Excel: a value that is not in the list is #N/A whatever the column, and IFNA catches it)
   if (idx > (vertical ? d[0].length : d.length)) throw ERR.REF
@@ -132,7 +128,7 @@ function match(a: Val[], ev: Ev): number {
   if (d.length > 1 && d[0].length > 1) throw ERR.NA
   const list = line(d, 'all')
   const type = a.length > 2 ? Math.sign(num(ev.scalar(a[2]))) : 1
-  const i = type === 0 ? findExact(list, sought(x), true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
+  const i = type === 0 ? findExact(list, x, true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
   if (i < 0) throw ERR.NA
   return i + 1
 }
@@ -237,8 +233,6 @@ function index(a: Val[], ev: Ev): Val {
   if (r < 0 || c < 0) throw ERR.VALUE
   if (r > h || c > w) throw ERR.REF
   if (src instanceof RangeV) {
-    // cells of several rows and columns need both numbers, as in Excel (of an array, one number gives the whole row)
-    if (a.length < 3 && h > 1 && w > 1) throw ERR.REF
     const [r0, r1] = r ? [src.r0 + r - 1, src.r0 + r - 1] : [src.r0, src.r1]
     const [c0, c1] = c ? [src.c0 + c - 1, src.c0 + c - 1] : [src.c0, src.c1]
     return new RangeV(src.sheet, r0, c0, r1, c1)

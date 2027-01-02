@@ -160,6 +160,37 @@ test('a box that begins a list item holds its text: the item keeps its bullet', 
   expect(await saved(src, (b) => ((b[0].runs[0].text = 'ONE'), (b[1].runs[0].text = 'TWO')))).toBe(src.replace('one', 'ONE').replace('two', 'TWO'))
 })
 
+test('the legend of a box is a line of its own (#1768)', async () => {
+  const src = '<h1>Order</h1>\n<fieldset><legend>Address</legend>Main Street 1<br>12345 Sampletown</fieldset>\n<fieldset><legend>Payment</legend>By card</fieldset>\n'
+  expect(await shown(src)).toEqual(['Order', 'Address', 'Main Street 1\n12345 Sampletown', 'Payment', 'By card'])
+  // with a paragraph after it as before; with fields; behind text; in a paragraph; with nothing in it; in a cell
+  expect(await shown('<fieldset><legend>A</legend><p>b</p></fieldset>')).toEqual(['A', 'b'])
+  expect(await shown('<fieldset>\n  <legend> <b>A</b> x </legend>\n  <label>Name <input></label>\n</fieldset>')).toEqual(['A x', 'Name'])
+  expect(await shown('<p>one <legend>two</legend> three</p>')).toEqual(['one', 'two', 'three'])
+  expect(await shown('<fieldset><legend></legend>b</fieldset>')).toEqual(['b'])
+  const [cell] = await blocksOf('<table><tr><td><fieldset><legend>A</legend>b</fieldset></td></tr></table>')
+  expect(cell.rows[0].cells[0].blocks.map(txt)).toEqual(['A', 'b'])
+  // first in a list item it holds the item's text: the item keeps its bullet
+  const item = (await blocksOf('<ul><li>x</li></ul>'))[0]
+  expect((await blocksOf('<ul><li><fieldset><legend>A</legend>b</fieldset></li></ul>')).map((b) => [txt(b), b.sid === item.sid])).toEqual([['A', true], ['b', false]])
+  // typed in both lines and saved: each stays in its place
+  expect(await saved(src, (b) => ((b[1].runs[0].text = 'Address:'), (b[2].runs[0].text = b[2].runs[0].text.replace('Main', 'High'))))).toBe(src.replace('Address', 'Address:').replace('Main', 'High'))
+  expect(await saved(src, (b) => void b.splice(3, 1))).not.toContain('Payment')
+})
+
+test('the other elements a browser shows as blocks are lines of their own too, unless they are laid in the line', async () => {
+  for (const [open, tag] of [['dialog open', 'dialog'], ['search', 'search'], ['hgroup', 'hgroup'], ['menu', 'menu'], ['dir', 'dir'], ['listing', 'listing']]) {
+    const src = `x<${open}>A</${tag}>b\n`
+    expect(await shown(src)).toEqual(['x', 'A', 'b'])
+    expect(await saved(src, (b) => (b[1].runs[0].text = 'A!'))).toBe(src.replace('A', 'A!'))
+    // the first thing in an item is the item's text
+    expect((await blocksOf(`<ul><li><${open}>A</${tag}>b</li></ul>`)).map((b) => [txt(b), !!b.marker])).toEqual([['A', true], ['b', false]])
+    expect(await shown(`<div>x <${open} style="display:inline">A</${tag}> b</div>`)).toEqual(['x A b'])
+  }
+  for (const tag of ['menu', 'dir']) expect((await blocksOf(`x<${tag}><li>A</li>B</${tag}>c`)).map((b) => [txt(b), !!b.marker])).toEqual([['x', false], ['A', true], ['B', false], ['c', false]])
+  expect((await blocksOf('<hgroup><h1>Title</h1><p>Sub</p></hgroup>text')).map((b) => [txt(b), b.ps.outline])).toEqual([['Title', 0], ['Sub', undefined], ['text', undefined]])
+})
+
 test('a hidden part of a table is left out, and a form laid in the line stays in its sentence', async () => {
   const table = (tag: string) => `<table><${tag} style="display:none"><tr><td>no</td></tr></${tag}><tr><td>yes</td></tr></table>\n`
   for (const tag of ['thead', 'tbody', 'tfoot']) expect(JSON.stringify(await blocksOf(table(tag)))).not.toContain('"no"')

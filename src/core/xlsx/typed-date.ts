@@ -151,6 +151,12 @@ function timeInput(t: string): TypedDate | undefined {
   return serial >= 1 ? { serial, fmt: DURATION } : { serial, fmt: `h:mm${m[1] ? ':ss' : ''}${m[2] || m[3] ? ' AM/PM' : ''}` }
 }
 
+/** `-1:30`, `-40:00:15`: fewer hours than none, in a format that counts them (LibreOffice and Google Sheets show a time of day in any other) */
+function fewerHours(t: string): TypedDate | undefined {
+  const time = /^-\d[\d:]*$/.test(t) ? timeInput(t.slice(1)) : undefined
+  return time && { serial: 0 - time.serial, fmt: t.split(':').length > 2 || time.serial >= 1 ? DURATION : '[h]:mm' }
+}
+
 /** a day without its time: the parts, its format, and whether it is one of the forms read in a text file too */
 function dayInput(t: string, ctx: DateContext, s: DateSyntax): TypedDate | undefined {
   const typed = ctx.year !== 0
@@ -219,7 +225,7 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
   // (what is not typed now is read the same everywhere: without the locale)
   const s = ctx.year !== 0 ? dateSyntax(ctx.locale) : NONE
   if (ctx.year !== 0) {
-    const time = timeInput(t)
+    const time = timeInput(t) ?? fewerHours(t)
     if (time) return time
   }
   const whole = dayInput(t, ctx, s)
@@ -233,9 +239,8 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
   if (!day || !time || time.serial >= 1 || !/y/.test(day.fmt) || (ctx.year === 0 && /[ap]/i.test(m[2]))) return undefined
   const [hm, ampm] = [time.fmt.replace(' AM/PM', ''), time.fmt.endsWith('AM/PM')]
   const local = s !== NONE && ctx.year !== 0 && day.fmt === s.short
-  // (counted in milliseconds from the day: the same serial, to the last bit, as was always stored for one)
-  const epoch = 25569 - (ctx.date1904 ? 1462 : 0)
-  const serial = ((day.serial - epoch) * 86400000 + Math.round(time.serial * 86400) * 1000) / 86400000 + epoch
+  // (the day and the part of it, as Excel adds them up: a lookup compares to the last bit)
+  const serial = day.serial + Math.round(time.serial * 86400) / 86400
   return { serial, fmt: `${day.fmt} ${local ? hm : 'h' + hm}${ampm ? ' AM/PM' : ''}` }
 }
 
@@ -245,16 +250,22 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
  * shows. Each is read back before it is given, and where it is not the value again `yyyy-mm-dd` (or `hh:mm:ss`),
  * which is read in every locale, stands instead. A duration is its hours, minutes and seconds (`40:00:00`) where the
  * cell shows it as what would be read as another time: `90:30` for minutes and seconds, 16:00 for 40 hours. Undefined:
- * keep what the cell shows (a number that is no date of the calendar, a duration that reads back).
+ * keep what the cell shows (a number that is no date of the calendar, a duration that reads back); of a negative one:
+ * it has no text but its number.
  */
 export function dateEditText(serial: number, fmt: string, shown: string, ctx: DateContext): string | undefined {
   // (what is in brackets is a color, a currency or a locale here: `[Red]` has no day)
   const code = fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '')
-  if (serial < 0 || !isDateFormat(fmt)) return undefined
+  if (!isDateFormat(fmt)) return undefined
   const s = dateSyntax(ctx.locale)
   // (to the second, which is what a time is typed to; a cell reads a number first)
   const total = Math.round(serial * 86400)
   const reads = (text: string) => !readTyped(text, ctx.locale) && Math.round((readDateTime(text, ctx)?.serial ?? NaN) * 86400) === total
+  if (serial < 0) {
+    const secs = -total
+    const text = `-${Math.floor(secs / 3600)}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`
+    return timeOnly(fmt) ? [shown, text].find(reads) : undefined
+  }
   if (s === NONE && reads(shown)) return shown
   const days = Math.floor(total / 86400)
   const secs = total - days * 86400

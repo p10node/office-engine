@@ -116,7 +116,7 @@ describe('P1-009: TEXT() formats like the cell does', () => {
     expect(text('TEXT(1E+300,"0.00")')).toBe('1' + '0'.repeat(300) + '.00')
     expect(text('TEXT(1E+15,"0")')).toBe('1000000000000000')
     expect(text('TEXT(1E+21,"0")')).toBe('1' + '0'.repeat(21))
-    expect(text('TEXT(123456789012345678,"0")')).toBe('123456789012345000')
+    expect(text('TEXT(123456789012345678,"0")')).toBe('123456789012346000')
   })
   test('as before', () => {
     expect(text('TEXT(-5,"0;(0)")')).toBe('(5)')

@@ -558,10 +558,19 @@ function quotedSection(src: string): string {
 
 const cache = new Map<string, Section[]>()
 
+/** letters that stand for a part of a date or a time beside a number too (`yyyy 0`, `h:mm 0`): they are no unit */
+const NO_UNIT = /(?<!\p{L})(?:y{2,}|m{3,}|d{2,}|h{2,}|s{2,})(?!\p{L})|[hms]\s*:|:\s*[hms]/iu
+
+/** `sec`, or where its number has a unit with letters of a date in it (`0 pcs`, `#,##0 USD`, `0.0 m/s`) the section with that in quotes */
+function withUnit(src: string, sec: Section): Section {
+  if (!sec.isDate || !(sec.hasDigits || sec.toks.some((t) => t.k === 'general' || t.k === 'text'))) return sec
+  return NO_UNIT.test(src.replace(/"[^"]*"?|[\\_*]./gsu, '')) ? sec : parseSection(quotedSection(src))
+}
+
 function compile(fmt: string): Section[] {
   let s = cache.get(fmt)
   if (!s) {
-    s = splitSections(fmt).map(parseSection)
+    s = splitSections(fmt).map((src) => withUnit(src, parseSection(src)))
     if (cache.size > 2000) cache.clear()
     cache.set(fmt, s)
   }
@@ -1432,6 +1441,16 @@ export function roundAsShown(v: number, fmt: string | undefined): number {
 /** whether section `sec` says how many hours, minutes or seconds there are, and nothing else of a time: it may be fewer than none */
 const countsAlone = (sec: Section) => sec.toks.filter((t) => t.k === 'elapsed').length === 1 && !sec.toks.some((t) => t.k === 'date')
 
+/**
+ * Whether section `sec` is one of hours, minutes and seconds, without a day, a month or the half of the day: a negative
+ * number in it is a time with a minus (-1:30), which Excel shows as ####### where days are counted from 1900. (So is one
+ * of a day or more here, where the section does not count its hours on: -12 is no 0:00, but a date that was forgotten.)
+ */
+const timeAlone = (sec: Section) => {
+  const fields = sec.toks.flatMap((t) => (t.k === 'date' || t.k === 'elapsed' ? [t.v] : []))
+  return fields.every((v) => /^(?:h+|mm?|s+|\.0+)$/.test(v)) && fields.some((v) => /^[hs]/.test(v) || countsAlone(sec))
+}
+
 /** `formatValue`, the fills still in the text, and its digits not those of the format yet (`zero`: their zero) */
 function formatted(v: number, fmt: string | undefined, date1904: boolean, signs: ShownSigns): Formatted & { zero?: number } {
   if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: formatGeneral(v, Infinity, signs.decimal) }
@@ -1453,9 +1472,9 @@ function inSection(v: number, val: number, sec: Section, date1904: boolean, sign
   const finite = Number.isFinite(scaled)
   if (!finite && sec.toks.some((t) => t.k === 'slash' || t.k === 'exp')) return { text: String(scaled), color: sec.color }
   if (sec.isDate) {
-    // (where days are counted from 1904 a time may be negative, and a date: that of the number without its sign, with a
+    // (a time may be negative, and where days are counted from 1904 a date: that of the number without its sign, with a
     // minus before it unless the section is the one for negative numbers)
-    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !countsAlone(sec))) return { text: '#'.repeat(8), invalid: true }
+    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !(v >= -2958465 && timeAlone(sec) && (v > -1 + 0.5 / 86400 || sec.toks.some((t) => t.k === 'elapsed'))))) return { text: '#'.repeat(8), invalid: true }
     const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
     return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }
@@ -1484,10 +1503,11 @@ const KNOWN_BRACKETS = /^(?:[$<>=~]|h+$|m+$|s+$|color\s*\d+$|dbnum\d|natnum|hijr
 const refused = new WeakMap<Section[], boolean>()
 
 /**
- * Whether TEXT() takes no such format: Excel gives #VALUE! where a field of a date is beside the digits of a number
- * (`0 kg`, `0 pcs`: the `g`, the `s`; the unit wants quotes), where a number is beside `General`, where the fourth
- * section, the one for text, is for numbers, and for a word in brackets it does not know. A cell with such a format is
- * shown as well as it can be: Excel takes no file with it, so it is from elsewhere.
+ * Whether TEXT() takes no such format: #VALUE! where a date or a time is beside the digits of a number (`yyyy 0`), where
+ * a number is beside `General`, where the fourth section, the one for text, is for numbers, and for a word in brackets
+ * that is not known. A unit with the letters of a date in it (`0 kg`, `0 pcs`) is no date here (see `withUnit`); in Excel it
+ * wants quotes. A cell with such a format is shown as well as it can be: Excel takes no file with it, so it is from
+ * elsewhere.
  */
 export function refusedByText(fmt: string): boolean {
   const secs = compile(fmt)
@@ -1495,7 +1515,7 @@ export function refusedByText(fmt: string): boolean {
   if (no === undefined) {
     const codes = splitSections(fmt).map((s) => s.replace(/"[^"]*"?|[\\_*]./gsu, ''))
     no = secs.some((sec, i) => {
-      const field = sec.isDate || /[gb]|e(?![+-])/i.test(codes[i].replace(/\[[^\]]*\]|general/gi, ''))
+      const field = sec.isDate
       if ([...codes[i].matchAll(/\[([^\]]*)\]/g)].some(([, word]) => !COLORS[word.toLowerCase()] && !KNOWN_BRACKETS.test(word))) return true
       return (sec.hasDigits && field) || ((sec.hasDigits || field) && (i === 3 || sec.toks.some((t) => t.k === 'general')))
     })

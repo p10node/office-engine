@@ -3978,13 +3978,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!d || d.hidden) return ''
     if (d.formula) return d.formula
     if (d.quoted) return `'${d.value}`
-    // dates & times: what reads as the value again in the viewer's locale, not the serial number (but of a negative one,
-    // whose text is read as none)
+    // dates & times: what reads as the value again in the viewer's locale, not the serial number (but of a date below
+    // zero, which has no other text)
     const fmt = meta.formats[styleOf(r, c)] ?? ''
-    if (d.type === 'number' && Number(d.value) >= 0 && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
+    if (d.type === 'number' && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
       const text = store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
       // (one its format hides, and that is no date of the calendar: the number)
-      return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? (String(text) || (locale ? numberText(Number(d.value), locale) : d.value))
+      const edit = dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() })
+      return edit ?? ((Number(d.value) >= 0 && String(text)) || (locale ? numberText(Number(d.value), locale) : d.value))
     }
     if (d.type !== 'number' || d.value === '' || !Number.isFinite(Number(d.value))) return d.value
     // (a percentage as one, as Excel does: a number of 1 or more typed in such a cell is that many percent)

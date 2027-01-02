@@ -124,8 +124,14 @@ describe('years, calendars and digits (#1701)', () => {
 })
 
 describe('the format TEXT() is given (#1696)', () => {
-  test('is refused where Excel refuses it', () => {
-    for (const code of ['0 pcs', '0 cm', '0.0 units', '0 kg', 'General 0', '[Foo]0', '0;0;0;0', '#,##0 USD', '0;0 kg', '0 e', 'yyyy 0']) expect([code, TEXT(5, code)]).toEqual([code, '#VALUE!'])
+  test('is refused where it says nothing', () => {
+    for (const code of ['General 0', '[Foo]0', '0;0;0;0', 'yyyy 0', 'h:mm 0', '[h] 0']) expect([code, TEXT(5, code)]).toEqual([code, '#VALUE!'])
+  })
+  test('a unit after the digits is that unit, in quotes or not', () => {
+    both([
+      [5, '0 pcs', '5 pcs'], [5, '0 cm', '5 cm'], [5, '0.0 units', '5.0 units'], [1234.5, '#,##0 kg', '1,235 kg'], [5, '#,##0 USD', '5 USD'], [-5, '0;0 kg', '5 kg'], [5, '0 e', '5 e'], [5, '0 km/h', '5 km/h'], [5, '0 m2', '5 m2'],
+      [12.5, '0.0%  Done', '1250.0%  Done'],
+    ])
   })
   test('and taken where the letters are no codes, are in quotes or stand for something', () => {
     both([
@@ -167,7 +173,7 @@ describe('minutes, and what is fewer than none (#1703)', () => {
   })
   test('hours, minutes or seconds counted alone may be negative', () => {
     both([[-0.5, '[h]', '-12'], [-0.5, '[m]', '-720'], [-0.5, '[ss]', '-43200'], [-0.55, '[h]" h"', '-13 h'], [-0.5, '[h];([h])', '(12)']])
-    expect([f(-0.5, '[h]:mm'), TEXT(-0.5, '[h]:mm'), f(-0.5, 'h'), f(-0.5, '[h]:mm', true)]).toEqual(['########', '#VALUE!', '########', '-12:00'])
+    expect([f(-0.5, '[h]:mm'), TEXT(-0.5, '[h]:mm'), f(-0.5, 'h'), f(-0.5, '[h]:mm', true)]).toEqual(['-12:00', '-12:00', '-12', '-12:00'])
   })
   test('a zero with an exponent fills its places', () => both([[0, '##0.0E+0', '000.0E+0'], [0, '0.00E+00', '0.00E+00'], [0, '#.0E+0', '.0E+0'], [1234, '##0.0E+0', '1.2E+3']]))
 })

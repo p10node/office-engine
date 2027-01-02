@@ -16,14 +16,15 @@ import { MATH } from './fn-math'
 import { STATS } from './fn-stats'
 import { TEXT } from './fn-text'
 import { WEB } from './fn-web'
-import type { Ev, FnDef } from './fn'
+import { lift, type Ev, type FnDef } from './fn'
 import { ERR, type Value } from './types'
 import { ArrayV, RangeV, type Val } from './values'
 
 /**
- * The functions of what was the Analysis ToolPak. Where they take one value, a range of several cells is #VALUE! in Excel,
- * and so are TRUE and FALSE; an array (`+E2:F2`) they work through as all others do (#1677). After a name: the arguments
- * that are a range or a list, and those that are TRUE or FALSE (`!`); `*` is all of them (those look at their cells themselves).
+ * The functions of what was the Analysis ToolPak. Where they take one value, TRUE and FALSE are #VALUE!, in a range and in
+ * an array too, which they work through as all others do (Excel does so with an array only, `+E2:F2`, #1677). After a name:
+ * the arguments that are a range or a list, and those that are TRUE or FALSE (`!`); `*` is all of them (those look at
+ * their cells themselves).
  */
 const TOOLPAK =
   'ACCRINT:7! ACCRINTM AMORDEGRC AMORLINC BESSELI BESSELJ BESSELK BESSELY BIN2DEC BIN2HEX BIN2OCT COMPLEX CONVERT COUPDAYBS COUPDAYS COUPDAYSNC COUPNCD COUPNUM COUPPCD CUMIPMT CUMPRINC ' +
@@ -36,14 +37,23 @@ function toolpak(def: FnDef, but: string): FnDef {
   const free = new Set(but.split(',').filter((x) => x && !x.endsWith('!')).map(Number))
   const logical = new Set(but.split(',').filter((x) => x.endsWith('!')).map((x) => Number(x.slice(0, -1))))
   const value = (v: Value): Value => (typeof v === 'boolean' ? ERR.VALUE : v)
+  // (those that take a range too, the holidays of NETWORKDAYS, are not given its other arguments one by one)
+  const one = (i: number) => !free.has(i) && !logical.has(i)
+  const each = def.scalarArgs ? def.fn : lift(one, def.fn)
   return {
     ...def,
+    ...(def.scalarArgs ? {} : { single: one }),
     fn: (args: Val[], ev: Ev, top: boolean): Val =>
-      def.fn(
+      each(
         args.map((a, i): Val => {
           if (free.has(i)) return a
-          if (a instanceof RangeV) return a.h * a.w > 1 ? ERR.VALUE : logical.has(i) ? a : value(ev.cell(a.sheet, a.r0, a.c0))
           if (logical.has(i)) return a
+          if (a instanceof RangeV) {
+            if (a.h * a.w === 1) return value(ev.cell(a.sheet, a.r0, a.c0))
+            // (one cell of it, where the formula takes the one of its own row or column)
+            if (top || ev.intersects()) return value(ev.scalar(a))
+            return new ArrayV(ev.toArray(a).map((row) => row.map(value)))
+          }
           if (a instanceof ArrayV) return a.data.some((row) => row.some((v) => typeof v === 'boolean')) ? new ArrayV(a.data.map((row) => row.map(value))) : a
           return typeof a === 'boolean' ? ERR.VALUE : a
         }),

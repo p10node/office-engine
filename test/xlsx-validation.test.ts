@@ -229,12 +229,17 @@ describe('xlsx data validation', () => {
     expect(await failure(type(o, 'H1', `=${'1+ '.repeat(3000)}1`))).toContain('8,192')
     expect(await failure(type(o, 'H1', nest(70)))).toContain('64')
     expect(await failure(type(o, 'H1', args(300)))).toContain('255')
-    expect(await failure(type(o, 'H1', text(300)))).toContain('255')
+    expect(await failure(type(o, 'H1', text(8180)))).toContain('8,192')
+    // (within it as it is typed, and not in parts, as it would be written for Excel: the long text is named)
+    expect(await failure(type(o, 'H1', text(8170)))).toContain('255')
     expect(await o.shown(0, 0, 7)).toBe('')
     // at each limit: let through
     expect(await failure(type(o, 'H1', nest(64)))).toBeNull()
     expect(await failure(type(o, 'H1', args(255)))).toBeNull()
     expect(await failure(type(o, 'H1', text(255)))).toBeNull()
+    // a longer text is written as several joined
+    expect(await failure(type(o, 'H1', text(300)))).toBeNull()
+    expect(await o.formula(0, 0, 7)).toBe(`=IF(A2="","${'y'.repeat(255)}"&"${'y'.repeat(45)}")`)
     // what comes with a file is not typed: it goes in as it is
     expect(await failure(o.set(0, 'H2', nest(70)))).toBeNull()
   })
@@ -252,7 +257,8 @@ describe('xlsx data validation', () => {
     expect(await failure(type(o, 'H1', `=1+"${'y'.repeat(300)}`))).toBeNull()
     expect(await failure(type(o, 'H1', `=1+"${'y'.repeat(9000)}`))).toContain('8,192')
     // a formula begun with another sign, and a long text begun with one
-    expect(await failure(type(o, 'H1', `+LEN("${'y'.repeat(256)}")`))).toContain('255')
+    expect(await failure(type(o, 'H1', `+LEN("${'y'.repeat(256)}")`))).toBeNull()
+    expect(await failure(type(o, 'H1', `+LEN({"${'y'.repeat(256)}"})`))).toContain('255')
     expect(await failure(type(o, 'H1', `- ${'y'.repeat(9000)}`))).toBeNull()
     // the view asks what was refused, to give back what was typed: the first such cell
     expect(await refused('H1', nest(70))).toEqual({ r: 0, c: 7, message: expect.stringContaining('64') })

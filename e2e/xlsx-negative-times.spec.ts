@@ -1,4 +1,4 @@
-/** a negative time is shown in a workbook that counts its days from 1904, and is ######## in any other (#1291) */
+/** a negative time is shown with its sign, in a workbook that counts its days from 1904 (#1291) and in any other, and is typed so (#1227) */
 import { expect, test } from 'bun:test'
 import { book, rows, type CellSpec } from '../test/xlsx-builder'
 import { useBrowser, viewer } from './harness'
@@ -20,25 +20,30 @@ test('hours worked minus hours planned, in both date systems', async () => {
   expect(v.errors).toEqual([])
   const old = await open('0')
   await old.waitShown('B1', '6:45')
-  expect(await old.shown('C1')).toMatch(/^#+$/)
+  await old.waitShown('C1', '-0:45')
+  await old.typeCell('A3', '-1:30')
+  await old.typeCell('A4', '0:30')
+  await old.typeCell('A5', '=SUM(A3:A4)*24')
+  await old.waitShown('A3', '-1:30')
+  await old.waitShown('A5', '-1')
+  expect(old.errors).toEqual([])
 })
 
-test('edited it starts as its number, so that what is changed is one too', async () => {
-  const v = await open('1')
+for (const date1904 of ['1', '0']) test(`edited it starts as that time, counted from ${date1904 === '1' ? 1904 : 1900}`, async () => {
+  const v = await open(date1904)
   await v.typeCell('A1', '-0.03125')
   await v.waitShown('A1', '-0:45')
   const edit = async (...keys: string[]) => {
     await v.clickCell('A1')
     await v.page.keyboard.press('F2')
     // (the value is asked of the worker)
-    await v.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('textarea.de-cell-edit')?.value === '-0.03125')
+    await v.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('textarea.de-cell-edit')?.value === '-0:45')
     for (const k of [...keys, 'Enter']) await v.page.keyboard.press(k)
   }
   await edit()
   await v.page.waitForSelector('textarea.de-cell-edit', { state: 'detached' })
   expect(await v.shown('A1')).toBe('-0:45')
-  // (-0.03 of a day)
-  await edit('Backspace', 'Backspace', 'Backspace')
+  await edit('Backspace', '3')
   await v.waitShown('A1', '-0:43')
   expect(v.errors).toEqual([])
 })
