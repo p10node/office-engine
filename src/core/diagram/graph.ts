@@ -242,6 +242,12 @@ export class GraphBuilder {
     return this.clusterIds.has(id)
   }
 
+  /** whether the cluster `c` is `outer` or stands in it */
+  isIn(c: string | undefined, outer: string | undefined): boolean {
+    while (c !== undefined && c !== outer) c = this.clusterIds.get(c)?.parent
+    return c === outer
+  }
+
   /** the name `id` was given, where it was given one (`state "Long name" as W`, and `state W {` after it) */
   named(id: string): string | undefined {
     const label = (this.clusterIds.get(id) ?? this.byId.get(id))?.label
